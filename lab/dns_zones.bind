@@ -1,0 +1,74 @@
+; ====================================================================
+; BIND 9 Zone File: corp.test
+; Protected Internal Domain with strict DMARC enforcement (p=reject)
+; File: /etc/bind/zones/db.corp.test
+; ====================================================================
+$TTL 300
+@       IN      SOA     ns1.corp.test. admin.corp.test. (
+                        2026102901 ; Serial (YYYYMMDDNN)
+                        3600       ; Refresh (1 hour)
+                        900        ; Retry (15 mins)
+                        1209600    ; Expire (2 weeks)
+                        300        ; Minimum TTL (5 mins)
+)
+
+; Name Servers
+@       IN      NS      ns1.corp.test.
+
+; Infrastructure A Records (RFC 1918 Lab Subnet)
+ns1     IN      A       192.168.10.10
+mail    IN      A       192.168.10.25
+
+; MX Record pointing to Custom Mail Gateway
+@       IN      MX      10 mail.corp.test.
+
+; --------------------------------------------------------------------
+; SPF Record (RFC 7208)
+; Authorizes only mail.corp.test (192.168.10.25) to send on behalf of corp.test.
+; Hard fail (-all) for all unauthorized IPs.
+; --------------------------------------------------------------------
+@       IN      TXT     "v=spf1 mx ip4:192.168.10.25 -all"
+
+; --------------------------------------------------------------------
+; DKIM Record (RFC 6376)
+; Selector 'default' published with 2048-bit RSA test public key
+; --------------------------------------------------------------------
+default._domainkey.corp.test. IN TXT (
+        "v=DKIM1; k=rsa; p=MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEA0"
+        "sK4kL+N3N7u3sF2+q8K4y5K6j3yL1xZ7vN1...TEST...KEY...AQAB"
+)
+
+; --------------------------------------------------------------------
+; DMARC Policy Record (RFC 7489)
+; Location: _dmarc.corp.test.
+; Policy:
+;   p=reject      : Gateway MUST reject unaligned/unauthenticated emails
+;   sp=reject     : Subdomains also reject
+;   adkim=r       : Relaxed DKIM alignment
+;   aspf=r        : Relaxed SPF alignment
+;   pct=100       : Apply to 100% of incoming traffic
+;   rua/ruf       : Aggregate & forensic reporting mailboxes
+; --------------------------------------------------------------------
+_dmarc  IN      TXT     "v=DMARC1; p=reject; sp=reject; adkim=r; aspf=r; pct=100; rua=mailto:dmarc-rua@corp.test; ruf=mailto:dmarc-ruf@corp.test; fo=1"
+
+
+; ====================================================================
+; BIND 9 Zone File: attacker-sim.test
+; Authorized External Test Sender (Legitimate SPF for its own identity)
+; File: /etc/bind/zones/db.attacker-sim.test
+; ====================================================================
+$TTL 300
+@       IN      SOA     ns1.attacker-sim.test. admin.attacker-sim.test. (
+                        2026102901 ; Serial
+                        3600
+                        900
+                        1209600
+                        300
+)
+
+@       IN      NS      ns1.attacker-sim.test.
+ns1     IN      A       192.168.10.10
+client  IN      A       192.168.10.50
+
+; Attacker sends from 192.168.10.50, and validly publishes SPF for attacker-sim.test:
+@       IN      TXT     "v=spf1 ip4:192.168.10.50 -all"

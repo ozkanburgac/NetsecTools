@@ -1,0 +1,36 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>NetSec Tool</title>
+    <meta name="description" content="A comprehensive network security tool suite including IP Calculator (Network Address, Subnet Mask, Host Range, Broadcast), Nmap Scanner, Web Analysis, and Password Generator." />
+    <meta property="og:title" content="NetSec Tool" />
+    <meta property="og:description" content="A comprehensive network security tool suite including IP Calculator (Network Address, Subnet Mask, Host Range, Broadcast), Nmap Scanner, Web Analysis, and Password Generator." />
+    <script>
+      // Ignore WebSocket and @vite/client connection errors in dev/iframe environment per platform guidelines
+      window.addEventListener('error', function(e) {
+        if (e.message && (e.message.includes('WebSocket') || e.message.includes('vite') || e.filename?.includes('@vite/client'))) {
+          e.stopImmediatePropagation();
+        }
+      });
+      window.addEventListener('unhandledrejection', function(e) {
+        if (e.reason && (String(e.reason).includes('WebSocket') || String(e.reason?.message).includes('WebSocket'))) {
+          e.stopImmediatePropagation();
+        }
+      });
+      try {
+        if (localStorage.theme === 'dark' || (!('theme' in localStorage) && window.matchMedia('(prefers-color-scheme: dark)').matches)) {
+          document.documentElement.classList.add('dark');
+        } else {
+          document.documentElement.classList.remove('dark');
+        }
+      } catch (_) {}
+    </script>
+  </head>
+  <body>
+    <div id="root"></div>
+    <script type="module" src="/src/main.tsx"></script>
+  </body>
+</html>
+

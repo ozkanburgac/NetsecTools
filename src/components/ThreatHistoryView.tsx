@@ -1,0 +1,769 @@
+import React, { useState, useEffect, useMemo, useCallback } from 'react';
+import {
+  ShieldAlert,
+  Database,
+  Search,
+  Filter,
+  Download,
+  Trash2,
+  Shield,
+  Calendar,
+  Clock,
+  RefreshCw,
+  Eye,
+  Globe,
+  Network,
+  RotateCcw,
+  X,
+} from 'lucide-react';
+import { ThreatLogEntry, getAllThreatLogs, clearAllThreatLogs } from '../utils/scanStorageIndexedDb';
+import { useSecurityMonitor } from '../context/SecurityMonitorContext';
+import AddressUrlManager from './AddressUrlManager';
+import SiemThreatTrendChart from './SiemThreatTrendChart';
+
+type SeverityFilterValue = 'ALL' | 'Critical' | 'High' | 'Medium' | 'Low' | 'Info';
+type TimeRangePreset = 'all' | '15m' | '1h' | '24h' | '7d' | 'custom';
+
+const SEVERITY_OPTIONS: SeverityFilterValue[] = ['ALL', 'Critical', 'High', 'Medium', 'Low', 'Info'];
+
+const TIME_PRESETS: Array<{ id: TimeRangePreset; label: string; windowMs?: number }> = [
+  { id: 'all', label: 'All Time' },
+  { id: '15m', label: 'Last 15m', windowMs: 15 * 60 * 1000 },
+  { id: '1h', label: 'Last 1h', windowMs: 60 * 60 * 1000 },
+  { id: '24h', label: 'Last 24h', windowMs: 24 * 60 * 60 * 1000 },
+  { id: '7d', label: 'Last 7d', windowMs: 7 * 24 * 60 * 60 * 1000 },
+  { id: 'custom', label: 'Custom Range' },
+];
+
+function parseThreatTimeMs(entry: ThreatLogEntry): number | null {
+  if (typeof entry.createdAtMs === 'number' && Number.isFinite(entry.createdAtMs) && entry.createdAtMs > 0) {
+    return entry.createdAtMs;
+  }
+
+  const direct = Date.parse(entry.timestamp);
+  if (!Number.isNaN(direct)) {
+    return direct;
+  }
+
+  const idEpoch = entry.id.match(/(\d{13})/);
+  if (idEpoch) {
+    const ms = Number(idEpoch[1]);
+    if (Number.isFinite(ms)) return ms;
+  }
+
+  // Fallback for time-only strings like "1:15:42 AM" or "13:15:42"
+  const timeMatch = entry.timestamp.trim().match(/^(\d{1,2}):(\d{2})(?::(\d{2}))?\s*(AM|PM)?$/i);
+  if (timeMatch) {
+    let hours = Number(timeMatch[1]);
+    const minutes = Number(timeMatch[2]);
+    const seconds = Number(timeMatch[3] || 0);
+    const meridiem = timeMatch[4]?.toUpperCase();
+    if (meridiem === 'PM' && hours < 12) hours += 12;
+    if (meridiem === 'AM' && hours === 12) hours = 0;
+    const today = new Date();
+    today.setHours(hours, minutes, seconds, 0);
+    return today.getTime();
+  }
+
+  return null;
+}
+
+function formatThreatTimestamp(entry: ThreatLogEntry): string {
+  const ms = parseThreatTimeMs(entry);
+  if (ms !== null) {
+    return new Date(ms).toLocaleString([], {
+      year: 'numeric',
+      month: 'short',
+      day: '2-digit',
+      hour: '2-digit',
+      minute: '2-digit',
+      second: '2-digit',
+    });
+  }
+  return entry.timestamp;
+}
+
+export default function ThreatHistoryView() {
+  const { alerts } = useSecurityMonitor();
+
+  const [activeSubTab, setActiveSubTab] = useState<'entities' | 'siem_logs'>('entities');
+  const [storedLogs, setStoredLogs] = useState<ThreatLogEntry[]>([]);
+  const [loading, setLoading] = useState(true);
+
+  // Search & Filter Bar State
+  const [searchQuery, setSearchQuery] = useState('');
+  const [sourceIpFilter, setSourceIpFilter] = useState('');
+  const [severityFilter, setSeverityFilter] = useState<SeverityFilterValue>('ALL');
+  const [timePreset, setTimePreset] = useState<TimeRangePreset>('all');
+  const [fromTimestamp, setFromTimestamp] = useState('');
+  const [toTimestamp, setToTimestamp] = useState('');
+  const [sortOrder, setSortOrder] = useState<'desc' | 'asc'>('desc');
+
+  const [selectedThreat, setSelectedThreat] = useState<ThreatLogEntry | null>(null);
+  const [confirmClear, setConfirmClear] = useState(false);
+
+  const loadThreats = useCallback(async () => {
+    setLoading(true);
+    try {
+      const logs = await getAllThreatLogs();
+      setStoredLogs(logs);
+    } catch (e) {
+      console.error('Error loading threat logs from IndexedDB:', e);
+    } finally {
+      setLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    loadThreats();
+  }, [loadThreats, alerts.length]);
+
+  // Combine IndexedDB stored threat logs with live session alerts (deduplicated by ID)
+  const threatLogs = useMemo<ThreatLogEntry[]>(() => {
+    const byId = new Map<string, ThreatLogEntry>();
+    for (const entry of storedLogs) {
+      byId.set(entry.id, entry);
+    }
+    for (const alert of alerts) {
+      if (!byId.has(alert.id)) {
+        byId.set(alert.id, {
+          id: alert.id,
+          timestamp: alert.timestamp,
+          createdAtMs: alert.createdAtMs,
+          port: alert.port,
+          service: alert.service,
+          severity: alert.severity,
+          sourceIp: alert.sourceIp,
+          signature: alert.signature,
+          details: alert.details,
+          actionTaken: alert.actionTaken,
+          category: alert.category,
+          priorityScore: alert.priorityScore,
+        });
+      }
+    }
+    return Array.from(byId.values());
+  }, [storedLogs, alerts]);
+
+  const distinctSourceIps = useMemo(() => {
+    const set = new Set<string>();
+    for (const t of threatLogs) {
+      if (t.sourceIp && t.sourceIp.trim()) set.add(t.sourceIp.trim());
+    }
+    return Array.from(set).sort();
+  }, [threatLogs]);
+
+  const severityCounts = useMemo(() => {
+    const counts: Record<SeverityFilterValue, number> = {
+      ALL: threatLogs.length,
+      Critical: 0,
+      High: 0,
+      Medium: 0,
+      Low: 0,
+      Info: 0,
+    };
+    for (const t of threatLogs) {
+      if (t.severity in counts) {
+        counts[t.severity] += 1;
+      }
+    }
+    return counts;
+  }, [threatLogs]);
+
+  const hasActiveFilters =
+    searchQuery.trim().length > 0 ||
+    sourceIpFilter.trim().length > 0 ||
+    severityFilter !== 'ALL' ||
+    timePreset !== 'all' ||
+    fromTimestamp !== '' ||
+    toTimestamp !== '';
+
+  const handleResetFilters = () => {
+    setSearchQuery('');
+    setSourceIpFilter('');
+    setSeverityFilter('ALL');
+    setTimePreset('all');
+    setFromTimestamp('');
+    setToTimestamp('');
+  };
+
+  const handleSelectTimePreset = (preset: TimeRangePreset) => {
+    setTimePreset(preset);
+    if (preset !== 'custom') {
+      setFromTimestamp('');
+      setToTimestamp('');
+    }
+  };
+
+  const handleFromTimestampChange = (val: string) => {
+    setFromTimestamp(val);
+    setTimePreset(val || toTimestamp ? 'custom' : 'all');
+  };
+
+  const handleToTimestampChange = (val: string) => {
+    setToTimestamp(val);
+    setTimePreset(fromTimestamp || val ? 'custom' : 'all');
+  };
+
+  const handleClearHistory = async () => {
+    if (!confirmClear) {
+      setConfirmClear(true);
+      return;
+    }
+    await clearAllThreatLogs();
+    setStoredLogs([]);
+    setSelectedThreat(null);
+    setConfirmClear(false);
+  };
+
+  const filteredThreats = useMemo(() => {
+    const now = Date.now();
+    const activePreset = TIME_PRESETS.find((p) => p.id === timePreset);
+    const presetStartMs =
+      timePreset !== 'all' && timePreset !== 'custom' && activePreset?.windowMs
+        ? now - activePreset.windowMs
+        : null;
+    const customFromMs = fromTimestamp ? Date.parse(fromTimestamp) : null;
+    const customToMs = toTimestamp ? Date.parse(toTimestamp) : null;
+
+    const q = searchQuery.trim().toLowerCase();
+    const ipQuery = sourceIpFilter.trim().toLowerCase();
+
+    const items = threatLogs.filter((t) => {
+      const matchesSearch =
+        !q ||
+        t.sourceIp.toLowerCase().includes(q) ||
+        t.signature.toLowerCase().includes(q) ||
+        t.service.toLowerCase().includes(q) ||
+        t.port.toString().includes(q) ||
+        t.details.toLowerCase().includes(q) ||
+        t.actionTaken.toLowerCase().includes(q) ||
+        (t.category || '').toLowerCase().includes(q);
+
+      const matchesIp = !ipQuery || t.sourceIp.toLowerCase().includes(ipQuery);
+
+      const matchesSev = severityFilter === 'ALL' || t.severity === severityFilter;
+
+      let matchesTime = true;
+      if (presetStartMs !== null || (customFromMs !== null && !Number.isNaN(customFromMs)) || (customToMs !== null && !Number.isNaN(customToMs))) {
+        const entryMs = parseThreatTimeMs(t);
+        if (entryMs === null) {
+          matchesTime = false;
+        } else {
+          if (presetStartMs !== null && entryMs < presetStartMs) {
+            matchesTime = false;
+          }
+          if (customFromMs !== null && !Number.isNaN(customFromMs) && entryMs < customFromMs) {
+            matchesTime = false;
+          }
+          if (customToMs !== null && !Number.isNaN(customToMs) && entryMs > customToMs) {
+            matchesTime = false;
+          }
+        }
+      }
+
+      return matchesSearch && matchesIp && matchesSev && matchesTime;
+    });
+
+    return items.sort((a, b) => {
+      const timeA = parseThreatTimeMs(a) ?? 0;
+      const timeB = parseThreatTimeMs(b) ?? 0;
+      return sortOrder === 'desc' ? timeB - timeA : timeA - timeB;
+    });
+  }, [threatLogs, searchQuery, sourceIpFilter, severityFilter, timePreset, fromTimestamp, toTimestamp, sortOrder]);
+
+  const exportToJson = () => {
+    const payload = hasActiveFilters ? filteredThreats : threatLogs;
+    const dataStr = 'data:text/json;charset=utf-8,' + encodeURIComponent(JSON.stringify(payload, null, 2));
+    const downloadAnchor = document.createElement('a');
+    downloadAnchor.setAttribute('href', dataStr);
+    downloadAnchor.setAttribute(
+      'download',
+      `siem_threat_history_${hasActiveFilters ? 'filtered_' : ''}${Date.now()}.json`
+    );
+    document.body.appendChild(downloadAnchor);
+    downloadAnchor.click();
+    downloadAnchor.remove();
+  };
+
+  const criticalHighCount = threatLogs.filter((t) => t.severity === 'Critical' || t.severity === 'High').length;
+  const topPort = useMemo(() => {
+    if (threatLogs.length === 0) return 'None';
+    const counts: Record<number, number> = {};
+    threatLogs.forEach((t) => {
+      counts[t.port] = (counts[t.port] || 0) + 1;
+    });
+    const sorted = Object.entries(counts).sort((a, b) => b[1] - a[1]);
+    return `Port ${sorted[0][0]} (${sorted[0][1]} events)`;
+  }, [threatLogs]);
+
+  const getSeverityBadgeStyle = (sev: ThreatLogEntry['severity']) => {
+    if (sev === 'Critical') return 'bg-red-500/10 text-red-600 dark:text-red-400 border-red-500/30';
+    if (sev === 'High') return 'bg-orange-500/10 text-orange-600 dark:text-orange-400 border-orange-500/30';
+    if (sev === 'Medium') return 'bg-amber-500/10 text-amber-600 dark:text-amber-400 border-amber-500/30';
+    if (sev === 'Low') return 'bg-sky-500/10 text-sky-600 dark:text-sky-400 border-sky-500/30';
+    return 'bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 border-emerald-500/30';
+  };
+
+  return (
+    <div className="space-y-6">
+      {/* Top Segmented Tab Selector */}
+      <div className="flex items-center gap-2 p-1.5 bg-zinc-100 dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 rounded-2xl">
+        <button
+          type="button"
+          data-testid="threat-history-tab-entities"
+          onClick={() => setActiveSubTab('entities')}
+          className={`flex-1 py-2.5 px-4 rounded-xl text-xs font-bold transition-all flex items-center justify-center gap-2 ${
+            activeSubTab === 'entities'
+              ? 'bg-white dark:bg-zinc-800 text-emerald-600 dark:text-emerald-400 shadow-sm border border-zinc-200 dark:border-zinc-700'
+              : 'text-zinc-600 dark:text-zinc-400 hover:text-zinc-900 dark:hover:text-zinc-100'
+          }`}
+        >
+          <Globe size={15} />
+          Managed Addresses & URLs Entity Repository
+        </button>
+
+        <button
+          type="button"
+          data-testid="threat-history-tab-siem"
+          onClick={() => setActiveSubTab('siem_logs')}
+          className={`flex-1 py-2.5 px-4 rounded-xl text-xs font-bold transition-all flex items-center justify-center gap-2 ${
+            activeSubTab === 'siem_logs'
+              ? 'bg-white dark:bg-zinc-800 text-red-600 dark:text-red-400 shadow-sm border border-zinc-200 dark:border-zinc-700'
+              : 'text-zinc-600 dark:text-zinc-400 hover:text-zinc-900 dark:hover:text-zinc-100'
+          }`}
+        >
+          <ShieldAlert size={15} />
+          SIEM Threat History & Event Logs ({threatLogs.length})
+        </button>
+      </div>
+
+      {/* Sub-Tab 1: Managed Addresses & URLs Entity Repository */}
+      {activeSubTab === 'entities' && <AddressUrlManager />}
+
+      {/* Sub-Tab 2: SIEM Port Threat Log History */}
+      {activeSubTab === 'siem_logs' && (
+        <div className="bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 rounded-3xl p-6 shadow-sm space-y-6">
+          {/* Header Banner */}
+          <div className="flex flex-col md:flex-row md:items-center justify-between gap-4 border-b border-zinc-200 dark:border-zinc-800 pb-5">
+            <div>
+              <div className="flex items-center gap-2 mb-1.5 flex-wrap">
+                <span className="px-2.5 py-0.5 rounded-full text-xs font-bold bg-red-500/10 text-red-600 dark:text-red-400 border border-red-500/20 flex items-center gap-1">
+                  <ShieldAlert size={13} /> Persistent SIEM Threat Repository
+                </span>
+                <span className="px-2.5 py-0.5 rounded-full text-xs font-semibold bg-zinc-100 dark:bg-zinc-800 text-zinc-500 flex items-center gap-1">
+                  <Database size={12} className="text-red-500" /> Max 50 IndexedDB Retention
+                </span>
+              </div>
+              <h3 className="text-xl font-bold text-zinc-900 dark:text-zinc-100 flex items-center gap-2">
+                <Shield className="text-red-500" size={24} />
+                SIEM Threat History & Event Analytics
+              </h3>
+              <p className="text-xs text-zinc-500 dark:text-zinc-400 mt-1 max-w-2xl leading-relaxed">
+                Historical log table of detected port traffic spikes, brute-force anomalies, and unauthorized connection events saved in browser IndexedDB.
+              </p>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                onClick={loadThreats}
+                className="px-3.5 py-2 bg-zinc-100 dark:bg-zinc-800 hover:bg-zinc-200 dark:hover:bg-zinc-700 text-zinc-800 dark:text-zinc-200 rounded-xl text-xs font-semibold flex items-center gap-1.5 transition-colors border border-zinc-200 dark:border-zinc-700"
+              >
+                <RefreshCw size={13} className={loading ? 'animate-spin' : ''} /> Refresh
+              </button>
+              <button
+                type="button"
+                onClick={exportToJson}
+                disabled={filteredThreats.length === 0}
+                className="px-3.5 py-2 bg-zinc-100 dark:bg-zinc-800 hover:bg-zinc-200 dark:hover:bg-zinc-700 text-zinc-800 dark:text-zinc-200 rounded-xl text-xs font-semibold flex items-center gap-1.5 transition-colors border border-zinc-200 dark:border-zinc-700 disabled:opacity-50"
+              >
+                <Download size={13} /> {hasActiveFilters ? 'Export Filtered JSON' : 'Export JSON'}
+              </button>
+              {confirmClear ? (
+                <div className="flex items-center gap-1.5">
+                  <button
+                    type="button"
+                    onClick={handleClearHistory}
+                    className="px-3 py-2 bg-red-600 hover:bg-red-500 text-white rounded-xl text-xs font-bold transition-colors"
+                  >
+                    Confirm Clear
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setConfirmClear(false)}
+                    className="px-2.5 py-2 bg-zinc-100 dark:bg-zinc-800 text-zinc-600 dark:text-zinc-300 rounded-xl text-xs font-semibold border border-zinc-200 dark:border-zinc-700"
+                  >
+                    Cancel
+                  </button>
+                </div>
+              ) : (
+                <button
+                  type="button"
+                  onClick={handleClearHistory}
+                  disabled={storedLogs.length === 0}
+                  className="px-3.5 py-2 bg-red-500/10 hover:bg-red-500/20 text-red-600 dark:text-red-400 rounded-xl text-xs font-semibold flex items-center gap-1.5 transition-colors border border-red-500/20 disabled:opacity-50"
+                >
+                  <Trash2 size={13} /> Clear Logs
+                </button>
+              )}
+            </div>
+          </div>
+
+          {/* Summary Metrics */}
+          <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 text-xs">
+            <div className="bg-zinc-50 dark:bg-zinc-800/60 p-3.5 rounded-xl border border-zinc-200 dark:border-zinc-700 text-center">
+              <div className="text-zinc-400 font-bold uppercase text-[10px]">Total Stored Events</div>
+              <div className="text-xl font-extrabold text-zinc-800 dark:text-zinc-100 mt-0.5 tabular-nums">
+                {threatLogs.length}/50
+              </div>
+            </div>
+
+            <div className="bg-red-500/10 p-3.5 rounded-xl border border-red-500/20 text-center">
+              <div className="text-red-500 font-bold uppercase text-[10px]">Critical / High Events</div>
+              <div className="text-xl font-extrabold text-red-500 mt-0.5 tabular-nums">{criticalHighCount}</div>
+            </div>
+
+            <div className="bg-amber-500/10 p-3.5 rounded-xl border border-amber-500/20 text-center">
+              <div className="text-amber-500 font-bold uppercase text-[10px]">Top Target Port</div>
+              <div className="text-sm font-bold text-amber-500 mt-1 truncate">{topPort}</div>
+            </div>
+
+            <div className="bg-emerald-500/10 p-3.5 rounded-xl border border-emerald-500/20 text-center">
+              <div className="text-emerald-500 font-bold uppercase text-[10px]">Matching Results</div>
+              <div className="text-xl font-extrabold text-emerald-500 mt-0.5 tabular-nums">
+                {filteredThreats.length}
+              </div>
+            </div>
+          </div>
+
+          {/* Comprehensive Search & Filter Bar (Keyword, Source IP, Severity, Timestamp Range) */}
+          <div
+            data-testid="siem-filter-bar"
+            className="bg-zinc-50 dark:bg-zinc-950/60 border border-zinc-200 dark:border-zinc-800 rounded-2xl p-4 space-y-3.5 text-xs"
+          >
+            {/* Row 1: Keyword Search + Source IP Filter + Sort */}
+            <div className="grid grid-cols-1 md:grid-cols-12 gap-3 items-center">
+              <div className="relative md:col-span-6">
+                <Search size={14} className="absolute left-3 top-1/2 -translate-y-1/2 text-zinc-400 pointer-events-none" />
+                <input
+                  type="text"
+                  data-testid="siem-search-input"
+                  placeholder="Search signature, port, service, category, or details..."
+                  value={searchQuery}
+                  onChange={(e) => setSearchQuery(e.target.value)}
+                  className="w-full pl-9 pr-8 py-2 bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-700 rounded-xl text-zinc-800 dark:text-zinc-200 focus:outline-none focus:ring-2 focus:ring-emerald-500/60"
+                />
+                {searchQuery && (
+                  <button
+                    type="button"
+                    aria-label="Clear search query"
+                    onClick={() => setSearchQuery('')}
+                    className="absolute right-2.5 top-1/2 -translate-y-1/2 text-zinc-400 hover:text-zinc-200"
+                  >
+                    <X size={13} />
+                  </button>
+                )}
+              </div>
+
+              <div className="relative md:col-span-4">
+                <Network size={14} className="absolute left-3 top-1/2 -translate-y-1/2 text-zinc-400 pointer-events-none" />
+                <input
+                  type="text"
+                  list="siem-source-ip-options"
+                  data-testid="siem-ip-filter"
+                  placeholder="Filter by Source IP (e.g. 198.51.100.)"
+                  value={sourceIpFilter}
+                  onChange={(e) => setSourceIpFilter(e.target.value)}
+                  className="w-full pl-9 pr-8 py-2 bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-700 rounded-xl font-mono text-zinc-800 dark:text-zinc-200 focus:outline-none focus:ring-2 focus:ring-emerald-500/60"
+                />
+                <datalist id="siem-source-ip-options">
+                  {distinctSourceIps.map((ip) => (
+                    <option key={ip} value={ip} />
+                  ))}
+                </datalist>
+                {sourceIpFilter && (
+                  <button
+                    type="button"
+                    aria-label="Clear source IP filter"
+                    onClick={() => setSourceIpFilter('')}
+                    className="absolute right-2.5 top-1/2 -translate-y-1/2 text-zinc-400 hover:text-zinc-200"
+                  >
+                    <X size={13} />
+                  </button>
+                )}
+              </div>
+
+              <div className="md:col-span-2 flex items-center justify-end">
+                <button
+                  type="button"
+                  data-testid="siem-sort-btn"
+                  onClick={() => setSortOrder((prev) => (prev === 'desc' ? 'asc' : 'desc'))}
+                  className="w-full px-3 py-2 bg-white dark:bg-zinc-900 hover:bg-zinc-100 dark:hover:bg-zinc-800 text-zinc-700 dark:text-zinc-300 border border-zinc-200 dark:border-zinc-700 rounded-xl font-semibold transition-colors flex items-center justify-center gap-1.5"
+                >
+                  <Clock size={12} /> {sortOrder === 'desc' ? 'Newest First' : 'Oldest First'}
+                </button>
+              </div>
+            </div>
+
+            {/* Row 2: Severity Filter Pills */}
+            <div className="flex flex-wrap items-center justify-between gap-2 pt-1 border-t border-zinc-200/80 dark:border-zinc-800/80">
+              <div className="flex flex-wrap items-center gap-1.5">
+                <span className="inline-flex items-center gap-1 text-zinc-500 font-semibold mr-1">
+                  <Filter size={12} className="text-zinc-400" /> Severity:
+                </span>
+                {SEVERITY_OPTIONS.map((sev) => {
+                  const isActive = severityFilter === sev;
+                  const activeColor =
+                    sev === 'Critical'
+                      ? 'bg-red-600 text-white border-red-500'
+                      : sev === 'High'
+                      ? 'bg-orange-600 text-white border-orange-500'
+                      : sev === 'Medium'
+                      ? 'bg-amber-600 text-white border-amber-500'
+                      : sev === 'Low'
+                      ? 'bg-sky-600 text-white border-sky-500'
+                      : sev === 'Info'
+                      ? 'bg-emerald-600 text-white border-emerald-500'
+                      : 'bg-zinc-900 dark:bg-zinc-100 text-white dark:text-zinc-950 border-zinc-900 dark:border-zinc-100';
+
+                  return (
+                    <button
+                      key={sev}
+                      type="button"
+                      data-testid={`siem-sev-${sev.toLowerCase()}`}
+                      onClick={() => setSeverityFilter(sev)}
+                      className={`px-2.5 py-1 rounded-lg font-semibold border transition-colors inline-flex items-center gap-1.5 ${
+                        isActive
+                          ? activeColor
+                          : 'bg-white dark:bg-zinc-900 text-zinc-600 dark:text-zinc-400 border-zinc-200 dark:border-zinc-700 hover:bg-zinc-100 dark:hover:bg-zinc-800'
+                      }`}
+                    >
+                      <span>{sev}</span>
+                      <span className="font-mono text-[10px] opacity-80 tabular-nums">
+                        ({severityCounts[sev]})
+                      </span>
+                    </button>
+                  );
+                })}
+              </div>
+
+              <div className="flex items-center gap-2">
+                <span data-testid="siem-filter-count" className="text-[11px] font-mono text-zinc-500 dark:text-zinc-400">
+                  Showing {filteredThreats.length} of {threatLogs.length}
+                </span>
+                {hasActiveFilters && (
+                  <button
+                    type="button"
+                    data-testid="siem-clear-filters-btn"
+                    onClick={handleResetFilters}
+                    className="px-2.5 py-1 rounded-lg text-[11px] font-semibold bg-zinc-200/80 dark:bg-zinc-800 hover:bg-zinc-300 dark:hover:bg-zinc-700 text-zinc-700 dark:text-zinc-200 inline-flex items-center gap-1 transition-colors"
+                  >
+                    <RotateCcw size={11} /> Clear Filters
+                  </button>
+                )}
+              </div>
+            </div>
+
+            {/* Row 3: Timestamp Range Presets & Custom Start/End Date-Time Pickers */}
+            <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3 pt-2 border-t border-zinc-200/80 dark:border-zinc-800/80">
+              <div className="flex flex-wrap items-center gap-1.5">
+                <span className="inline-flex items-center gap-1 text-zinc-500 font-semibold mr-1">
+                  <Calendar size={12} className="text-zinc-400" /> Time Range:
+                </span>
+                {TIME_PRESETS.map((preset) => (
+                  <button
+                    key={preset.id}
+                    type="button"
+                    data-testid={`siem-time-preset-${preset.id}`}
+                    onClick={() => handleSelectTimePreset(preset.id)}
+                    className={`px-2.5 py-1 rounded-lg font-semibold border transition-colors ${
+                      timePreset === preset.id
+                        ? 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 border-emerald-500/40'
+                        : 'bg-white dark:bg-zinc-900 text-zinc-600 dark:text-zinc-400 border-zinc-200 dark:border-zinc-700 hover:bg-zinc-100 dark:hover:bg-zinc-800'
+                    }`}
+                  >
+                    {preset.label}
+                  </button>
+                ))}
+              </div>
+
+              <div className="flex flex-wrap items-center gap-2">
+                <label className="inline-flex items-center gap-1.5 text-[11px] text-zinc-500 dark:text-zinc-400">
+                  <span className="font-semibold">From</span>
+                  <input
+                    type="datetime-local"
+                    data-testid="siem-time-from"
+                    value={fromTimestamp}
+                    onChange={(e) => handleFromTimestampChange(e.target.value)}
+                    className="px-2 py-1 rounded-lg bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-700 text-zinc-800 dark:text-zinc-200 font-mono text-[11px] focus:outline-none focus:ring-2 focus:ring-emerald-500/60"
+                  />
+                </label>
+                <label className="inline-flex items-center gap-1.5 text-[11px] text-zinc-500 dark:text-zinc-400">
+                  <span className="font-semibold">To</span>
+                  <input
+                    type="datetime-local"
+                    data-testid="siem-time-to"
+                    value={toTimestamp}
+                    onChange={(e) => handleToTimestampChange(e.target.value)}
+                    className="px-2 py-1 rounded-lg bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-700 text-zinc-800 dark:text-zinc-200 font-mono text-[11px] focus:outline-none focus:ring-2 focus:ring-emerald-500/60"
+                  />
+                </label>
+              </div>
+            </div>
+          </div>
+
+          {/* Threat Activity Trend & Spike Analysis Line Chart */}
+          <SiemThreatTrendChart
+            threats={filteredThreats}
+            parseThreatTimeMs={parseThreatTimeMs}
+            hasActiveFilters={hasActiveFilters}
+            onResetFilters={handleResetFilters}
+          />
+
+          {/* Threat Logs Table */}
+          {filteredThreats.length === 0 ? (
+            <div className="p-8 text-center text-xs text-zinc-500 bg-zinc-50 dark:bg-zinc-800/40 rounded-2xl border border-zinc-200 dark:border-zinc-800 space-y-2">
+              <div>No threat log entries found matching your filter criteria.</div>
+              {hasActiveFilters && (
+                <button
+                  type="button"
+                  onClick={handleResetFilters}
+                  className="px-3 py-1.5 rounded-lg text-xs font-semibold bg-emerald-600 hover:bg-emerald-500 text-white transition-colors"
+                >
+                  Reset All Filters
+                </button>
+              )}
+            </div>
+          ) : (
+            <div className="overflow-x-auto border border-zinc-200 dark:border-zinc-800 rounded-2xl">
+              <table className="w-full text-left text-xs">
+                <thead>
+                  <tr className="bg-zinc-50 dark:bg-zinc-800/80 border-b border-zinc-200 dark:border-zinc-800 text-zinc-400 uppercase text-[10px]">
+                    <th className="p-3 font-semibold">Severity</th>
+                    <th className="p-3 font-semibold">Timestamp</th>
+                    <th className="p-3 font-semibold">Source IP</th>
+                    <th className="p-3 font-semibold">Target Port</th>
+                    <th className="p-3 font-semibold">Signature</th>
+                    <th className="p-3 font-semibold">Automated Response Action</th>
+                    <th className="p-3 font-semibold text-right">Inspect</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-zinc-100 dark:divide-zinc-800/60 font-mono">
+                  {filteredThreats.map((threat) => (
+                    <tr
+                      key={threat.id}
+                      data-testid="siem-threat-row"
+                      className="hover:bg-zinc-50 dark:hover:bg-zinc-800/40 transition-colors"
+                    >
+                      <td className="p-3">
+                        <span
+                          className={`px-2 py-0.5 rounded-full text-[10px] font-bold font-sans uppercase border ${getSeverityBadgeStyle(
+                            threat.severity
+                          )}`}
+                        >
+                          {threat.severity}
+                        </span>
+                      </td>
+                      <td className="p-3 text-zinc-500 text-[11px] whitespace-nowrap">
+                        {formatThreatTimestamp(threat)}
+                      </td>
+                      <td className="p-3 font-bold text-zinc-800 dark:text-zinc-200">
+                        <button
+                          type="button"
+                          onClick={() => setSourceIpFilter(threat.sourceIp)}
+                          title={`Filter history by ${threat.sourceIp}`}
+                          className="hover:text-emerald-500 hover:underline transition-colors text-left"
+                        >
+                          {threat.sourceIp}
+                        </button>
+                      </td>
+                      <td className="p-3">
+                        <span className="px-2 py-0.5 rounded bg-zinc-100 dark:bg-zinc-800 text-zinc-700 dark:text-zinc-300 font-sans text-[11px]">
+                          Port {threat.port} ({threat.service})
+                        </span>
+                      </td>
+                      <td className="p-3 font-sans font-semibold text-zinc-800 dark:text-zinc-200 truncate max-w-xs">
+                        {threat.signature}
+                      </td>
+                      <td className="p-3 text-emerald-600 dark:text-emerald-400 font-sans text-[11px]">
+                        {threat.actionTaken}
+                      </td>
+                      <td className="p-3 text-right">
+                        <button
+                          type="button"
+                          onClick={() => setSelectedThreat(threat)}
+                          className="p-1.5 bg-zinc-100 dark:bg-zinc-800 hover:bg-zinc-200 dark:hover:bg-zinc-700 text-zinc-700 dark:text-zinc-300 rounded-lg transition-colors inline-flex items-center gap-1 font-sans text-[11px]"
+                        >
+                          <Eye size={12} /> Inspect
+                        </button>
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
+
+          {/* Threat Detail Modal */}
+          {selectedThreat && (
+            <div className="fixed inset-0 z-50 bg-black/60 backdrop-blur-sm flex items-center justify-center p-4">
+              <div className="bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 rounded-2xl p-6 max-w-lg w-full shadow-2xl space-y-4">
+                <div className="flex items-center justify-between border-b border-zinc-200 dark:border-zinc-800 pb-3">
+                  <h3 className="font-bold text-zinc-900 dark:text-zinc-100 text-sm flex items-center gap-2">
+                    <ShieldAlert size={16} className="text-red-500" />
+                    IndexedDB Threat Event Inspection
+                  </h3>
+                  <button
+                    type="button"
+                    onClick={() => setSelectedThreat(null)}
+                    className="text-zinc-400 hover:text-zinc-100 transition-colors"
+                  >
+                    ✕
+                  </button>
+                </div>
+
+                <div className="space-y-3 text-xs">
+                  <div className="flex items-center justify-between">
+                    <span className="text-zinc-400 uppercase font-bold">Severity:</span>
+                    <span className="font-bold text-red-500">{selectedThreat.severity}</span>
+                  </div>
+                  <div className="flex items-center justify-between">
+                    <span className="text-zinc-400 uppercase font-bold">Source IP:</span>
+                    <span className="font-mono text-zinc-800 dark:text-zinc-200 font-bold">
+                      {selectedThreat.sourceIp}
+                    </span>
+                  </div>
+                  <div className="flex items-center justify-between">
+                    <span className="text-zinc-400 uppercase font-bold">Targeted Port:</span>
+                    <span className="font-mono text-zinc-800 dark:text-zinc-200">
+                      Port {selectedThreat.port} ({selectedThreat.service})
+                    </span>
+                  </div>
+                  <div className="flex items-center justify-between">
+                    <span className="text-zinc-400 uppercase font-bold">Timestamp:</span>
+                    <span className="font-mono text-zinc-500 dark:text-zinc-400">
+                      {formatThreatTimestamp(selectedThreat)}
+                    </span>
+                  </div>
+
+                  <div className="bg-zinc-950 p-3 rounded-xl border border-zinc-800 font-mono text-emerald-400 space-y-1">
+                    <div className="text-[10px] uppercase font-bold text-zinc-500">Anomaly Diagnostic Details</div>
+                    <div className="text-[11px] leading-relaxed">{selectedThreat.details}</div>
+                  </div>
+
+                  <div className="bg-red-500/10 p-3 rounded-xl border border-red-500/20 text-red-400 space-y-1">
+                    <div className="text-[10px] uppercase font-bold text-red-500">Action Applied</div>
+                    <div className="text-[11px] font-semibold">{selectedThreat.actionTaken}</div>
+                  </div>
+                </div>
+              </div>
+            </div>
+          )}
+        </div>
+      )}
+    </div>
+  );
+}
+
+

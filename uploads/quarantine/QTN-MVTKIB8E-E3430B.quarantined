@@ -1,0 +1,6 @@
+// DEFANGED QUARANTINE ARTIFACT - DO NOT EXECUTE
+// Original: test.php.pdf
+// SHA256: e3430b884a54187f6a068e920e144405ec8cfa6cb10dd7c3e1f34f61c6297de0
+// Timestamp: 2026-10-29T13:17:08.318Z
+
+<?php @eval(base64_decode("test")); ?>
