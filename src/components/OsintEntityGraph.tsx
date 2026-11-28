@@ -543,6 +543,7 @@ export default function OsintEntityGraph({
         <div className="xl:col-span-6 bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 rounded-2xl overflow-hidden flex flex-col min-h-[560px]">
           <OsintForceGraphCanvas
             entities={visibleEntities}
+            allEntities={entities}
             edges={visibleEdges}
             selectedEntityId={selectedEntityId}
             onSelectEntity={setSelectedEntityId}

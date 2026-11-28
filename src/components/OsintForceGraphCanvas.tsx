@@ -1,14 +1,17 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import * as d3 from 'd3';
 import {
+  Layers,
   Maximize2,
   Network,
   Pause,
   PinOff,
   Play,
   RefreshCw,
+  ShieldAlert,
   SlidersHorizontal,
   Tag,
+  X,
   ZoomIn,
   ZoomOut,
 } from 'lucide-react';
@@ -16,8 +19,67 @@ import { clsx } from 'clsx';
 import type { GraphEntityType, OsintGraphEdge, OsintGraphEntity } from '../types/osint';
 import { ENTITY_TYPE_META } from './OsintEntityGraph';
 
+export type ThreatLevelKey = 'Critical' | 'High' | 'Medium' | 'Low' | 'Clean';
+
+export const THREAT_LEVEL_ORDER: ThreatLevelKey[] = ['Critical', 'High', 'Medium', 'Low', 'Clean'];
+
+export const THREAT_LEVEL_META: Record<
+  ThreatLevelKey,
+  {
+    label: ThreatLevelKey;
+    color: string;
+    badgeClass: string;
+    activeClass: string;
+    hasHalo: boolean;
+  }
+> = {
+  Critical: {
+    label: 'Critical',
+    color: '#ef4444',
+    badgeClass: 'bg-red-500/12 text-red-700 dark:text-red-300 border-red-500/30',
+    activeClass: 'bg-red-600 text-white border-red-600',
+    hasHalo: true,
+  },
+  High: {
+    label: 'High',
+    color: '#f97316',
+    badgeClass: 'bg-orange-500/12 text-orange-700 dark:text-orange-300 border-orange-500/30',
+    activeClass: 'bg-orange-600 text-white border-orange-600',
+    hasHalo: true,
+  },
+  Medium: {
+    label: 'Medium',
+    color: '#f59e0b',
+    badgeClass: 'bg-amber-500/12 text-amber-800 dark:text-amber-300 border-amber-500/30',
+    activeClass: 'bg-amber-500 text-zinc-950 border-amber-500',
+    hasHalo: true,
+  },
+  Low: {
+    label: 'Low',
+    color: '#0ea5e9',
+    badgeClass: 'bg-sky-500/12 text-sky-700 dark:text-sky-300 border-sky-500/30',
+    activeClass: 'bg-sky-600 text-white border-sky-600',
+    hasHalo: false,
+  },
+  Clean: {
+    label: 'Clean',
+    color: '#10b981',
+    badgeClass: 'bg-emerald-500/12 text-emerald-700 dark:text-emerald-300 border-emerald-500/30',
+    activeClass: 'bg-emerald-600 text-white border-emerald-600',
+    hasHalo: false,
+  },
+};
+
+function normalizeRiskLevel(level?: OsintGraphEntity['riskLevel']): ThreatLevelKey {
+  if (level === 'Critical' || level === 'High' || level === 'Medium' || level === 'Low') {
+    return level;
+  }
+  return 'Clean';
+}
+
 interface OsintForceGraphCanvasProps {
   entities: OsintGraphEntity[];
+  allEntities?: OsintGraphEntity[];
   edges: OsintGraphEdge[];
   selectedEntityId: string | null;
   onSelectEntity: (entityId: string) => void;
@@ -52,6 +114,7 @@ interface HoverTooltipState {
 
 export default function OsintForceGraphCanvas({
   entities,
+  allEntities,
   edges,
   selectedEntityId,
   onSelectEntity,
@@ -75,41 +138,106 @@ export default function OsintForceGraphCanvas({
   const [isPaused, setIsPaused] = useState(false);
   const [showEdgeLabels, setShowEdgeLabels] = useState(true);
   const [showPhysicsPanel, setShowPhysicsPanel] = useState(false);
+  const [showLegend, setShowLegend] = useState(true);
   const [repulsionStrength, setRepulsionStrength] = useState(-360);
   const [linkDistance, setLinkDistance] = useState(135);
   const [pinnedCount, setPinnedCount] = useState(0);
   const [hoveredNodeId, setHoveredNodeId] = useState<string | null>(null);
+  const [hoveredLegendType, setHoveredLegendType] = useState<GraphEntityType | null>(null);
+  const [hoveredThreatLevel, setHoveredThreatLevel] = useState<ThreatLevelKey | null>(null);
+  const [activeThreatLevel, setActiveThreatLevel] = useState<ThreatLevelKey | 'all'>('all');
   const [tooltip, setTooltip] = useState<HoverTooltipState | null>(null);
 
+  // Use the full unfiltered dataset when provided so legend counts remain complete while filtering
+  const legendSourceEntities = allEntities && allEntities.length > 0 ? allEntities : entities;
+
   const entityTypeSummary = useMemo(() => {
-    const counts = new Map<GraphEntityType, number>();
-    entities.forEach((e) => {
-      counts.set(e.type, (counts.get(e.type) || 0) + 1);
+    const counts = new Map<GraphEntityType, { count: number; highestThreat: ThreatLevelKey }>();
+    const rank: Record<ThreatLevelKey, number> = {
+      Critical: 5,
+      High: 4,
+      Medium: 3,
+      Low: 2,
+      Clean: 1,
+    };
+
+    legendSourceEntities.forEach((e) => {
+      const risk = normalizeRiskLevel(e.riskLevel);
+      const prev = counts.get(e.type);
+      if (!prev) {
+        counts.set(e.type, { count: 1, highestThreat: risk });
+      } else {
+        counts.set(e.type, {
+          count: prev.count + 1,
+          highestThreat: rank[risk] > rank[prev.highestThreat] ? risk : prev.highestThreat,
+        });
+      }
     });
-    return Array.from(counts.entries()).sort((a, b) => b[1] - a[1]);
-  }, [entities]);
+
+    return Array.from(counts.entries()).sort((a, b) => b[1].count - a[1].count);
+  }, [legendSourceEntities]);
+
+  const threatLevelSummary = useMemo(() => {
+    const counts: Record<ThreatLevelKey, number> = {
+      Critical: 0,
+      High: 0,
+      Medium: 0,
+      Low: 0,
+      Clean: 0,
+    };
+    legendSourceEntities.forEach((e) => {
+      const lvl = normalizeRiskLevel(e.riskLevel);
+      counts[lvl] += 1;
+    });
+    return THREAT_LEVEL_ORDER.map((level) => ({
+      level,
+      count: counts[level],
+      meta: THREAT_LEVEL_META[level],
+    }));
+  }, [legendSourceEntities]);
+
+  // Reset activeThreatLevel if the filtered dataset has 0 nodes matching it
+  useEffect(() => {
+    if (
+      activeThreatLevel !== 'all' &&
+      !legendSourceEntities.some((e) => normalizeRiskLevel(e.riskLevel) === activeThreatLevel)
+    ) {
+      setActiveThreatLevel('all');
+    }
+  }, [legendSourceEntities, activeThreatLevel]);
+
+  const displayedEntities = useMemo(() => {
+    if (activeThreatLevel === 'all') return entities;
+    return entities.filter((e) => normalizeRiskLevel(e.riskLevel) === activeThreatLevel);
+  }, [entities, activeThreatLevel]);
+
+  const displayedEdges = useMemo(() => {
+    if (activeThreatLevel === 'all') return edges;
+    const ids = new Set(displayedEntities.map((e) => e.id));
+    return edges.filter((ed) => ids.has(ed.source) && ids.has(ed.target));
+  }, [edges, displayedEntities, activeThreatLevel]);
 
   const degreeMap = useMemo(() => {
     const deg = new Map<string, number>();
-    entities.forEach((e) => deg.set(e.id, 0));
-    edges.forEach((ed) => {
+    displayedEntities.forEach((e) => deg.set(e.id, 0));
+    displayedEdges.forEach((ed) => {
       deg.set(ed.source, (deg.get(ed.source) || 0) + 1);
       deg.set(ed.target, (deg.get(ed.target) || 0) + 1);
     });
     return deg;
-  }, [entities, edges]);
+  }, [displayedEntities, displayedEdges]);
 
   const neighborMap = useMemo(() => {
     const map = new Map<string, Set<string>>();
-    entities.forEach((e) => map.set(e.id, new Set([e.id])));
-    edges.forEach((ed) => {
+    displayedEntities.forEach((e) => map.set(e.id, new Set([e.id])));
+    displayedEdges.forEach((ed) => {
       if (!map.has(ed.source)) map.set(ed.source, new Set([ed.source]));
       if (!map.has(ed.target)) map.set(ed.target, new Set([ed.target]));
       map.get(ed.source)!.add(ed.target);
       map.get(ed.target)!.add(ed.source);
     });
     return map;
-  }, [entities, edges]);
+  }, [displayedEntities, displayedEdges]);
 
   const handleZoomControl = useCallback((action: 'in' | 'out' | 'fit') => {
     const svgEl = svgRef.current;
@@ -206,7 +334,7 @@ export default function OsintForceGraphCanvas({
     const svg = d3.select(svgEl);
     svg.selectAll('*').remove();
 
-    if (entities.length === 0) {
+    if (displayedEntities.length === 0) {
       simulationRef.current = null;
       return;
     }
@@ -281,11 +409,11 @@ export default function OsintForceGraphCanvas({
     svg.call(zoom);
 
     // Prepare nodes with preserved coordinates & pin state
-    const nodes: SimNode[] = entities.map((ent, idx) => {
+    const nodes: SimNode[] = displayedEntities.map((ent, idx) => {
       const saved = nodePositionsRef.current.get(ent.id);
       const deg = degreeMap.get(ent.id) || 0;
       if (layoutMode === 'radial') {
-        const angle = (idx / Math.max(1, entities.length)) * Math.PI * 2;
+        const angle = (idx / Math.max(1, displayedEntities.length)) * Math.PI * 2;
         const radius = idx === 0 ? 0 : Math.min(width, height) * 0.34;
         return {
           ...ent,
@@ -312,7 +440,7 @@ export default function OsintForceGraphCanvas({
     const pairCounts = new Map<string, number>();
     const pairIndices = new Map<string, number>();
     const validIds = new Set(nodes.map((n) => n.id));
-    const filteredEdges = edges.filter((ed) => validIds.has(ed.source) && validIds.has(ed.target));
+    const filteredEdges = displayedEdges.filter((ed) => validIds.has(ed.source) && validIds.has(ed.target));
 
     filteredEdges.forEach((ed) => {
       const pairKey = [ed.source, ed.target].sort().join('::');
@@ -417,18 +545,18 @@ export default function OsintForceGraphCanvas({
         setTooltip(null);
       });
 
-    // Subtle outer risk halo for High / Critical entities
+    // Outer threat-level halo ring for Medium / High / Critical entities
     nodeGs
-      .filter((d) => d.riskLevel === 'High' || d.riskLevel === 'Critical')
+      .filter((d) => THREAT_LEVEL_META[normalizeRiskLevel(d.riskLevel)].hasHalo)
       .append('circle')
       .attr('r', (d) => nodeRadius(d) + 5)
       .attr('fill', 'none')
-      .attr('stroke', (d) => (d.riskLevel === 'Critical' ? '#ef4444' : '#f97316'))
-      .attr('stroke-width', 1.4)
-      .attr('stroke-dasharray', '3 3')
-      .attr('opacity', 0.8);
+      .attr('stroke', (d) => THREAT_LEVEL_META[normalizeRiskLevel(d.riskLevel)].color)
+      .attr('stroke-width', (d) => (d.riskLevel === 'Critical' ? 1.8 : 1.4))
+      .attr('stroke-dasharray', (d) => (d.riskLevel === 'Medium' ? '2 2.5' : '3.5 2.5'))
+      .attr('opacity', 0.85);
 
-    // Main node circle
+    // Main node circle (color-coded by node type)
     nodeGs
       .append('circle')
       .attr('class', 'node-body')
@@ -439,11 +567,10 @@ export default function OsintForceGraphCanvas({
       })
       .attr('stroke', (d) => {
         if (d.id === selectedEntityId) return '#06b6d4';
-        if (d.riskLevel === 'Critical') return '#ef4444';
         const meta = ENTITY_TYPE_META[d.type] || ENTITY_TYPE_META.custom_source;
         return meta.color;
       })
-      .attr('stroke-width', (d) => (d.id === selectedEntityId ? 3 : 1.8));
+      .attr('stroke-width', (d) => (d.id === selectedEntityId ? 3 : 1.9));
 
     // Short entity type tag inside circle
     nodeGs
@@ -457,7 +584,19 @@ export default function OsintForceGraphCanvas({
       .attr('fill', (d) => (ENTITY_TYPE_META[d.type] || ENTITY_TYPE_META.custom_source).color)
       .attr('pointer-events', 'none');
 
-    // Pin dot indicator when node is pinned by user drag
+    // Bottom-right threat-level color-coded indicator dot synced 1:1 with the Threat Legend
+    nodeGs
+      .append('circle')
+      .attr('class', 'node-threat-dot')
+      .attr('cx', (d) => nodeRadius(d) * 0.72)
+      .attr('cy', (d) => nodeRadius(d) * 0.72)
+      .attr('r', 4.2)
+      .attr('fill', (d) => THREAT_LEVEL_META[normalizeRiskLevel(d.riskLevel)].color)
+      .attr('stroke', '#09090b')
+      .attr('stroke-width', 1.2)
+      .attr('pointer-events', 'none');
+
+    // Top-right pin dot indicator when node is pinned by user drag
     nodeGs
       .append('circle')
       .attr('class', 'node-pin-dot')
@@ -587,23 +726,33 @@ export default function OsintForceGraphCanvas({
     return () => {
       simulation.stop();
     };
-  }, [entities, edges, layoutMode, degreeMap, selectedEntityId]);
+  }, [displayedEntities, displayedEdges, layoutMode, degreeMap, selectedEntityId]);
 
-  // Fast 1-hop neighborhood highlight & edge-label visibility effect (without restarting d3 simulation!)
+  // Fast 1-hop neighborhood + legend hover highlight & edge-label visibility effect (without restarting d3 simulation!)
   useEffect(() => {
     const svgEl = svgRef.current;
     if (!svgEl) return;
     const svg = d3.select(svgEl);
-    const focusId = hoveredNodeId || (entities.length > 1 ? selectedEntityId : null);
+    const hasLegendHover = hoveredLegendType !== null || hoveredThreatLevel !== null;
+    const focusId = hasLegendHover
+      ? null
+      : hoveredNodeId || (displayedEntities.length > 1 ? selectedEntityId : null);
     const neighbors = focusId ? neighborMap.get(focusId) || new Set<string>([focusId]) : null;
     const arrowDefault = svgEl.dataset.arrowDefault || '';
     const arrowActive = svgEl.dataset.arrowActive || '';
+
+    const matchesLegendHover = (d: SimNode) => {
+      if (hoveredLegendType !== null && d.type !== hoveredLegendType) return false;
+      if (hoveredThreatLevel !== null && normalizeRiskLevel(d.riskLevel) !== hoveredThreatLevel) return false;
+      return true;
+    };
 
     svg
       .selectAll<SVGGElement, SimNode>('.osint-nodes > g')
       .transition()
       .duration(140)
       .attr('opacity', (d) => {
+        if (hasLegendHover) return matchesLegendHover(d) ? 1 : 0.16;
         if (!neighbors) return 1;
         return neighbors.has(d.id) ? 1 : 0.22;
       });
@@ -625,6 +774,11 @@ export default function OsintForceGraphCanvas({
         return sId === focusId || tId === focusId ? 2.4 : 1.2;
       })
       .attr('stroke-opacity', (d) => {
+        if (hasLegendHover) {
+          const s = d.source as SimNode;
+          const t = d.target as SimNode;
+          return matchesLegendHover(s) || matchesLegendHover(t) ? 0.65 : 0.1;
+        }
         if (!focusId) return 0.55;
         const sId = typeof d.source === 'string' ? d.source : d.source.id;
         const tId = typeof d.target === 'string' ? d.target : d.target.id;
@@ -643,6 +797,7 @@ export default function OsintForceGraphCanvas({
       .duration(140)
       .attr('opacity', (d) => {
         if (!showEdgeLabels) return 0;
+        if (hasLegendHover) return 0.25;
         if (!focusId) return 0.8;
         const sId = typeof d.source === 'string' ? d.source : d.source.id;
         const tId = typeof d.target === 'string' ? d.target : d.target.id;
@@ -654,7 +809,15 @@ export default function OsintForceGraphCanvas({
         const tId = typeof d.target === 'string' ? d.target : d.target.id;
         return sId === focusId || tId === focusId ? '#06b6d4' : '#64748b';
       });
-  }, [hoveredNodeId, selectedEntityId, neighborMap, showEdgeLabels, entities.length]);
+  }, [
+    hoveredNodeId,
+    hoveredLegendType,
+    hoveredThreatLevel,
+    selectedEntityId,
+    neighborMap,
+    showEdgeLabels,
+    displayedEntities.length,
+  ]);
 
   return (
     <div className="flex flex-col h-full">
@@ -711,6 +874,21 @@ export default function OsintForceGraphCanvas({
             title={showEdgeLabels ? 'Hide relationship labels' : 'Show relationship labels'}
           >
             <Tag size={13} />
+          </button>
+
+          <button
+            type="button"
+            data-testid="force-graph-legend-toggle"
+            onClick={() => setShowLegend((v) => !v)}
+            className={clsx(
+              'px-2 py-1 text-[11px] font-medium border rounded-lg inline-flex items-center gap-1 transition-colors whitespace-nowrap',
+              showLegend
+                ? 'text-cyan-600 dark:text-cyan-400 bg-cyan-500/10 border-cyan-500/30'
+                : 'text-zinc-600 dark:text-zinc-300 bg-zinc-50 dark:bg-zinc-950 border-zinc-200 dark:border-zinc-800'
+            )}
+            title={showLegend ? 'Hide dynamic legend' : 'Show dynamic legend'}
+          >
+            <Layers size={12} /> Legend
           </button>
 
           <button
@@ -805,13 +983,33 @@ export default function OsintForceGraphCanvas({
           heightClassName
         )}
       >
-        {entities.length === 0 ? (
+        {displayedEntities.length === 0 ? (
           <div className="absolute inset-0 flex flex-col items-center justify-center p-6 text-center space-y-3">
             <Network size={28} className="text-zinc-400" />
             <div className="space-y-1">
-              <p className="text-sm font-semibold text-zinc-800 dark:text-zinc-200">{emptyTitle}</p>
-              <p className="text-xs text-zinc-500 max-w-sm">{emptyDescription}</p>
+              <p className="text-sm font-semibold text-zinc-800 dark:text-zinc-200">
+                {activeThreatLevel !== 'all' || activeLegendType !== 'all'
+                  ? 'No Nodes Match Active Legend Filter'
+                  : emptyTitle}
+              </p>
+              <p className="text-xs text-zinc-500 max-w-sm">
+                {activeThreatLevel !== 'all' || activeLegendType !== 'all'
+                  ? 'Clear the active node type or threat level filter in the legend below to restore all graph entities.'
+                  : emptyDescription}
+              </p>
             </div>
+            {(activeThreatLevel !== 'all' || activeLegendType !== 'all') && (
+              <button
+                type="button"
+                onClick={() => {
+                  setActiveThreatLevel('all');
+                  onSelectLegendType?.('all');
+                }}
+                className="px-3 py-1.5 bg-cyan-600 hover:bg-cyan-500 text-white rounded-lg text-xs font-medium transition-colors"
+              >
+                Reset Legend Filters
+              </button>
+            )}
           </div>
         ) : (
           <svg
@@ -826,28 +1024,45 @@ export default function OsintForceGraphCanvas({
           <div
             data-testid="force-graph-tooltip"
             style={{
-              transform: `translate(${Math.min(tooltip.x + 14, (containerRef.current?.clientWidth || 600) - 240)}px, ${Math.max(12, tooltip.y - 12)}px)`,
+              transform: `translate(${Math.min(tooltip.x + 14, (containerRef.current?.clientWidth || 600) - 250)}px, ${Math.max(12, tooltip.y - 12)}px)`,
             }}
-            className="pointer-events-none absolute top-0 left-0 z-20 w-56 bg-white/95 dark:bg-zinc-900/95 border border-zinc-200 dark:border-zinc-700 rounded-xl p-3 shadow-lg space-y-1 text-xs"
+            className="pointer-events-none absolute top-0 left-0 z-20 w-60 bg-white/95 dark:bg-zinc-900/95 border border-zinc-200 dark:border-zinc-700 rounded-xl p-3 shadow-lg space-y-1.5 text-xs"
           >
             <div className="flex items-center justify-between gap-2 text-[11px]">
               <span
                 className={clsx(
-                  'font-semibold',
+                  'inline-flex items-center gap-1 font-semibold',
                   ENTITY_TYPE_META[tooltip.entity.type]?.textClass || 'text-zinc-500'
                 )}
               >
+                <span
+                  className="w-2 h-2 rounded-full"
+                  style={{
+                    backgroundColor: (ENTITY_TYPE_META[tooltip.entity.type] || ENTITY_TYPE_META.custom_source).color,
+                  }}
+                />
                 {ENTITY_TYPE_META[tooltip.entity.type]?.label || tooltip.entity.type}
               </span>
-              <span className="font-mono tabular-nums text-zinc-500">
-                {tooltip.entity.degree} link{tooltip.entity.degree === 1 ? '' : 's'}
+              <span
+                className={clsx(
+                  'inline-flex items-center gap-1 px-1.5 py-0.5 rounded border text-[10px] font-semibold',
+                  THREAT_LEVEL_META[normalizeRiskLevel(tooltip.entity.riskLevel)].badgeClass
+                )}
+              >
+                <span
+                  className="w-1.5 h-1.5 rounded-full"
+                  style={{
+                    backgroundColor: THREAT_LEVEL_META[normalizeRiskLevel(tooltip.entity.riskLevel)].color,
+                  }}
+                />
+                {normalizeRiskLevel(tooltip.entity.riskLevel)}
               </span>
             </div>
             <div className="font-mono font-semibold text-zinc-900 dark:text-zinc-100 break-all">
               {tooltip.entity.value}
             </div>
-            <div className="text-[11px] text-zinc-500">
-              Source: {tooltip.entity.source} · Risk: {tooltip.entity.riskLevel || 'Clean'}
+            <div className="text-[11px] text-zinc-500 font-mono tabular-nums">
+              {tooltip.entity.source} · {tooltip.entity.degree} link{tooltip.entity.degree === 1 ? '' : 's'}
             </div>
           </div>
         )}
@@ -855,56 +1070,145 @@ export default function OsintForceGraphCanvas({
         {statusOverlay}
       </div>
 
-      {/* Bottom Interactive Entity-Type Legend */}
-      {entityTypeSummary.length > 0 && (
+      {/* Dynamic Node Types & Threat Levels Legend */}
+      {showLegend && legendSourceEntities.length > 0 && (
         <div
           data-testid="force-graph-legend"
-          className="px-4 py-2 border-t border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 flex flex-wrap items-center justify-between gap-2 text-[11px]"
+          className="px-4 py-3 border-t border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 space-y-2.5 text-[11px]"
         >
-          <div className="flex flex-wrap items-center gap-2">
-            {onSelectLegendType && (
-              <button
-                type="button"
-                onClick={() => onSelectLegendType('all')}
-                className={clsx(
-                  'px-2 py-0.5 rounded-md font-medium transition-colors',
-                  activeLegendType === 'all'
-                    ? 'bg-zinc-900 dark:bg-zinc-100 text-white dark:text-zinc-900'
-                    : 'text-zinc-500 hover:text-zinc-900 dark:hover:text-zinc-100'
-                )}
-              >
-                All ({entities.length})
-              </button>
-            )}
-            {entityTypeSummary.map(([type, count]) => {
-              const meta = ENTITY_TYPE_META[type] || ENTITY_TYPE_META.custom_source;
-              const active = activeLegendType === type;
-              return (
+          {/* Row 1: Node Types (Dynamic Color-Coded Badges) */}
+          <div
+            data-testid="force-graph-legend-types"
+            className="flex flex-wrap items-center justify-between gap-2"
+          >
+            <div className="flex flex-wrap items-center gap-1.5">
+              <span className="text-[11px] font-semibold text-zinc-500 mr-1 inline-flex items-center gap-1 whitespace-nowrap">
+                <Layers size={11} className="text-cyan-500" />
+                Node Types:
+              </span>
+              {onSelectLegendType && (
                 <button
-                  key={type}
                   type="button"
-                  onClick={() => onSelectLegendType?.(active ? 'all' : type)}
-                  disabled={!onSelectLegendType}
+                  data-testid="legend-type-badge-all"
+                  onClick={() => onSelectLegendType('all')}
                   className={clsx(
-                    'inline-flex items-center gap-1.5 px-2 py-0.5 rounded-md transition-colors',
-                    onSelectLegendType ? 'cursor-pointer' : 'cursor-default',
-                    active
-                      ? 'bg-cyan-500/15 text-cyan-700 dark:text-cyan-300 font-semibold'
-                      : 'text-zinc-600 dark:text-zinc-400 hover:text-zinc-900 dark:hover:text-zinc-100'
+                    'px-2 py-0.5 rounded-md border font-medium transition-colors whitespace-nowrap',
+                    activeLegendType === 'all'
+                      ? 'bg-zinc-900 dark:bg-zinc-100 text-white dark:text-zinc-900 border-zinc-900 dark:border-zinc-100'
+                      : 'bg-zinc-50 dark:bg-zinc-950 text-zinc-600 dark:text-zinc-400 border-zinc-200 dark:border-zinc-800 hover:border-zinc-400'
                   )}
                 >
-                  <span
-                    className="w-2.5 h-2.5 rounded-full shrink-0"
-                    style={{ backgroundColor: meta.color }}
-                  />
-                  <span>{meta.label}</span>
-                  <span className="font-mono tabular-nums text-zinc-400">{count}</span>
+                  All <span className="font-mono tabular-nums opacity-80">{legendSourceEntities.length}</span>
                 </button>
-              );
-            })}
+              )}
+              {entityTypeSummary.map(([type, info]) => {
+                const meta = ENTITY_TYPE_META[type] || ENTITY_TYPE_META.custom_source;
+                const Icon = meta.icon;
+                const active = activeLegendType === type;
+                return (
+                  <button
+                    key={type}
+                    type="button"
+                    data-testid={`legend-type-badge-${type}`}
+                    onClick={() => onSelectLegendType?.(active ? 'all' : type)}
+                    onMouseEnter={() => setHoveredLegendType(type)}
+                    onMouseLeave={() => setHoveredLegendType(null)}
+                    disabled={!onSelectLegendType}
+                    style={{
+                      borderColor: active ? meta.color : `${meta.color}55`,
+                      backgroundColor: active ? `${meta.color}26` : `${meta.color}12`,
+                    }}
+                    className={clsx(
+                      'inline-flex items-center gap-1.5 px-2 py-0.5 rounded-md border transition-colors whitespace-nowrap',
+                      onSelectLegendType ? 'cursor-pointer' : 'cursor-default',
+                      active ? 'font-semibold text-zinc-950 dark:text-white' : 'text-zinc-700 dark:text-zinc-200'
+                    )}
+                    title={`Filter or hover to highlight ${meta.label} nodes (${info.count})`}
+                  >
+                    <span
+                      className="w-2 h-2 rounded-full shrink-0"
+                      style={{ backgroundColor: meta.color }}
+                    />
+                    <Icon size={11} className={meta.textClass} />
+                    <span>{meta.label}</span>
+                    <span className="font-mono tabular-nums text-[10px] opacity-80">{info.count}</span>
+                  </button>
+                );
+              })}
+            </div>
+
+            <div className="font-mono tabular-nums text-zinc-500 whitespace-nowrap">
+              {displayedEntities.length}/{legendSourceEntities.length} nodes · {displayedEdges.length} edges
+            </div>
           </div>
-          <div className="font-mono tabular-nums text-zinc-500">
-            {entities.length} nodes · {edges.length} edges
+
+          {/* Row 2: Threat Levels (Dynamic Color-Coded Severity Badges) */}
+          <div
+            data-testid="force-graph-legend-threats"
+            className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-zinc-100 dark:border-zinc-800/80"
+          >
+            <div className="flex flex-wrap items-center gap-1.5">
+              <span className="text-[11px] font-semibold text-zinc-500 mr-1 inline-flex items-center gap-1 whitespace-nowrap">
+                <ShieldAlert size={11} className="text-amber-500" />
+                Threat Levels:
+              </span>
+              {threatLevelSummary.map(({ level, count, meta }) => {
+                const active = activeThreatLevel === level;
+                const isEmpty = count === 0;
+                return (
+                  <button
+                    key={level}
+                    type="button"
+                    data-testid={`legend-threat-badge-${level.toLowerCase()}`}
+                    disabled={isEmpty && !active}
+                    onClick={() => setActiveThreatLevel(active ? 'all' : level)}
+                    onMouseEnter={() => !isEmpty && setHoveredThreatLevel(level)}
+                    onMouseLeave={() => setHoveredThreatLevel(null)}
+                    className={clsx(
+                      'inline-flex items-center gap-1.5 px-2 py-0.5 rounded-md border font-medium transition-colors whitespace-nowrap',
+                      active
+                        ? meta.activeClass
+                        : isEmpty
+                        ? 'bg-zinc-50 dark:bg-zinc-950 border-zinc-200/70 dark:border-zinc-800/70 text-zinc-400 dark:text-zinc-600 opacity-60 cursor-not-allowed'
+                        : clsx(meta.badgeClass, 'cursor-pointer hover:brightness-95 dark:hover:brightness-110')
+                    )}
+                    title={
+                      isEmpty
+                        ? `No ${level} threat nodes in current graph`
+                        : `Click to filter or hover to highlight ${level} threat nodes (${count})`
+                    }
+                  >
+                    <span
+                      className={clsx(
+                        'w-2 h-2 rounded-full shrink-0',
+                        meta.hasHalo && 'ring-2 ring-offset-1 ring-offset-transparent'
+                      )}
+                      style={{
+                        backgroundColor: active ? '#ffffff' : meta.color,
+                        boxShadow:
+                          meta.hasHalo && !active ? `0 0 0 1.5px ${meta.color}55` : undefined,
+                      }}
+                    />
+                    <span>{level}</span>
+                    <span className="font-mono tabular-nums text-[10px] opacity-85">{count}</span>
+                  </button>
+                );
+              })}
+            </div>
+
+            {(activeThreatLevel !== 'all' || activeLegendType !== 'all') && (
+              <button
+                type="button"
+                data-testid="force-graph-legend-reset"
+                onClick={() => {
+                  setActiveThreatLevel('all');
+                  onSelectLegendType?.('all');
+                }}
+                className="text-[11px] font-medium text-cyan-600 dark:text-cyan-400 hover:underline inline-flex items-center gap-1 whitespace-nowrap"
+              >
+                <X size={11} /> Clear Filters
+              </button>
+            )}
           </div>
         </div>
       )}

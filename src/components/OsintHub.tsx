@@ -132,7 +132,7 @@ const INITIAL_GRAPH_SEED: OsintGraphEntity[] = [
     label: '140.82.121.4',
     value: '140.82.121.4',
     source: 'DNS A Record',
-    riskLevel: 'Clean',
+    riskLevel: 'Low',
     discoveredAt: new Date().toISOString(),
   },
   {
@@ -141,7 +141,7 @@ const INITIAL_GRAPH_SEED: OsintGraphEntity[] = [
     label: 'security@github.com',
     value: 'security@github.com',
     source: 'Domain Contact',
-    riskLevel: 'Clean',
+    riskLevel: 'Low',
     discoveredAt: new Date().toISOString(),
   },
   {
@@ -1034,6 +1034,7 @@ export default function OsintHub({ initialTarget }: OsintHubProps) {
                   <div className="lg:col-span-8 bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 rounded-2xl overflow-hidden flex flex-col min-h-[520px]">
                     <OsintForceGraphCanvas
                       entities={visibleInlineGraphEntities}
+                      allEntities={dossierGraph.entities}
                       edges={visibleInlineGraphEdges}
                       selectedEntityId={inlineSelectedEntity?.id || null}
                       onSelectEntity={setInlineGraphSelectedId}
