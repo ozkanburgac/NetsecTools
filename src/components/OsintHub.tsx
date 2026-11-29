@@ -48,6 +48,7 @@ import OsintSourcesManager, {
 import OsintDarkWebSearch from './OsintDarkWebSearch';
 import OsintOnionSearch from './OsintOnionSearch';
 import OsintSnapshotComparison from './OsintSnapshotComparison';
+import OsintAutocompleteInput from './OsintAutocompleteInput';
 import { buildDossierGraph, inferCrossEntityEdges } from '../utils/osintGraphBuilder';
 import {
   createSnapshotFromSearch,
@@ -232,9 +233,27 @@ export default function OsintHub({ initialTarget }: OsintHubProps) {
   ]);
   const [customSources, setCustomSources] = useState<CustomOsintSource[]>(() => loadCustomOsintSources());
 
-  // Maltego-style Entity Graph State
-  const [graphEntities, setGraphEntities] = useState<OsintGraphEntity[]>(INITIAL_GRAPH_SEED);
-  const [graphEdges, setGraphEdges] = useState<OsintGraphEdge[]>(INITIAL_GRAPH_EDGES);
+  // Maltego-style Entity Graph State (persisted to localStorage so cached nodes speed up recurrent investigations)
+  const [graphEntities, setGraphEntities] = useState<OsintGraphEntity[]>(() => {
+    try {
+      const saved = localStorage.getItem('netsec_osint_graph_entities');
+      if (saved) {
+        const parsed = JSON.parse(saved);
+        if (Array.isArray(parsed) && parsed.length > 0) return parsed;
+      }
+    } catch {}
+    return INITIAL_GRAPH_SEED;
+  });
+  const [graphEdges, setGraphEdges] = useState<OsintGraphEdge[]>(() => {
+    try {
+      const saved = localStorage.getItem('netsec_osint_graph_edges');
+      if (saved) {
+        const parsed = JSON.parse(saved);
+        if (Array.isArray(parsed)) return parsed;
+      }
+    } catch {}
+    return INITIAL_GRAPH_EDGES;
+  });
 
   const [history, setHistory] = useState<OsintResult[]>(() => {
     try {
@@ -302,6 +321,13 @@ export default function OsintHub({ initialTarget }: OsintHubProps) {
   }, [snapshots]);
 
   useEffect(() => {
+    try {
+      localStorage.setItem('netsec_osint_graph_entities', JSON.stringify(graphEntities));
+      localStorage.setItem('netsec_osint_graph_edges', JSON.stringify(graphEdges));
+    } catch {}
+  }, [graphEntities, graphEdges]);
+
+  useEffect(() => {
     if (initialTarget && initialTarget.trim()) {
       setQuery(initialTarget.trim());
     }
@@ -344,6 +370,10 @@ export default function OsintHub({ initialTarget }: OsintHubProps) {
   const handleClearGraph = () => {
     setGraphEntities([]);
     setGraphEdges([]);
+    try {
+      localStorage.removeItem('netsec_osint_graph_entities');
+      localStorage.removeItem('netsec_osint_graph_edges');
+    } catch {}
     showToast('Cleared investigation entity graph.', 'info');
   };
 
@@ -541,6 +571,11 @@ export default function OsintHub({ initialTarget }: OsintHubProps) {
     localStorage.removeItem('netsec_osint_history');
   };
 
+  const handleRemoveRecentItem = (queryValue: string) => {
+    const normalized = queryValue.trim().toLowerCase();
+    setHistory((prev) => prev.filter((item) => item.query.trim().toLowerCase() !== normalized));
+  };
+
   const exportJsonReport = () => {
     if (!result && !multiResult) return;
     const payload = { singleEntityDossier: result, multiSourceResearch: multiResult };
@@ -695,20 +730,22 @@ export default function OsintHub({ initialTarget }: OsintHubProps) {
           <div className="bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 rounded-2xl p-6 space-y-4">
             <form onSubmit={(e) => handleSearch(e)} className="space-y-3">
               <div className="flex flex-col sm:flex-row gap-3">
-                <div className="flex-1 relative">
-                  <div className="absolute left-3.5 top-3.5 text-zinc-400">
-                    <Search size={17} />
-                  </div>
-                  <input
-                    type="text"
-                    data-testid="osint-research-input"
-                    value={query}
-                    onChange={(e) => setQuery(e.target.value)}
-                    placeholder="Enter IP, Domain, Site URL, Email, Username, File Hash, ASN, MAC, or Phone..."
-                    className="w-full pl-10 pr-4 py-3 bg-zinc-50 dark:bg-zinc-950 border border-zinc-200 dark:border-zinc-800 rounded-xl text-sm font-mono focus:outline-none focus:border-cyan-500 transition-colors"
-                    required
-                  />
-                </div>
+                <OsintAutocompleteInput
+                  value={query}
+                  onChange={setQuery}
+                  onSelectSuggestion={(val, suggestedType, runImmediately) => {
+                    setQuery(val);
+                    setSelectedType(suggestedType);
+                    if (runImmediately) {
+                      void handleSearch(undefined, val, suggestedType);
+                    }
+                  }}
+                  onRemoveRecent={handleRemoveRecentItem}
+                  onFocusGraphNode={() => setWorkspace('graph')}
+                  recentHistory={history}
+                  cachedGraphNodes={graphEntities}
+                  disabled={loading}
+                />
 
                 <select
                   value={selectedType}

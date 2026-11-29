@@ -1,8 +1,11 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import * as d3 from 'd3';
 import {
+  Boxes,
+  Expand,
   Layers,
   Maximize2,
+  Minimize2,
   Network,
   Pause,
   PinOff,
@@ -18,6 +21,13 @@ import {
 import { clsx } from 'clsx';
 import type { GraphEntityType, OsintGraphEdge, OsintGraphEntity } from '../types/osint';
 import { ENTITY_TYPE_META } from './OsintEntityGraph';
+import {
+  buildClusteredGraph,
+  type ClusterAttributeKey,
+  type ClusterMode,
+  type ClusteredGraphNode,
+  type GraphClusterGroup,
+} from '../utils/osintGraphClustering';
 
 export type ThreatLevelKey = 'Critical' | 'High' | 'Medium' | 'Low' | 'Clean';
 
@@ -92,7 +102,7 @@ interface OsintForceGraphCanvasProps {
   statusOverlay?: React.ReactNode;
 }
 
-interface SimNode extends OsintGraphEntity, d3.SimulationNodeDatum {
+interface SimNode extends ClusteredGraphNode, d3.SimulationNodeDatum {
   degree: number;
   pinned?: boolean;
 }
@@ -104,6 +114,7 @@ interface SimLink {
   label: string;
   pairIndex: number;
   pairTotal: number;
+  aggregatedCount?: number;
 }
 
 interface HoverTooltipState {
@@ -138,7 +149,12 @@ export default function OsintForceGraphCanvas({
   const [isPaused, setIsPaused] = useState(false);
   const [showEdgeLabels, setShowEdgeLabels] = useState(true);
   const [showPhysicsPanel, setShowPhysicsPanel] = useState(false);
+  const [showClusterPanel, setShowClusterPanel] = useState(false);
   const [showLegend, setShowLegend] = useState(true);
+  const [clusterMode, setClusterMode] = useState<ClusterMode>('auto');
+  const [densityThreshold, setDensityThreshold] = useState(50);
+  const [clusterAttribute, setClusterAttribute] = useState<ClusterAttributeKey>('smart');
+  const [expandedClusterIds, setExpandedClusterIds] = useState<Set<string>>(() => new Set());
   const [repulsionStrength, setRepulsionStrength] = useState(-360);
   const [linkDistance, setLinkDistance] = useState(135);
   const [pinnedCount, setPinnedCount] = useState(0);
@@ -147,6 +163,23 @@ export default function OsintForceGraphCanvas({
   const [hoveredThreatLevel, setHoveredThreatLevel] = useState<ThreatLevelKey | null>(null);
   const [activeThreatLevel, setActiveThreatLevel] = useState<ThreatLevelKey | 'all'>('all');
   const [tooltip, setTooltip] = useState<HoverTooltipState | null>(null);
+
+  const handleToggleClusterExpand = useCallback((clusterId: string) => {
+    setHoveredNodeId(null);
+    setTooltip(null);
+    setExpandedClusterIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(clusterId)) {
+        next.delete(clusterId);
+      } else {
+        next.add(clusterId);
+      }
+      return next;
+    });
+  }, []);
+
+  const toggleClusterExpandRef = useRef(handleToggleClusterExpand);
+  toggleClusterExpandRef.current = handleToggleClusterExpand;
 
   // Use the full unfiltered dataset when provided so legend counts remain complete while filtering
   const legendSourceEntities = allEntities && allEntities.length > 0 ? allEntities : entities;
@@ -217,27 +250,41 @@ export default function OsintForceGraphCanvas({
     return edges.filter((ed) => ids.has(ed.source) && ids.has(ed.target));
   }, [edges, displayedEntities, activeThreatLevel]);
 
+  const clusteredGraph = useMemo(
+    () =>
+      buildClusteredGraph(displayedEntities, displayedEdges, {
+        mode: clusterMode,
+        densityThreshold,
+        attribute: clusterAttribute,
+        expandedClusterIds,
+      }),
+    [displayedEntities, displayedEdges, clusterMode, densityThreshold, clusterAttribute, expandedClusterIds]
+  );
+
+  const renderedNodes = clusteredGraph.nodes;
+  const renderedEdges = clusteredGraph.edges;
+
   const degreeMap = useMemo(() => {
     const deg = new Map<string, number>();
-    displayedEntities.forEach((e) => deg.set(e.id, 0));
-    displayedEdges.forEach((ed) => {
+    renderedNodes.forEach((e) => deg.set(e.id, 0));
+    renderedEdges.forEach((ed) => {
       deg.set(ed.source, (deg.get(ed.source) || 0) + 1);
       deg.set(ed.target, (deg.get(ed.target) || 0) + 1);
     });
     return deg;
-  }, [displayedEntities, displayedEdges]);
+  }, [renderedNodes, renderedEdges]);
 
   const neighborMap = useMemo(() => {
     const map = new Map<string, Set<string>>();
-    displayedEntities.forEach((e) => map.set(e.id, new Set([e.id])));
-    displayedEdges.forEach((ed) => {
+    renderedNodes.forEach((e) => map.set(e.id, new Set([e.id])));
+    renderedEdges.forEach((ed) => {
       if (!map.has(ed.source)) map.set(ed.source, new Set([ed.source]));
       if (!map.has(ed.target)) map.set(ed.target, new Set([ed.target]));
       map.get(ed.source)!.add(ed.target);
       map.get(ed.target)!.add(ed.source);
     });
     return map;
-  }, [displayedEntities, displayedEdges]);
+  }, [renderedNodes, renderedEdges]);
 
   const handleZoomControl = useCallback((action: 'in' | 'out' | 'fit') => {
     const svgEl = svgRef.current;
@@ -334,7 +381,7 @@ export default function OsintForceGraphCanvas({
     const svg = d3.select(svgEl);
     svg.selectAll('*').remove();
 
-    if (displayedEntities.length === 0) {
+    if (renderedNodes.length === 0) {
       simulationRef.current = null;
       return;
     }
@@ -409,11 +456,11 @@ export default function OsintForceGraphCanvas({
     svg.call(zoom);
 
     // Prepare nodes with preserved coordinates & pin state
-    const nodes: SimNode[] = displayedEntities.map((ent, idx) => {
+    const nodes: SimNode[] = renderedNodes.map((ent, idx) => {
       const saved = nodePositionsRef.current.get(ent.id);
       const deg = degreeMap.get(ent.id) || 0;
       if (layoutMode === 'radial') {
-        const angle = (idx / Math.max(1, displayedEntities.length)) * Math.PI * 2;
+        const angle = (idx / Math.max(1, renderedNodes.length)) * Math.PI * 2;
         const radius = idx === 0 ? 0 : Math.min(width, height) * 0.34;
         return {
           ...ent,
@@ -436,11 +483,14 @@ export default function OsintForceGraphCanvas({
       };
     });
 
+    const nodeById = new Map<string, SimNode>();
+    nodes.forEach((n) => nodeById.set(n.id, n));
+
     // Compute parallel edge offsets so multiple associations between 2 nodes curve cleanly
     const pairCounts = new Map<string, number>();
     const pairIndices = new Map<string, number>();
     const validIds = new Set(nodes.map((n) => n.id));
-    const filteredEdges = displayedEdges.filter((ed) => validIds.has(ed.source) && validIds.has(ed.target));
+    const filteredEdges = renderedEdges.filter((ed) => validIds.has(ed.source) && validIds.has(ed.target));
 
     filteredEdges.forEach((ed) => {
       const pairKey = [ed.source, ed.target].sort().join('::');
@@ -458,8 +508,45 @@ export default function OsintForceGraphCanvas({
         label: ed.label,
         pairIndex: idx,
         pairTotal: pairCounts.get(pairKey) || 1,
+        aggregatedCount: ed.aggregatedCount,
       };
     });
+
+    // Subtle bounding hulls for expanded clusters so analysts see shared-attribute boundaries
+    const expandedClusters: GraphClusterGroup[] = clusteredGraph.clusters.filter((c) =>
+      expandedClusterIds.has(c.id)
+    );
+    const hullGroup = rootGroup.append('g').attr('class', 'osint-cluster-hulls');
+    const hullItems = hullGroup
+      .selectAll<SVGGElement, GraphClusterGroup>('g')
+      .data<GraphClusterGroup>(expandedClusters, (c) => c.id)
+      .enter()
+      .append('g')
+      .attr('data-testid', 'graph-expanded-cluster-hull');
+
+    hullItems
+      .append('rect')
+      .attr('rx', 20)
+      .attr('ry', 20)
+      .attr('fill', (c) => `${(ENTITY_TYPE_META[c.dominantType] || ENTITY_TYPE_META.custom_source).color}10`)
+      .attr('stroke', (c) => (ENTITY_TYPE_META[c.dominantType] || ENTITY_TYPE_META.custom_source).color)
+      .attr('stroke-width', 1.25)
+      .attr('stroke-dasharray', '5 4')
+      .attr('stroke-opacity', 0.55)
+      .attr('pointer-events', 'none');
+
+    hullItems
+      .append('text')
+      .text((c) => `${c.label} · ${c.members.length} nodes (click to collapse)`)
+      .attr('font-size', 10)
+      .attr('font-weight', 600)
+      .attr('font-family', 'ui-monospace, SFMono-Regular, Menlo, monospace')
+      .attr('fill', (c) => (ENTITY_TYPE_META[c.dominantType] || ENTITY_TYPE_META.custom_source).color)
+      .attr('class', 'cursor-pointer')
+      .on('click', (event, c) => {
+        event.stopPropagation();
+        toggleClusterExpandRef.current(c.id);
+      });
 
     const linkGroup = rootGroup.append('g').attr('class', 'osint-links');
     const linkPaths = linkGroup
@@ -471,7 +558,11 @@ export default function OsintForceGraphCanvas({
       .attr('fill', 'none')
       .attr('stroke', '#64748b')
       .attr('stroke-opacity', 0.55)
-      .attr('stroke-width', 1.6)
+      .attr('stroke-width', (d) =>
+        d.aggregatedCount && d.aggregatedCount > 1
+          ? Math.min(3.4, 1.6 + d.aggregatedCount * 0.45)
+          : 1.6
+      )
       .attr('marker-end', `url(#${arrowDefaultId})`);
 
     const linkLabels = linkGroup
@@ -489,6 +580,9 @@ export default function OsintForceGraphCanvas({
       .attr('opacity', showEdgeLabels ? 0.85 : 0);
 
     const nodeRadius = (d: SimNode) => {
+      if (d.isCluster && d.clusterGroup) {
+        return Math.min(38, 27 + Math.min(11, d.clusterGroup.members.length * 1.4));
+      }
       const base = d.id === selectedEntityId ? 23 : 18;
       return Math.min(28, base + Math.min(5, d.degree * 1.1));
     };
@@ -499,12 +593,18 @@ export default function OsintForceGraphCanvas({
       .data(nodes, (d) => d.id)
       .enter()
       .append('g')
-      .attr('class', 'cursor-grab active:cursor-grabbing')
-      .attr('data-testid', (d) => `graph-node-${d.type}`)
+      .attr('class', (d) =>
+        d.isCluster ? 'cursor-pointer' : 'cursor-grab active:cursor-grabbing'
+      )
+      .attr('data-testid', (d) => (d.isCluster ? 'graph-cluster-node' : `graph-node-${d.type}`))
       .attr('data-entity-id', (d) => d.id)
       .on('click', (event, d) => {
         event.stopPropagation();
-        onSelectRef.current(d.id);
+        if (d.isCluster) {
+          toggleClusterExpandRef.current(d.id);
+        } else {
+          onSelectRef.current(d.id);
+        }
       })
       .on('dblclick', (event, d) => {
         event.stopPropagation();
@@ -545,9 +645,20 @@ export default function OsintForceGraphCanvas({
         setTooltip(null);
       });
 
-    // Outer threat-level halo ring for Medium / High / Critical entities
+    // Outer dashed grouping ring for Cluster Super-Nodes
     nodeGs
-      .filter((d) => THREAT_LEVEL_META[normalizeRiskLevel(d.riskLevel)].hasHalo)
+      .filter((d) => Boolean(d.isCluster))
+      .append('circle')
+      .attr('r', (d) => nodeRadius(d) + 6)
+      .attr('fill', (d) => `${(ENTITY_TYPE_META[d.type] || ENTITY_TYPE_META.custom_source).color}0e`)
+      .attr('stroke', (d) => (ENTITY_TYPE_META[d.type] || ENTITY_TYPE_META.custom_source).color)
+      .attr('stroke-width', 1.6)
+      .attr('stroke-dasharray', '4 3')
+      .attr('opacity', 0.9);
+
+    // Outer threat-level halo ring for non-cluster Medium / High / Critical entities
+    nodeGs
+      .filter((d) => !d.isCluster && THREAT_LEVEL_META[normalizeRiskLevel(d.riskLevel)].hasHalo)
       .append('circle')
       .attr('r', (d) => nodeRadius(d) + 5)
       .attr('fill', 'none')
@@ -563,17 +674,18 @@ export default function OsintForceGraphCanvas({
       .attr('r', (d) => nodeRadius(d))
       .attr('fill', (d) => {
         const meta = ENTITY_TYPE_META[d.type] || ENTITY_TYPE_META.custom_source;
-        return `${meta.color}24`;
+        return d.isCluster ? `${meta.color}30` : `${meta.color}24`;
       })
       .attr('stroke', (d) => {
-        if (d.id === selectedEntityId) return '#06b6d4';
+        if (!d.isCluster && d.id === selectedEntityId) return '#06b6d4';
         const meta = ENTITY_TYPE_META[d.type] || ENTITY_TYPE_META.custom_source;
         return meta.color;
       })
-      .attr('stroke-width', (d) => (d.id === selectedEntityId ? 3 : 1.9));
+      .attr('stroke-width', (d) => (d.isCluster ? 2.4 : d.id === selectedEntityId ? 3 : 1.9));
 
-    // Short entity type tag inside circle
+    // Short entity type tag inside single-entity nodes
     nodeGs
+      .filter((d) => !d.isCluster)
       .append('text')
       .text((d) => (ENTITY_TYPE_META[d.type] || ENTITY_TYPE_META.custom_source).shortTag)
       .attr('text-anchor', 'middle')
@@ -584,13 +696,39 @@ export default function OsintForceGraphCanvas({
       .attr('fill', (d) => (ENTITY_TYPE_META[d.type] || ENTITY_TYPE_META.custom_source).color)
       .attr('pointer-events', 'none');
 
+    // Member count badge inside Cluster Super-Nodes
+    const clusterNodeGs = nodeGs.filter((d) => Boolean(d.isCluster));
+    clusterNodeGs
+      .append('text')
+      .text((d) => `×${d.clusterGroup?.members.length ?? 2}`)
+      .attr('text-anchor', 'middle')
+      .attr('dy', '-0.12em')
+      .attr('font-size', 12)
+      .attr('font-weight', 800)
+      .attr('font-family', 'ui-monospace, SFMono-Regular, Menlo, monospace')
+      .attr('fill', (d) => (ENTITY_TYPE_META[d.type] || ENTITY_TYPE_META.custom_source).color)
+      .attr('pointer-events', 'none');
+
+    clusterNodeGs
+      .append('text')
+      .text('GROUP')
+      .attr('text-anchor', 'middle')
+      .attr('dy', '1.15em')
+      .attr('font-size', 7.5)
+      .attr('font-weight', 700)
+      .attr('letter-spacing', '0.06em')
+      .attr('font-family', 'ui-monospace, SFMono-Regular, Menlo, monospace')
+      .attr('fill', (d) => (ENTITY_TYPE_META[d.type] || ENTITY_TYPE_META.custom_source).color)
+      .attr('opacity', 0.85)
+      .attr('pointer-events', 'none');
+
     // Bottom-right threat-level color-coded indicator dot synced 1:1 with the Threat Legend
     nodeGs
       .append('circle')
       .attr('class', 'node-threat-dot')
       .attr('cx', (d) => nodeRadius(d) * 0.72)
       .attr('cy', (d) => nodeRadius(d) * 0.72)
-      .attr('r', 4.2)
+      .attr('r', (d) => (d.isCluster ? 5 : 4.2))
       .attr('fill', (d) => THREAT_LEVEL_META[normalizeRiskLevel(d.riskLevel)].color)
       .attr('stroke', '#09090b')
       .attr('stroke-width', 1.2)
@@ -608,14 +746,17 @@ export default function OsintForceGraphCanvas({
       .attr('stroke-width', 1)
       .attr('opacity', (d) => (d.pinned ? 1 : 0));
 
-    // Entity value label below node
+    // Entity or Cluster value label below node
     nodeGs
       .append('text')
-      .text((d) => (d.label.length > 26 ? `${d.label.slice(0, 24)}…` : d.label))
+      .text((d) => {
+        const txt = d.isCluster && d.clusterGroup ? d.clusterGroup.label : d.label;
+        return txt.length > 26 ? `${txt.slice(0, 24)}…` : txt;
+      })
       .attr('text-anchor', 'middle')
-      .attr('dy', (d) => nodeRadius(d) + 14)
-      .attr('font-size', 11)
-      .attr('font-weight', (d) => (d.id === selectedEntityId ? 700 : 500))
+      .attr('dy', (d) => nodeRadius(d) + (d.isCluster ? 18 : 14))
+      .attr('font-size', (d) => (d.isCluster ? 11.5 : 11))
+      .attr('font-weight', (d) => (d.isCluster || d.id === selectedEntityId ? 700 : 500))
       .attr('font-family', 'ui-monospace, SFMono-Regular, Menlo, monospace')
       .attr('fill', 'currentColor')
       .attr('pointer-events', 'none');
@@ -635,7 +776,7 @@ export default function OsintForceGraphCanvas({
       .force('center', d3.forceCenter(width / 2, height / 2))
       .force('x', d3.forceX(width / 2).strength(0.05))
       .force('y', d3.forceY(height / 2).strength(0.05))
-      .force('collision', d3.forceCollide<SimNode>().radius((d) => nodeRadius(d) + 26));
+      .force('collision', d3.forceCollide<SimNode>().radius((d) => nodeRadius(d) + 28));
 
     simulationRef.current = simulation;
     setIsPaused(false);
@@ -717,6 +858,40 @@ export default function OsintForceGraphCanvas({
         nodePositionsRef.current.set(d.id, { x: nx, y: ny, pinned: d.pinned });
         return `translate(${nx},${ny})`;
       });
+
+      if (expandedClusters.length > 0) {
+        hullItems.each(function (cluster) {
+          const memberSimNodes = cluster.memberIds
+            .map((id) => nodeById.get(id))
+            .filter((n): n is SimNode => Boolean(n));
+          if (memberSimNodes.length === 0) return;
+
+          const pad = 42;
+          let minX = Infinity;
+          let minY = Infinity;
+          let maxX = -Infinity;
+          let maxY = -Infinity;
+
+          memberSimNodes.forEach((n) => {
+            const nx = n.x ?? 0;
+            const ny = n.y ?? 0;
+            if (nx < minX) minX = nx;
+            if (ny < minY) minY = ny;
+            if (nx > maxX) maxX = nx;
+            if (ny > maxY) maxY = ny;
+          });
+
+          const g = d3.select(this);
+          g.select('rect')
+            .attr('x', minX - pad)
+            .attr('y', minY - pad - 8)
+            .attr('width', Math.max(96, maxX - minX + pad * 2))
+            .attr('height', Math.max(96, maxY - minY + pad * 2 + 16));
+          g.select('text')
+            .attr('x', minX - pad + 12)
+            .attr('y', minY - pad + 6);
+        });
+      }
     });
 
     // Save arrow marker IDs on svg dataset for hover/selection highlighting effect
@@ -726,7 +901,7 @@ export default function OsintForceGraphCanvas({
     return () => {
       simulation.stop();
     };
-  }, [displayedEntities, displayedEdges, layoutMode, degreeMap, selectedEntityId]);
+  }, [renderedNodes, renderedEdges, clusteredGraph.clusters, expandedClusterIds, layoutMode, degreeMap, selectedEntityId]);
 
   // Fast 1-hop neighborhood + legend hover highlight & edge-label visibility effect (without restarting d3 simulation!)
   useEffect(() => {
@@ -736,12 +911,21 @@ export default function OsintForceGraphCanvas({
     const hasLegendHover = hoveredLegendType !== null || hoveredThreatLevel !== null;
     const focusId = hasLegendHover
       ? null
-      : hoveredNodeId || (displayedEntities.length > 1 ? selectedEntityId : null);
+      : hoveredNodeId || (renderedNodes.length > 1 && selectedEntityId && neighborMap.has(selectedEntityId) ? selectedEntityId : null);
     const neighbors = focusId ? neighborMap.get(focusId) || new Set<string>([focusId]) : null;
     const arrowDefault = svgEl.dataset.arrowDefault || '';
     const arrowActive = svgEl.dataset.arrowActive || '';
 
     const matchesLegendHover = (d: SimNode) => {
+      if (d.isCluster && d.clusterGroup) {
+        return d.clusterGroup.members.some((m) => {
+          if (hoveredLegendType !== null && m.type !== hoveredLegendType) return false;
+          if (hoveredThreatLevel !== null && normalizeRiskLevel(m.riskLevel) !== hoveredThreatLevel) {
+            return false;
+          }
+          return true;
+        });
+      }
       if (hoveredLegendType !== null && d.type !== hoveredLegendType) return false;
       if (hoveredThreatLevel !== null && normalizeRiskLevel(d.riskLevel) !== hoveredThreatLevel) return false;
       return true;
@@ -768,10 +952,14 @@ export default function OsintForceGraphCanvas({
         return sId === focusId || tId === focusId ? '#06b6d4' : '#64748b';
       })
       .attr('stroke-width', (d) => {
-        if (!focusId) return 1.6;
+        const baseWidth =
+          d.aggregatedCount && d.aggregatedCount > 1
+            ? Math.min(3.4, 1.6 + d.aggregatedCount * 0.45)
+            : 1.6;
+        if (!focusId) return baseWidth;
         const sId = typeof d.source === 'string' ? d.source : d.source.id;
         const tId = typeof d.target === 'string' ? d.target : d.target.id;
-        return sId === focusId || tId === focusId ? 2.4 : 1.2;
+        return sId === focusId || tId === focusId ? Math.max(2.4, baseWidth + 0.6) : 1.2;
       })
       .attr('stroke-opacity', (d) => {
         if (hasLegendHover) {
@@ -816,7 +1004,7 @@ export default function OsintForceGraphCanvas({
     selectedEntityId,
     neighborMap,
     showEdgeLabels,
-    displayedEntities.length,
+    renderedNodes.length,
   ]);
 
   return (
@@ -878,6 +1066,31 @@ export default function OsintForceGraphCanvas({
 
           <button
             type="button"
+            data-testid="force-graph-cluster-btn"
+            onClick={() => setShowClusterPanel((v) => !v)}
+            className={clsx(
+              'px-2 py-1 text-[11px] font-medium border rounded-lg inline-flex items-center gap-1.5 transition-colors whitespace-nowrap',
+              showClusterPanel || clusteredGraph.isClustered
+                ? 'text-cyan-700 dark:text-cyan-300 bg-cyan-500/12 border-cyan-500/35'
+                : 'text-zinc-600 dark:text-zinc-300 bg-zinc-50 dark:bg-zinc-950 border-zinc-200 dark:border-zinc-800 hover:border-cyan-500/40'
+            )}
+            title="Auto-group interconnected nodes sharing attributes when graph density exceeds threshold"
+          >
+            <Boxes size={12} />
+            <span>Cluster Nodes</span>
+            {clusteredGraph.isClustered ? (
+              <span className="px-1 py-0.2 rounded bg-cyan-600 text-white font-mono tabular-nums text-[10px]">
+                {clusteredGraph.collapsedCount}
+              </span>
+            ) : (
+              <span className="font-mono tabular-nums text-[10px] opacity-75">
+                {clusterMode === 'off' ? 'OFF' : `${clusteredGraph.metrics.densityScore}%`}
+              </span>
+            )}
+          </button>
+
+          <button
+            type="button"
             data-testid="force-graph-legend-toggle"
             onClick={() => setShowLegend((v) => !v)}
             className={clsx(
@@ -935,6 +1148,192 @@ export default function OsintForceGraphCanvas({
           </div>
         </div>
       </div>
+
+      {/* Collapsible Cluster Nodes Configuration & Density Threshold Strip */}
+      {showClusterPanel && (
+        <div
+          data-testid="force-graph-cluster-panel"
+          className="px-4 py-3 bg-zinc-50 dark:bg-zinc-950 border-b border-zinc-200 dark:border-zinc-800 space-y-2.5 text-xs"
+        >
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div className="flex flex-wrap items-center gap-3">
+              {/* Clustering Mode Selector */}
+              <div className="inline-flex items-center rounded-lg border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 p-0.5">
+                {(
+                  [
+                    { id: 'auto', label: 'Auto' },
+                    { id: 'on', label: 'Force On' },
+                    { id: 'off', label: 'Off' },
+                  ] as const
+                ).map((item) => (
+                  <button
+                    key={item.id}
+                    type="button"
+                    data-testid={`cluster-mode-${item.id}`}
+                    onClick={() => {
+                      setClusterMode(item.id);
+                      if (item.id !== 'off') setExpandedClusterIds(new Set());
+                    }}
+                    className={clsx(
+                      'px-2.5 py-1 rounded-md text-[11px] font-medium transition-colors whitespace-nowrap',
+                      clusterMode === item.id
+                        ? 'bg-cyan-600 text-white'
+                        : 'text-zinc-600 dark:text-zinc-400 hover:text-zinc-900 dark:hover:text-zinc-100'
+                    )}
+                  >
+                    {item.label}
+                  </button>
+                ))}
+              </div>
+
+              {/* Density Threshold Slider */}
+              <label className="flex items-center gap-2 text-zinc-600 dark:text-zinc-400">
+                <span className="whitespace-nowrap">Density Threshold</span>
+                <input
+                  type="range"
+                  data-testid="cluster-threshold-slider"
+                  min={20}
+                  max={90}
+                  step={5}
+                  value={densityThreshold}
+                  onChange={(e) => setDensityThreshold(Number(e.target.value))}
+                  disabled={clusterMode === 'off'}
+                  className="accent-cyan-600 w-24 cursor-pointer disabled:opacity-40"
+                />
+                <span className="font-mono tabular-nums font-semibold text-zinc-800 dark:text-zinc-200 w-9">
+                  {densityThreshold}%
+                </span>
+              </label>
+
+              {/* Shared Attribute Selector */}
+              <label className="flex items-center gap-2 text-zinc-600 dark:text-zinc-400">
+                <span className="whitespace-nowrap">Group By</span>
+                <select
+                  data-testid="cluster-attribute-select"
+                  value={clusterAttribute}
+                  onChange={(e) => {
+                    setClusterAttribute(e.target.value as ClusterAttributeKey);
+                    setExpandedClusterIds(new Set());
+                  }}
+                  disabled={clusterMode === 'off'}
+                  className="px-2 py-1 rounded-lg bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 text-zinc-800 dark:text-zinc-200 text-[11px] focus:outline-none focus:border-cyan-500 disabled:opacity-40"
+                >
+                  <option value="smart">Smart (Domain / Subnet / Source)</option>
+                  <option value="entity_type">Entity Type (IP / Domain / Email)</option>
+                  <option value="source">Intelligence Source</option>
+                  <option value="threat_level">Threat Level</option>
+                </select>
+              </label>
+            </div>
+
+            {/* Live Graph Density Readout */}
+            <div
+              data-testid="cluster-density-readout"
+              className="flex items-center gap-2 font-mono tabular-nums text-[11px]"
+            >
+              <span className="text-zinc-500">
+                Density:{' '}
+                <strong
+                  className={clsx(
+                    clusteredGraph.metrics.densityScore >= densityThreshold
+                      ? 'text-cyan-600 dark:text-cyan-400'
+                      : 'text-zinc-800 dark:text-zinc-200'
+                  )}
+                >
+                  {clusteredGraph.metrics.densityScore}%
+                </strong>
+              </span>
+              <span className="text-zinc-400">·</span>
+              <span className="text-zinc-500">
+                avg deg {clusteredGraph.metrics.avgDegree}
+              </span>
+              <span
+                className={clsx(
+                  'px-2 py-0.5 rounded border text-[10px] font-sans font-medium whitespace-nowrap',
+                  clusteredGraph.isClustered
+                    ? 'bg-cyan-500/12 text-cyan-700 dark:text-cyan-300 border-cyan-500/30'
+                    : 'bg-zinc-100 dark:bg-zinc-900 text-zinc-500 border-zinc-200 dark:border-zinc-800'
+                )}
+              >
+                {clusterMode === 'off'
+                  ? 'Clustering Off'
+                  : clusteredGraph.isClustered
+                  ? clusterMode === 'auto'
+                    ? `Auto-clustered (${clusteredGraph.collapsedCount})`
+                    : `Clustered (${clusteredGraph.collapsedCount})`
+                  : clusteredGraph.clusters.length > 0
+                  ? 'All clusters expanded'
+                  : `Below ${densityThreshold}% threshold`}
+              </span>
+            </div>
+          </div>
+
+          {/* Interactive Cluster Chips & Expand/Collapse All */}
+          {clusteredGraph.clusters.length > 0 && (
+            <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-zinc-200/80 dark:border-zinc-800/80">
+              <div className="flex flex-wrap items-center gap-1.5">
+                <span className="text-[11px] font-semibold text-zinc-500 mr-1">
+                  Active Groups:
+                </span>
+                {clusteredGraph.clusters.map((cluster) => {
+                  const isExpanded = expandedClusterIds.has(cluster.id);
+                  const meta = ENTITY_TYPE_META[cluster.dominantType] || ENTITY_TYPE_META.custom_source;
+                  return (
+                    <button
+                      key={cluster.id}
+                      type="button"
+                      data-testid="cluster-chip"
+                      onClick={() => handleToggleClusterExpand(cluster.id)}
+                      className={clsx(
+                        'inline-flex items-center gap-1.5 px-2 py-0.5 rounded-md border text-[11px] transition-colors whitespace-nowrap',
+                        isExpanded
+                          ? 'bg-white dark:bg-zinc-900 border-dashed border-cyan-500/60 text-zinc-800 dark:text-zinc-200'
+                          : 'bg-zinc-100 dark:bg-zinc-900 border-zinc-200 dark:border-zinc-800 text-zinc-700 dark:text-zinc-300 hover:border-cyan-500/50'
+                      )}
+                      title={`${cluster.attributeType}: ${cluster.attributeValue} — Click to ${isExpanded ? 'collapse' : 'expand'}`}
+                    >
+                      <span
+                        className="w-2 h-2 rounded-full shrink-0"
+                        style={{ backgroundColor: meta.color }}
+                      />
+                      <span className="font-mono">{cluster.label}</span>
+                      <span className="font-mono tabular-nums text-[10px] opacity-75">
+                        ×{cluster.members.length}
+                      </span>
+                      <span className="text-[10px] text-cyan-600 dark:text-cyan-400">
+                        {isExpanded ? 'Collapse' : 'Expand'}
+                      </span>
+                    </button>
+                  );
+                })}
+              </div>
+
+              <div className="flex items-center gap-1.5 shrink-0">
+                <button
+                  type="button"
+                  data-testid="cluster-expand-all-btn"
+                  onClick={() =>
+                    setExpandedClusterIds(new Set(clusteredGraph.clusters.map((c) => c.id)))
+                  }
+                  disabled={clusteredGraph.collapsedCount === 0}
+                  className="px-2 py-0.5 rounded-md border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 text-zinc-700 dark:text-zinc-300 hover:border-cyan-500/50 text-[11px] inline-flex items-center gap-1 disabled:opacity-40"
+                >
+                  <Expand size={11} /> Expand All
+                </button>
+                <button
+                  type="button"
+                  data-testid="cluster-collapse-all-btn"
+                  onClick={() => setExpandedClusterIds(new Set())}
+                  disabled={expandedClusterIds.size === 0}
+                  className="px-2 py-0.5 rounded-md border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 text-zinc-700 dark:text-zinc-300 hover:border-cyan-500/50 text-[11px] inline-flex items-center gap-1 disabled:opacity-40"
+                >
+                  <Minimize2 size={11} /> Collapse All
+                </button>
+              </div>
+            </div>
+          )}
+        </div>
+      )}
 
       {/* Collapsible d3-force Physics Tuning Strip */}
       {showPhysicsPanel && (
@@ -1019,51 +1418,106 @@ export default function OsintForceGraphCanvas({
           />
         )}
 
-        {/* Live Node Hover Tooltip */}
+        {/* Live Node & Cluster Hover Tooltip */}
         {tooltip && (
           <div
             data-testid="force-graph-tooltip"
             style={{
-              transform: `translate(${Math.min(tooltip.x + 14, (containerRef.current?.clientWidth || 600) - 250)}px, ${Math.max(12, tooltip.y - 12)}px)`,
+              transform: `translate(${Math.min(tooltip.x + 14, (containerRef.current?.clientWidth || 600) - 270)}px, ${Math.max(12, tooltip.y - 12)}px)`,
             }}
-            className="pointer-events-none absolute top-0 left-0 z-20 w-60 bg-white/95 dark:bg-zinc-900/95 border border-zinc-200 dark:border-zinc-700 rounded-xl p-3 shadow-lg space-y-1.5 text-xs"
+            className="pointer-events-none absolute top-0 left-0 z-20 w-64 bg-white/95 dark:bg-zinc-900/95 border border-zinc-200 dark:border-zinc-700 rounded-xl p-3 shadow-lg space-y-1.5 text-xs"
           >
-            <div className="flex items-center justify-between gap-2 text-[11px]">
-              <span
-                className={clsx(
-                  'inline-flex items-center gap-1 font-semibold',
-                  ENTITY_TYPE_META[tooltip.entity.type]?.textClass || 'text-zinc-500'
-                )}
-              >
-                <span
-                  className="w-2 h-2 rounded-full"
-                  style={{
-                    backgroundColor: (ENTITY_TYPE_META[tooltip.entity.type] || ENTITY_TYPE_META.custom_source).color,
-                  }}
-                />
-                {ENTITY_TYPE_META[tooltip.entity.type]?.label || tooltip.entity.type}
-              </span>
-              <span
-                className={clsx(
-                  'inline-flex items-center gap-1 px-1.5 py-0.5 rounded border text-[10px] font-semibold',
-                  THREAT_LEVEL_META[normalizeRiskLevel(tooltip.entity.riskLevel)].badgeClass
-                )}
-              >
-                <span
-                  className="w-1.5 h-1.5 rounded-full"
-                  style={{
-                    backgroundColor: THREAT_LEVEL_META[normalizeRiskLevel(tooltip.entity.riskLevel)].color,
-                  }}
-                />
-                {normalizeRiskLevel(tooltip.entity.riskLevel)}
-              </span>
-            </div>
-            <div className="font-mono font-semibold text-zinc-900 dark:text-zinc-100 break-all">
-              {tooltip.entity.value}
-            </div>
-            <div className="text-[11px] text-zinc-500 font-mono tabular-nums">
-              {tooltip.entity.source} · {tooltip.entity.degree} link{tooltip.entity.degree === 1 ? '' : 's'}
-            </div>
+            {tooltip.entity.isCluster && tooltip.entity.clusterGroup ? (
+              <>
+                <div className="flex items-center justify-between gap-2 text-[11px]">
+                  <span className="inline-flex items-center gap-1 font-semibold text-cyan-600 dark:text-cyan-400">
+                    <Boxes size={12} />
+                    Cluster · {tooltip.entity.clusterGroup.members.length} nodes
+                  </span>
+                  <span
+                    className={clsx(
+                      'inline-flex items-center gap-1 px-1.5 py-0.5 rounded border text-[10px] font-semibold',
+                      THREAT_LEVEL_META[tooltip.entity.clusterGroup.highestRisk].badgeClass
+                    )}
+                  >
+                    <span
+                      className="w-1.5 h-1.5 rounded-full"
+                      style={{
+                        backgroundColor:
+                          THREAT_LEVEL_META[tooltip.entity.clusterGroup.highestRisk].color,
+                      }}
+                    />
+                    {tooltip.entity.clusterGroup.highestRisk}
+                  </span>
+                </div>
+                <div className="font-mono font-semibold text-zinc-900 dark:text-zinc-100 break-all">
+                  {tooltip.entity.clusterGroup.label}
+                </div>
+                <div className="text-[11px] text-zinc-500">
+                  {tooltip.entity.clusterGroup.attributeType}:{' '}
+                  <span className="font-mono text-zinc-700 dark:text-zinc-300">
+                    {tooltip.entity.clusterGroup.attributeValue}
+                  </span>
+                </div>
+                <div className="pt-1 border-t border-zinc-100 dark:border-zinc-800 space-y-0.5">
+                  {tooltip.entity.clusterGroup.members.slice(0, 4).map((m) => (
+                    <div
+                      key={m.id}
+                      className="text-[10px] font-mono text-zinc-600 dark:text-zinc-400 truncate"
+                    >
+                      · {m.value}
+                    </div>
+                  ))}
+                  {tooltip.entity.clusterGroup.members.length > 4 && (
+                    <div className="text-[10px] font-mono text-zinc-400">
+                      +{tooltip.entity.clusterGroup.members.length - 4} more entities
+                    </div>
+                  )}
+                </div>
+                <div className="text-[10px] font-medium text-cyan-600 dark:text-cyan-400 pt-0.5">
+                  Click cluster to expand into individual nodes
+                </div>
+              </>
+            ) : (
+              <>
+                <div className="flex items-center justify-between gap-2 text-[11px]">
+                  <span
+                    className={clsx(
+                      'inline-flex items-center gap-1 font-semibold',
+                      ENTITY_TYPE_META[tooltip.entity.type]?.textClass || 'text-zinc-500'
+                    )}
+                  >
+                    <span
+                      className="w-2 h-2 rounded-full"
+                      style={{
+                        backgroundColor: (ENTITY_TYPE_META[tooltip.entity.type] || ENTITY_TYPE_META.custom_source).color,
+                      }}
+                    />
+                    {ENTITY_TYPE_META[tooltip.entity.type]?.label || tooltip.entity.type}
+                  </span>
+                  <span
+                    className={clsx(
+                      'inline-flex items-center gap-1 px-1.5 py-0.5 rounded border text-[10px] font-semibold',
+                      THREAT_LEVEL_META[normalizeRiskLevel(tooltip.entity.riskLevel)].badgeClass
+                    )}
+                  >
+                    <span
+                      className="w-1.5 h-1.5 rounded-full"
+                      style={{
+                        backgroundColor: THREAT_LEVEL_META[normalizeRiskLevel(tooltip.entity.riskLevel)].color,
+                      }}
+                    />
+                    {normalizeRiskLevel(tooltip.entity.riskLevel)}
+                  </span>
+                </div>
+                <div className="font-mono font-semibold text-zinc-900 dark:text-zinc-100 break-all">
+                  {tooltip.entity.value}
+                </div>
+                <div className="text-[11px] text-zinc-500 font-mono tabular-nums">
+                  {tooltip.entity.source} · {tooltip.entity.degree} link{tooltip.entity.degree === 1 ? '' : 's'}
+                </div>
+              </>
+            )}
           </div>
         )}
 
@@ -1139,6 +1593,12 @@ export default function OsintForceGraphCanvas({
 
             <div className="font-mono tabular-nums text-zinc-500 whitespace-nowrap">
               {displayedEntities.length}/{legendSourceEntities.length} nodes · {displayedEdges.length} edges
+              {clusteredGraph.isClustered && (
+                <span className="text-cyan-600 dark:text-cyan-400">
+                  {' '}
+                  · {clusteredGraph.collapsedCount} cluster{clusteredGraph.collapsedCount === 1 ? '' : 's'}
+                </span>
+              )}
             </div>
           </div>
 
