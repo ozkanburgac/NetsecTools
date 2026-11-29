@@ -126,7 +126,12 @@ function AppContent({
             if (!next.includes('livethreatfeed')) next = ['livethreatfeed', ...next];
             localStorage.setItem('netsec_migrated_livethreatfeed_v1', '1');
           }
-          if (!migratedNetLatency || !migratedLiveThreat) {
+          const migratedThreatHeatmap = localStorage.getItem('netsec_migrated_threatheatmap_v1');
+          if (!migratedThreatHeatmap) {
+            if (!next.includes('threatmap')) next = ['threatmap', ...next];
+            localStorage.setItem('netsec_migrated_threatheatmap_v1', '1');
+          }
+          if (!migratedNetLatency || !migratedLiveThreat || !migratedThreatHeatmap) {
             localStorage.setItem('netsec_enabled_widgets', JSON.stringify(next));
           }
           return next;
@@ -135,6 +140,7 @@ function AppContent({
     }
     localStorage.setItem('netsec_migrated_netlatency_v1', '1');
     localStorage.setItem('netsec_migrated_livethreatfeed_v1', '1');
+    localStorage.setItem('netsec_migrated_threatheatmap_v1', '1');
     return ALL_DASHBOARD_WIDGETS.map(w => w.id);
   });
 
@@ -471,7 +477,14 @@ function AppContent({
           />
         );
       case 'threatmap':
-        return <ThreatHeatmapWidget />;
+        return (
+          <ThreatHeatmapWidget
+            onInvestigateIp={(ip) => {
+              setGlobalTarget(ip);
+              setActiveTab('osint');
+            }}
+          />
+        );
       case 'perfmetrics':
         return <PerformanceMetricsWidget />;
       case 'metadefender':

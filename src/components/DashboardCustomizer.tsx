@@ -19,7 +19,7 @@ export interface DashboardWidgetOption {
 export const ALL_DASHBOARD_WIDGETS: DashboardWidgetOption[] = [
   { id: 'livethreatfeed', name: 'Live Threat Feed', description: 'Latest global security headlines, zero-day alerts, and threat advisories grounded in real-time Google Search.', category: 'Threat Intelligence' },
   { id: 'netlatency', name: 'Network Latency', description: 'Real-time ping response times (ms) to configured monitoring targets visualized with a Recharts line chart.', category: 'Telemetry & Health' },
-  { id: 'threatmap', name: 'Global Threat Heatmap (D3)', description: 'Interactive D3 world map displaying real-time incoming malicious connection attempts and blocked traffic patterns.', category: 'Visualization' },
+  { id: 'threatmap', name: 'Global Threat Heatmap', description: 'Real-time D3 world map heatmap visualizing live attack origins aggregated from Abuse.ch Feodo Tracker, Blocklist.de, Emerging Threats, and CINS Army feeds.', category: 'Visualization' },
   { id: 'perfmetrics', name: 'System & Network Performance Metrics', description: 'Real-time telemetry chart for network latency (ms) and JS memory heap usage (MB) with Recharts and D3 gauges.', category: 'Telemetry & Health' },
   { id: 'metadefender', name: 'MetaDefender CDR & Multi-AV Sandbox', description: 'Content Disarm & Reconstruction (CDR) with multi-engine malware scanning for files, URLs, and hashes.', category: 'CDR & Sandbox' },
   { id: 'networkmap', name: 'Network Topology Map', description: 'Visual interactive graph of target network nodes, subnets, and active connections.', category: 'Visualization' },

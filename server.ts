@@ -12,6 +12,7 @@ import {
 } from "./src/utils/osintEngine.server.ts";
 import { triageSecurityEventsWithGemini } from "./src/utils/threatTriageService.server.ts";
 import { fetchLiveThreatFeed, isValidThreatFeedTopic } from "./src/utils/liveThreatFeedService.server.ts";
+import { fetchGlobalThreatHeatmap, parseThreatVectorCategory } from "./src/utils/globalThreatHeatmapService.server.ts";
 import { analyzeRawEmailSource, analyzeLimitedProviderSummary, runBulkEmailAudit, type BulkAuditRequestItem } from "./src/utils/emailAnalysisService.server.ts";
 import {
   createScheduledEmailJob,
@@ -3132,6 +3133,17 @@ Sent automatically by NetSec Port Monitoring Engine.
       res.json(result);
     } catch (error: any) {
       res.status(500).json({ error: error.message || "Custom source query failed" });
+    }
+  });
+
+  app.get("/api/threat-heatmap", async (req, res) => {
+    try {
+      const refresh = String(req.query?.refresh || "").toLowerCase() === "true";
+      const category = parseThreatVectorCategory(req.query?.category);
+      const data = await fetchGlobalThreatHeatmap({ refresh, category });
+      res.json(data);
+    } catch (error: any) {
+      res.status(500).json({ error: error.message || "Failed to fetch live global threat heatmap data" });
     }
   });
 
