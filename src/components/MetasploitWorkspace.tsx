@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertCircle,
+  ArrowDownToLine,
   BookOpen,
   Bookmark,
   Boxes,
@@ -8,6 +9,7 @@ import {
   CheckCircle2,
   ChevronRight,
   Compass,
+  CornerDownRight,
   Download,
   Edit3,
   History,
@@ -27,6 +29,10 @@ import {
   Zap,
 } from 'lucide-react';
 import { clsx } from 'clsx';
+import MetasploitTemplateLibrary, {
+  MACRO_TEMPLATE_LIBRARY,
+  type MacroTemplate,
+} from './MetasploitTemplateLibrary';
 
 export type MsfCategoryId = 'exploit' | 'payload' | 'auxiliary' | 'msfconsole';
 export type MacroScopeId = MsfCategoryId | 'all';
@@ -68,108 +74,6 @@ const DEFAULT_SAVED_MACROS: SavedMacro[] = [
     description: 'Displays simulator status, lists all conceptual modules, and loads the first training item.',
     commands: ['status', 'show all', 'use 1', 'info'],
     createdAt: '2026-01-01T00:00:00.000Z',
-  },
-];
-
-interface MacroTemplate {
-  id: string;
-  name: string;
-  category: MsfCategoryId;
-  taskArea: string;
-  description: string;
-  commands: string[];
-}
-
-const MACRO_TEMPLATE_LIBRARY: MacroTemplate[] = [
-  {
-    id: 'tpl-http-header-hardening',
-    name: 'HTTP Security Header Hardening Audit',
-    category: 'auxiliary',
-    taskArea: 'Web Hardening',
-    description:
-      'Loads the HTTP header auditor, configures HTTPS port 443 with 8 threads, reviews parameters, and runs the audit.',
-    commands: [
-      'use lab/auxiliary/scanner_http_headers',
-      'set PORT 443',
-      'set THREADS 8',
-      'options',
-      'run',
-    ],
-  },
-  {
-    id: 'tpl-legacy-protocol-check',
-    name: 'Legacy Protocol Patch Verification',
-    category: 'exploit',
-    taskArea: 'Patch Readiness',
-    description:
-      'Selects the legacy protocol exposure drill, enforces check-only mode with a 10s timeout, and verifies patch status.',
-    commands: [
-      'use lab/exploit/legacy_protocol_audit',
-      'set MODE check-only',
-      'set TIMEOUT 10s',
-      'info',
-      'check',
-    ],
-  },
-  {
-    id: 'tpl-auth-boundary-review',
-    name: 'API Auth Boundary Inspection',
-    category: 'exploit',
-    taskArea: 'Access Control',
-    description:
-      'Loads the authentication boundary simulation, targets the API status endpoint over HTTPS, and executes a dry-run check.',
-    commands: [
-      'use lab/exploit/auth_boundary_review',
-      'set PORT 443',
-      'set APP_PATH /api/v1/status',
-      'options',
-      'check',
-    ],
-  },
-  {
-    id: 'tpl-service-banner-inventory',
-    name: 'Subnet Service Banner Reconciliation',
-    category: 'auxiliary',
-    taskArea: 'Asset Discovery',
-    description:
-      'Catalogs exposed SSH, HTTP, and HTTPS service banners across the lab range to reconcile against approved inventory.',
-    commands: [
-      'use lab/auxiliary/scanner_service_banner',
-      'set PORTS 22,80,443,8443',
-      'set THREADS 8',
-      'options',
-      'run',
-    ],
-  },
-  {
-    id: 'tpl-channel-telemetry-baseline',
-    name: 'Egress Channel Telemetry Baseline',
-    category: 'payload',
-    taskArea: 'Detection Tuning',
-    description:
-      'Loads the interactive channel telemetry model over TLS port 8443 with verbose logging to tune IDS and NDR alerts.',
-    commands: [
-      'use lab/payload/interactive_channel_model',
-      'set PORT 8443',
-      'set LOGGING verbose',
-      'info',
-      'run',
-    ],
-  },
-  {
-    id: 'tpl-full-console-triage',
-    name: 'Unified Console Discovery & Triage',
-    category: 'msfconsole',
-    taskArea: 'Incident Triage',
-    description:
-      'Reviews workspace status, searches TLS modules, loads the TLS cipher inspector with TLS 1.3 minimum, and runs a baseline check.',
-    commands: [
-      'status',
-      'search tls',
-      'use lab/auxiliary/scanner_tls_ciphers',
-      'set MIN_TLS 1.3',
-      'run',
-    ],
   },
 ];
 
@@ -1139,9 +1043,10 @@ export default function MetasploitWorkspace() {
     message: string;
   } | null>(null);
 
-  // Template Library state
-  const [templateCategoryFilter, setTemplateCategoryFilter] = useState<MacroScopeId>('all');
-  const [templateSearchQuery, setTemplateSearchQuery] = useState('');
+  // Quick Template Insert selection inside Macro Editor
+  const [editorQuickTemplateId, setEditorQuickTemplateId] = useState<string>(
+    MACRO_TEMPLATE_LIBRARY[0].id
+  );
 
   const [terminals, setTerminals] = useState<Record<MsfCategoryId, CategoryTerminalState>>(() => ({
     exploit: buildInitialTerminalState('exploit'),
@@ -1152,6 +1057,7 @@ export default function MetasploitWorkspace() {
 
   const outputRef = useRef<HTMLDivElement | null>(null);
   const inputRef = useRef<HTMLInputElement | null>(null);
+  const macroCommandsTextareaRef = useRef<HTMLTextAreaElement | null>(null);
   const importFileInputRef = useRef<HTMLInputElement | null>(null);
   const savedMacrosRef = useRef<SavedMacro[]>(savedMacros);
   const autoRunExecutedKeysRef = useRef<Set<string>>(new Set());
@@ -1578,29 +1484,20 @@ export default function MetasploitWorkspace() {
     [savedMacros]
   );
 
-  const filteredTemplates = useMemo(() => {
-    const q = templateSearchQuery.trim().toLowerCase();
-    return MACRO_TEMPLATE_LIBRARY.filter((tpl) => {
-      if (templateCategoryFilter !== 'all' && tpl.category !== templateCategoryFilter) {
-        return false;
-      }
-      if (!q) return true;
-      return (
-        tpl.name.toLowerCase().includes(q) ||
-        tpl.taskArea.toLowerCase().includes(q) ||
-        tpl.description.toLowerCase().includes(q) ||
-        tpl.commands.some((cmd) => cmd.toLowerCase().includes(q))
-      );
+  const isTemplateAlreadySaved = (template: MacroTemplate, resolvedCommands?: string[]) => {
+    const cmds = resolvedCommands && resolvedCommands.length > 0 ? resolvedCommands : template.commands;
+    return savedMacroSignatures.has(
+      getMacroSignature({ name: template.name, category: template.category, commands: cmds })
+    );
+  };
+
+  const handleAddTemplateToSaved = (template: MacroTemplate, resolvedCommands?: string[]) => {
+    const cmds = resolvedCommands && resolvedCommands.length > 0 ? resolvedCommands : template.commands;
+    const sig = getMacroSignature({
+      name: template.name,
+      category: template.category,
+      commands: cmds,
     });
-  }, [templateCategoryFilter, templateSearchQuery]);
-
-  const unsavedFilteredTemplates = useMemo(
-    () => filteredTemplates.filter((tpl) => !savedMacroSignatures.has(getMacroSignature(tpl))),
-    [filteredTemplates, savedMacroSignatures]
-  );
-
-  const handleAddTemplateToSaved = (template: MacroTemplate) => {
-    const sig = getMacroSignature(template);
     if (savedMacroSignatures.has(sig)) {
       setMacroNotice({
         kind: 'success',
@@ -1614,22 +1511,22 @@ export default function MetasploitWorkspace() {
       name: template.name,
       category: template.category,
       description: template.description,
-      commands: [...template.commands],
+      commands: [...cmds],
       createdAt: new Date().toISOString(),
     };
 
     setSavedMacros((prev) => [newMacro, ...prev]);
     setMacroNotice({
       kind: 'success',
-      message: `Added "${template.name}" to Saved Macros.`,
+      message: `Added "${template.name}" (${cmds.length} step${cmds.length === 1 ? '' : 's'}) to Saved Macros.`,
     });
   };
 
-  const handleAddAllFilteredTemplates = () => {
-    if (unsavedFilteredTemplates.length === 0) return;
+  const handleAddAllFilteredTemplates = (templatesToAdd: MacroTemplate[]) => {
+    if (templatesToAdd.length === 0) return;
     const nowIso = new Date().toISOString();
     const batchStamp = Date.now().toString(36);
-    const additions: SavedMacro[] = unsavedFilteredTemplates.map((tpl, idx) => ({
+    const additions: SavedMacro[] = templatesToAdd.map((tpl, idx) => ({
       id: `macro-tpl-${tpl.id}-${batchStamp}-${idx}`,
       name: tpl.name,
       category: tpl.category,
@@ -1645,15 +1542,194 @@ export default function MetasploitWorkspace() {
     });
   };
 
-  const handleCustomizeTemplate = (template: MacroTemplate) => {
-    setEditingMacroId(null);
-    setMacroNameInput(template.name);
-    setMacroCategoryInput(template.category);
-    setMacroDescInput(template.description);
-    setMacroCommandsInput(template.commands.join('\n'));
-    setMacroAutoRunInput(false);
+  const spliceCommandsAtCursor = (
+    currentText: string,
+    commandsToInsert: string[],
+    startPos?: number,
+    endPos?: number
+  ): { nextText: string; nextCaret: number } => {
+    const block = commandsToInsert.join('\n');
+    const safeStart =
+      typeof startPos === 'number' && startPos >= 0 ? Math.min(startPos, currentText.length) : currentText.length;
+    const safeEnd =
+      typeof endPos === 'number' && endPos >= safeStart ? Math.min(endPos, currentText.length) : safeStart;
+
+    const before = currentText.slice(0, safeStart);
+    const after = currentText.slice(safeEnd);
+
+    const needsLeadingNewline = before.length > 0 && !before.endsWith('\n');
+    const needsTrailingNewline = after.length > 0 && !after.startsWith('\n');
+
+    const inserted = `${needsLeadingNewline ? '\n' : ''}${block}${needsTrailingNewline ? '\n' : ''}`;
+    const nextText = `${before}${inserted}${after}`;
+    const nextCaret = before.length + (needsLeadingNewline ? 1 : 0) + block.length;
+    return { nextText, nextCaret };
+  };
+
+  const focusMacroCommandsTextarea = (caretPos?: number) => {
+    window.requestAnimationFrame(() => {
+      const el = macroCommandsTextareaRef.current;
+      if (!el) return;
+      el.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      el.focus();
+      if (typeof caretPos === 'number') {
+        el.setSelectionRange(caretPos, caretPos);
+      }
+    });
+  };
+
+  const handleInsertTemplateIntoEditor = (
+    template: MacroTemplate,
+    mode: 'replace' | 'append' | 'cursor',
+    resolvedCommands?: string[]
+  ) => {
+    const cmds = resolvedCommands && resolvedCommands.length > 0 ? resolvedCommands : template.commands;
+    if (cmds.length === 0) return;
+
+    if (mode === 'replace') {
+      setEditingMacroId(null);
+      setMacroNameInput(template.name);
+      setMacroCategoryInput(template.category);
+      setMacroDescInput(template.description);
+      const nextText = cmds.join('\n');
+      setMacroCommandsInput(nextText);
+      setMacroAutoRunInput(false);
+      setMacroFormError(null);
+      setIsMacroFormOpen(true);
+      setMacroNotice({
+        kind: 'success',
+        message: `Loaded "${template.name}" into Macro Editor.`,
+      });
+      focusMacroCommandsTextarea(nextText.length);
+      return;
+    }
+
+    const wasOpen = isMacroFormOpen;
+    if (!wasOpen) {
+      setEditingMacroId(null);
+      if (!macroNameInput.trim()) setMacroNameInput(template.name);
+      if (!macroDescInput.trim()) setMacroDescInput(template.description);
+      setMacroCategoryInput(template.category);
+      setIsMacroFormOpen(true);
+    }
+
     setMacroFormError(null);
-    setIsMacroFormOpen(true);
+
+    if (mode === 'cursor' && wasOpen && macroCommandsTextareaRef.current) {
+      const ta = macroCommandsTextareaRef.current;
+      const { nextText, nextCaret } = spliceCommandsAtCursor(
+        macroCommandsInput,
+        cmds,
+        ta.selectionStart,
+        ta.selectionEnd
+      );
+      setMacroCommandsInput(nextText);
+      setMacroNotice({
+        kind: 'success',
+        message: `Inserted ${cmds.length} command${cmds.length === 1 ? '' : 's'} from "${template.name}" at cursor.`,
+      });
+      focusMacroCommandsTextarea(nextCaret);
+      return;
+    }
+
+    // Append mode (or cursor mode when editor was previously closed)
+    const trimmedCurrent = macroCommandsInput.trimEnd();
+    const nextText = trimmedCurrent ? `${trimmedCurrent}\n${cmds.join('\n')}` : cmds.join('\n');
+    setMacroCommandsInput(nextText);
+    setMacroNotice({
+      kind: 'success',
+      message: `Appended ${cmds.length} command${cmds.length === 1 ? '' : 's'} from "${template.name}" into Macro Editor.`,
+    });
+    focusMacroCommandsTextarea(nextText.length);
+  };
+
+  const handleInsertSingleCommand = (command: string, target: 'editor' | 'prompt') => {
+    const clean = command.trim();
+    if (!clean) return;
+
+    if (target === 'editor') {
+      const ta = macroCommandsTextareaRef.current;
+      const { nextText, nextCaret } = spliceCommandsAtCursor(
+        macroCommandsInput,
+        [clean],
+        ta ? ta.selectionStart : macroCommandsInput.length,
+        ta ? ta.selectionEnd : macroCommandsInput.length
+      );
+      setMacroCommandsInput(nextText);
+      setMacroFormError(null);
+      setMacroNotice({
+        kind: 'success',
+        message: `Inserted "${clean}" into Macro Editor.`,
+      });
+      focusMacroCommandsTextarea(nextCaret);
+      return;
+    }
+
+    setCommandInput(clean);
+    setMacroNotice({
+      kind: 'success',
+      message: `Loaded "${clean}" into console prompt.`,
+    });
+    window.requestAnimationFrame(() => {
+      inputRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      inputRef.current?.focus();
+    });
+  };
+
+  const handleRunTemplateNow = (template: MacroTemplate, resolvedCommands?: string[]) => {
+    const cmds = resolvedCommands && resolvedCommands.length > 0 ? resolvedCommands : template.commands;
+    if (cmds.length === 0) return;
+
+    const targetCat: MsfCategoryId = template.category;
+    if (targetCat !== activeCategory) {
+      setActiveCategory(targetCat);
+      setHistoryCursor(-1);
+    }
+
+    setTerminals((prev) => {
+      let nextState: CategoryTerminalState = {
+        ...prev[targetCat],
+        lines: [
+          ...prev[targetCat].lines,
+          createLine(
+            'info',
+            `[Template] Running "${template.name}" (${cmds.length} command${cmds.length === 1 ? '' : 's'})...`
+          ),
+        ],
+      };
+
+      for (const cmd of cmds) {
+        nextState = applySimulatedCommand(nextState, cmd, targetCat);
+      }
+
+      nextState = {
+        ...nextState,
+        lines: [
+          ...nextState.lines,
+          createLine('success', `[Template] Finished "${template.name}".`),
+        ].slice(-140),
+      };
+
+      return {
+        ...prev,
+        [targetCat]: nextState,
+      };
+    });
+
+    setMacroNotice({
+      kind: 'success',
+      message: `Executed template "${template.name}" in ${MACRO_SCOPE_LABELS[targetCat]} console.`,
+    });
+    window.requestAnimationFrame(() => {
+      outputRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      inputRef.current?.focus();
+    });
+  };
+
+  const handleEditorQuickInsert = (mode: 'cursor' | 'append') => {
+    const tpl = MACRO_TEMPLATE_LIBRARY.find((t) => t.id === editorQuickTemplateId);
+    if (!tpl) return;
+    handleInsertTemplateIntoEditor(tpl, mode, tpl.commands);
   };
 
   const downloadMacrosAsJson = (macrosToExport: SavedMacro[], filePrefix: string, label: string) => {
@@ -2490,7 +2566,7 @@ export default function MetasploitWorkspace() {
             </div>
 
             <div className="space-y-1.5">
-              <div className="flex items-center justify-between text-[11px]">
+              <div className="flex flex-wrap items-center justify-between gap-2 text-[11px]">
                 <label className="font-medium text-zinc-600 dark:text-zinc-400">
                   Command Sequence (one simulated command per line, max {MAX_MACRO_COMMANDS})
                 </label>
@@ -2498,8 +2574,52 @@ export default function MetasploitWorkspace() {
                   {macroCommandValidation.commands.length} step(s)
                 </span>
               </div>
+
+              {/* Quick Template Content Insertion Bar inside Editor */}
+              <div
+                data-testid="msf-editor-quick-insert-bar"
+                className="flex flex-wrap items-center gap-2 px-2.5 py-2 rounded-lg bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 text-[11px]"
+              >
+                <span className="inline-flex items-center gap-1 font-medium text-zinc-500 dark:text-zinc-400 whitespace-nowrap">
+                  <Library size={12} className="text-emerald-500" />
+                  Insert Template:
+                </span>
+                <select
+                  aria-label="Choose a template to insert into command sequence"
+                  data-testid="msf-editor-quick-insert-select"
+                  value={editorQuickTemplateId}
+                  onChange={(e) => setEditorQuickTemplateId(e.target.value)}
+                  className="flex-1 min-w-[200px] px-2 py-1 rounded-md bg-zinc-50 dark:bg-zinc-950 border border-zinc-200 dark:border-zinc-700 text-[11px] text-zinc-800 dark:text-zinc-200 focus:outline-none focus:border-emerald-500"
+                >
+                  {MACRO_TEMPLATE_LIBRARY.map((tpl) => (
+                    <option key={tpl.id} value={tpl.id}>
+                      {tpl.name} ({MACRO_SCOPE_LABELS[tpl.category]} · {tpl.commands.length} steps)
+                    </option>
+                  ))}
+                </select>
+                <button
+                  type="button"
+                  data-testid="msf-editor-insert-at-cursor-btn"
+                  onClick={() => handleEditorQuickInsert('cursor')}
+                  className="px-2.5 py-1 rounded-md bg-emerald-600 hover:bg-emerald-500 text-white font-semibold inline-flex items-center gap-1 transition-colors whitespace-nowrap"
+                >
+                  <CornerDownRight size={11} />
+                  Insert at Cursor
+                </button>
+                <button
+                  type="button"
+                  data-testid="msf-editor-append-template-btn"
+                  onClick={() => handleEditorQuickInsert('append')}
+                  className="px-2.5 py-1 rounded-md border border-zinc-200 dark:border-zinc-700 bg-zinc-50 dark:bg-zinc-950 hover:bg-zinc-100 dark:hover:bg-zinc-800 text-zinc-700 dark:text-zinc-200 font-medium inline-flex items-center gap-1 transition-colors whitespace-nowrap"
+                >
+                  <ArrowDownToLine size={11} />
+                  Append
+                </button>
+              </div>
+
               <textarea
-                rows={4}
+                ref={macroCommandsTextareaRef}
+                rows={5}
                 value={macroCommandsInput}
                 onChange={(e) => {
                   setMacroCommandsInput(e.target.value);
@@ -2811,197 +2931,17 @@ export default function MetasploitWorkspace() {
         )}
       </div>
 
-      {/* Template Library Section */}
-      <div
-        data-testid="msf-template-library-panel"
-        className="bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 rounded-2xl p-6 space-y-5"
-      >
-        <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4 border-b border-zinc-200 dark:border-zinc-800 pb-4">
-          <div className="space-y-1">
-            <div className="flex flex-wrap items-center gap-2">
-              <h3 className="text-sm font-semibold text-zinc-900 dark:text-zinc-100 inline-flex items-center gap-2">
-                <Library size={15} className="text-emerald-500" />
-                Template Library
-              </h3>
-              <span className="text-xs font-mono tabular-nums text-zinc-500">
-                · {MACRO_TEMPLATE_LIBRARY.length} pre-defined security tasks
-              </span>
-            </div>
-            <p className="text-xs text-zinc-500 dark:text-zinc-400">
-              Browse ready-to-run security assessment macros and add them to your Saved Macros list with a single click.
-            </p>
-          </div>
-
-          <div className="flex flex-wrap items-center gap-2 shrink-0">
-            <div
-              role="group"
-              aria-label="Filter template library by category"
-              className="inline-flex flex-wrap items-center p-1 rounded-xl bg-zinc-100 dark:bg-zinc-950 border border-zinc-200 dark:border-zinc-800 text-xs"
-            >
-              {(['all', 'exploit', 'payload', 'auxiliary', 'msfconsole'] as MacroScopeId[]).map(
-                (scope) => {
-                  const isActive = templateCategoryFilter === scope;
-                  return (
-                    <button
-                      key={scope}
-                      type="button"
-                      data-testid={`msf-template-filter-${scope}`}
-                      onClick={() => setTemplateCategoryFilter(scope)}
-                      className={clsx(
-                        'px-2.5 py-1 rounded-lg font-medium transition-colors whitespace-nowrap',
-                        isActive
-                          ? 'bg-white dark:bg-zinc-800 text-zinc-900 dark:text-zinc-100 shadow-xs'
-                          : 'text-zinc-500 hover:text-zinc-900 dark:hover:text-zinc-200'
-                      )}
-                    >
-                      {scope === 'all' ? 'All' : MACRO_SCOPE_LABELS[scope]}
-                    </button>
-                  );
-                }
-              )}
-            </div>
-
-            {unsavedFilteredTemplates.length > 0 && (
-              <button
-                type="button"
-                data-testid="msf-add-all-templates-btn"
-                onClick={handleAddAllFilteredTemplates}
-                className="px-3 py-1.5 rounded-xl text-xs font-medium border border-zinc-200 dark:border-zinc-700 bg-zinc-50 dark:bg-zinc-950 hover:bg-zinc-100 dark:hover:bg-zinc-800 text-zinc-700 dark:text-zinc-300 inline-flex items-center gap-1.5 transition-colors whitespace-nowrap"
-              >
-                <Plus size={13} />
-                Add All ({unsavedFilteredTemplates.length})
-              </button>
-            )}
-          </div>
-        </div>
-
-        {/* Search Input */}
-        <div className="relative max-w-md">
-          <Search size={14} className="absolute left-3 top-1/2 -translate-y-1/2 text-zinc-400" />
-          <input
-            type="text"
-            value={templateSearchQuery}
-            onChange={(e) => setTemplateSearchQuery(e.target.value)}
-            placeholder="Search templates by task, command, or topic..."
-            data-testid="msf-template-search-input"
-            aria-label="Search macro template library"
-            className="w-full pl-9 pr-8 py-2 rounded-xl bg-zinc-50 dark:bg-zinc-950 border border-zinc-200 dark:border-zinc-800 text-xs text-zinc-900 dark:text-zinc-100 focus:outline-none focus:border-emerald-500"
-          />
-          {templateSearchQuery && (
-            <button
-              type="button"
-              onClick={() => setTemplateSearchQuery('')}
-              aria-label="Clear template search"
-              className="absolute right-2.5 top-1/2 -translate-y-1/2 p-0.5 text-zinc-400 hover:text-zinc-700 dark:hover:text-zinc-200"
-            >
-              <X size={13} />
-            </button>
-          )}
-        </div>
-
-        {/* Template Grid */}
-        {filteredTemplates.length === 0 ? (
-          <div className="p-8 text-center border border-dashed border-zinc-200 dark:border-zinc-800 rounded-xl space-y-2">
-            <p className="text-xs text-zinc-500 dark:text-zinc-400">
-              No security task templates match your current filter.
-            </p>
-            <button
-              type="button"
-              onClick={() => {
-                setTemplateCategoryFilter('all');
-                setTemplateSearchQuery('');
-              }}
-              className="px-3 py-1.5 rounded-lg border border-zinc-200 dark:border-zinc-700 text-xs font-medium text-zinc-700 dark:text-zinc-300 hover:bg-zinc-100 dark:hover:bg-zinc-800 transition-colors"
-            >
-              Reset Filters
-            </button>
-          </div>
-        ) : (
-          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3">
-            {filteredTemplates.map((template) => {
-              const isAlreadySaved = savedMacroSignatures.has(getMacroSignature(template));
-              return (
-                <div
-                  key={template.id}
-                  data-testid={`msf-template-card-${template.id}`}
-                  className={clsx(
-                    'p-4 rounded-xl border flex flex-col justify-between gap-3 transition-colors',
-                    isAlreadySaved
-                      ? 'bg-emerald-500/5 border-emerald-500/30'
-                      : 'bg-zinc-50 dark:bg-zinc-950/70 border-zinc-200 dark:border-zinc-800 hover:border-zinc-300 dark:hover:border-zinc-700'
-                  )}
-                >
-                  <div className="space-y-2 min-w-0">
-                    <div className="min-w-0">
-                      <div className="text-xs font-semibold text-zinc-900 dark:text-zinc-100 truncate">
-                        {template.name}
-                      </div>
-                      <div className="text-[11px] text-zinc-500 dark:text-zinc-400 mt-0.5 font-mono tabular-nums">
-                        <span>{template.taskArea}</span>
-                        <span className="mx-1.5" aria-hidden="true">·</span>
-                        <span>{MACRO_SCOPE_LABELS[template.category]}</span>
-                        <span className="mx-1.5" aria-hidden="true">·</span>
-                        <span>
-                          {template.commands.length} step{template.commands.length === 1 ? '' : 's'}
-                        </span>
-                      </div>
-                    </div>
-
-                    <p className="text-[11px] text-zinc-600 dark:text-zinc-400 leading-relaxed line-clamp-2">
-                      {template.description}
-                    </p>
-
-                    <div className="px-2.5 py-2 rounded-lg bg-zinc-950 border border-zinc-800 font-mono text-[11px] text-zinc-300 space-y-0.5 max-h-24 overflow-y-auto">
-                      {template.commands.map((cmd, idx) => (
-                        <div key={`${template.id}-cmd-${idx}`} className="truncate">
-                          <span className="text-zinc-600 select-none mr-1.5">{idx + 1}.</span>
-                          <span className="text-emerald-300">{cmd}</span>
-                        </div>
-                      ))}
-                    </div>
-                  </div>
-
-                  <div className="flex items-center justify-between gap-2 pt-2 border-t border-zinc-200/80 dark:border-zinc-800/80">
-                    <button
-                      type="button"
-                      data-testid={`msf-customize-template-${template.id}`}
-                      onClick={() => handleCustomizeTemplate(template)}
-                      className="text-[11px] font-medium text-zinc-500 hover:text-zinc-900 dark:text-zinc-400 dark:hover:text-zinc-100 transition-colors whitespace-nowrap"
-                    >
-                      Customize
-                    </button>
-
-                    <button
-                      type="button"
-                      data-testid={`msf-add-template-${template.id}`}
-                      onClick={() => handleAddTemplateToSaved(template)}
-                      disabled={isAlreadySaved}
-                      className={clsx(
-                        'px-3 py-1.5 rounded-lg text-[11px] font-semibold inline-flex items-center gap-1.5 transition-colors whitespace-nowrap shrink-0',
-                        isAlreadySaved
-                          ? 'bg-emerald-500/12 text-emerald-700 dark:text-emerald-400 border border-emerald-500/30 cursor-default'
-                          : 'bg-emerald-600 hover:bg-emerald-500 text-white'
-                      )}
-                    >
-                      {isAlreadySaved ? (
-                        <>
-                          <Check size={12} />
-                          Added
-                        </>
-                      ) : (
-                        <>
-                          <Plus size={12} />
-                          Add to Saved Macros
-                        </>
-                      )}
-                    </button>
-                  </div>
-                </div>
-              );
-            })}
-          </div>
-        )}
-      </div>
+      {/* Upgraded Template Library Section */}
+      <MetasploitTemplateLibrary
+        activeCategory={activeCategory}
+        isMacroFormOpen={isMacroFormOpen}
+        isTemplateSaved={isTemplateAlreadySaved}
+        onAddTemplateToSaved={handleAddTemplateToSaved}
+        onAddAllFilteredTemplates={handleAddAllFilteredTemplates}
+        onInsertIntoEditor={handleInsertTemplateIntoEditor}
+        onInsertSingleCommand={handleInsertSingleCommand}
+        onRunTemplateNow={handleRunTemplateNow}
+      />
     </div>
   );
 }
