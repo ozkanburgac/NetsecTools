@@ -125,7 +125,16 @@ export default function NetworkLatencyWidget({
   const [statsByHost, setStatsByHost] = useState<Record<string, TargetStats>>({});
 
   const lastBreachAlertRef = useRef<Record<string, number>>({});
+  const statsByHostRef = useRef<Record<string, TargetStats>>({});
   const inFlightRef = useRef<boolean>(false);
+  const isMountedRef = useRef<boolean>(true);
+
+  useEffect(() => {
+    isMountedRef.current = true;
+    return () => {
+      isMountedRef.current = false;
+    };
+  }, []);
 
   useEffect(() => {
     try {
@@ -230,113 +239,120 @@ export default function NetworkLatencyWidget({
         point[r.host] = r.alive && typeof r.latencyMs === 'number' ? r.latencyMs : null;
       }
 
+      if (!isMountedRef.current) return;
+
       setHistory((prev) => [...prev.slice(-(MAX_SAMPLES - 1)), point]);
       setLastUpdated(timeLabel);
 
-      setStatsByHost((prev) => {
-        const next = { ...prev };
-        for (const r of results) {
-          const existing = next[r.host] || {
-            latestMs: null,
-            avgMs: null,
-            minMs: null,
-            maxMs: null,
-            sent: 0,
-            lost: 0,
-            lossPct: 0,
-            alive: false,
-            method: r.method,
-          };
-          const sent = existing.sent + 1;
-          const lost = existing.lost + (r.alive ? 0 : 1);
-          const lossPct = Math.round((lost / sent) * 100);
-          const ms = r.alive && typeof r.latencyMs === 'number' ? r.latencyMs : null;
-          const prevGoodCount = existing.sent - existing.lost;
-          const newGoodCount = sent - lost;
+      const next: Record<string, TargetStats> = { ...statsByHostRef.current };
+      const pendingBreachAlerts: Array<Parameters<typeof ingestAlert>[0]> = [];
 
-          let avgMs = existing.avgMs;
-          let minMs = existing.minMs;
-          let maxMs = existing.maxMs;
-          if (ms !== null) {
-            avgMs =
-              prevGoodCount > 0 && existing.avgMs !== null
-                ? Number(((existing.avgMs * prevGoodCount + ms) / newGoodCount).toFixed(1))
-                : ms;
-            minMs = minMs === null ? ms : Math.min(minMs, ms);
-            maxMs = maxMs === null ? ms : Math.max(maxMs, ms);
-          }
+      for (const r of results) {
+        const existing = next[r.host] || {
+          latestMs: null,
+          avgMs: null,
+          minMs: null,
+          maxMs: null,
+          sent: 0,
+          lost: 0,
+          lossPct: 0,
+          alive: false,
+          method: r.method,
+        };
+        const sent = existing.sent + 1;
+        const lost = existing.lost + (r.alive ? 0 : 1);
+        const lossPct = Math.round((lost / sent) * 100);
+        const ms = r.alive && typeof r.latencyMs === 'number' ? r.latencyMs : null;
+        const prevGoodCount = existing.sent - existing.lost;
+        const newGoodCount = sent - lost;
 
-          next[r.host] = {
-            latestMs: ms,
-            avgMs,
-            minMs,
-            maxMs,
-            sent,
-            lost,
-            lossPct,
-            alive: r.alive,
-            method: r.method,
-          };
+        let avgMs = existing.avgMs;
+        let minMs = existing.minMs;
+        let maxMs = existing.maxMs;
+        if (ms !== null) {
+          avgMs =
+            prevGoodCount > 0 && existing.avgMs !== null
+              ? Number(((existing.avgMs * prevGoodCount + ms) / newGoodCount).toFixed(1))
+              : ms;
+          minMs = minMs === null ? ms : Math.min(minMs, ms);
+          maxMs = maxMs === null ? ms : Math.max(maxMs, ms);
+        }
 
-          // Evaluate configured Global Alert Thresholds for latency or packet loss breach
-          const nowMs = Date.now();
-          const lastAlertTs = lastBreachAlertRef.current[r.host] || 0;
-          const isCritLatency = ms !== null && ms >= alertThresholds.latencyCriticalMs;
-          const isHighLatency = ms !== null && ms >= alertThresholds.latencyHighMs;
-          const isCritLoss = sent >= 3 && lossPct >= alertThresholds.packetLossCriticalPct;
-          const isHighLoss = sent >= 3 && lossPct >= alertThresholds.packetLossHighPct;
+        next[r.host] = {
+          latestMs: ms,
+          avgMs,
+          minMs,
+          maxMs,
+          sent,
+          lost,
+          lossPct,
+          alive: r.alive,
+          method: r.method,
+        };
 
-          if (
-            (isCritLatency || isHighLatency || isCritLoss || isHighLoss) &&
-            nowMs - lastAlertTs > 15000
-          ) {
-            lastBreachAlertRef.current[r.host] = nowMs;
-            const severity: 'Critical' | 'High' =
-              isCritLatency || isCritLoss ? 'Critical' : 'High';
-            const reason =
-              isCritLatency || isHighLatency
-                ? `RTT ${ms}ms ≥ ${
-                    isCritLatency
-                      ? alertThresholds.latencyCriticalMs
-                      : alertThresholds.latencyHighMs
-                  }ms`
-                : `Packet loss ${lossPct}% ≥ ${
-                    isCritLoss
-                      ? alertThresholds.packetLossCriticalPct
-                      : alertThresholds.packetLossHighPct
-                  }%`;
+        // Evaluate configured Global Alert Thresholds for latency or packet loss breach
+        const nowMs = Date.now();
+        const lastAlertTs = lastBreachAlertRef.current[r.host] || 0;
+        const isCritLatency = ms !== null && ms >= alertThresholds.latencyCriticalMs;
+        const isHighLatency = ms !== null && ms >= alertThresholds.latencyHighMs;
+        const isCritLoss = sent >= 3 && lossPct >= alertThresholds.packetLossCriticalPct;
+        const isHighLoss = sent >= 3 && lossPct >= alertThresholds.packetLossHighPct;
 
-            if (alertThresholds.autoTriggerToastOnBreach) {
-              ingestAlert(
-                {
-                  id: `netlat-${r.host}-${nowMs}`,
-                  timestamp: timeLabel,
-                  createdAtMs: nowMs,
-                  port: 0,
-                  service: r.method === 'TCP' ? 'TCP Probe' : 'ICMP Ping',
-                  severity,
-                  priorityScore: severity === 'Critical' ? 91 : 77,
-                  priorityRank: severity === 'Critical' ? 'P1' : 'P2',
-                  category: 'Network Latency / Availability',
-                  sourceIp: r.host,
-                  signature: `${severity} Target Latency Breach on ${r.host} (${reason})`,
-                  details: `Real-time ping monitor detected ${reason} against target ${r.host} (${r.method}).`,
-                  actionTaken: 'Flagged by Dashboard Network Latency Monitor',
-                  immediateMitigations: [],
-                  triageStatus: 'pending',
-                  sourceType: 'Latency Guard',
-                  acknowledged: false,
-                },
-                false
-              );
-            }
+        if (
+          (isCritLatency || isHighLatency || isCritLoss || isHighLoss) &&
+          nowMs - lastAlertTs > 15000
+        ) {
+          lastBreachAlertRef.current[r.host] = nowMs;
+          const severity: 'Critical' | 'High' =
+            isCritLatency || isCritLoss ? 'Critical' : 'High';
+          const reason =
+            isCritLatency || isHighLatency
+              ? `RTT ${ms}ms ≥ ${
+                  isCritLatency
+                    ? alertThresholds.latencyCriticalMs
+                    : alertThresholds.latencyHighMs
+                }ms`
+              : `Packet loss ${lossPct}% ≥ ${
+                  isCritLoss
+                    ? alertThresholds.packetLossCriticalPct
+                    : alertThresholds.packetLossHighPct
+                }%`;
+
+          if (alertThresholds.autoTriggerToastOnBreach) {
+            pendingBreachAlerts.push({
+              id: `netlat-${r.host}-${nowMs}`,
+              timestamp: timeLabel,
+              createdAtMs: nowMs,
+              port: 0,
+              service: r.method === 'TCP' ? 'TCP Probe' : 'ICMP Ping',
+              severity,
+              priorityScore: severity === 'Critical' ? 91 : 77,
+              priorityRank: severity === 'Critical' ? 'P1' : 'P2',
+              category: 'Network Latency / Availability',
+              sourceIp: r.host,
+              signature: `${severity} Target Latency Breach on ${r.host} (${reason})`,
+              details: `Real-time ping monitor detected ${reason} against target ${r.host} (${r.method}).`,
+              actionTaken: 'Flagged by Dashboard Network Latency Monitor',
+              immediateMitigations: [],
+              triageStatus: 'pending',
+              sourceType: 'Latency Guard',
+              acknowledged: false,
+            });
           }
         }
-        return next;
-      });
+      }
+
+      statsByHostRef.current = next;
+      setStatsByHost(next);
+
+      for (const breachAlert of pendingBreachAlerts) {
+        ingestAlert(breachAlert, false);
+      }
     } finally {
       inFlightRef.current = false;
-      setIsPinging(false);
+      if (isMountedRef.current) {
+        setIsPinging(false);
+      }
     }
   }, [targets, alertThresholds, ingestAlert]);
 
@@ -385,6 +401,7 @@ export default function NetworkLatencyWidget({
   };
 
   const handleClearHistory = () => {
+    statsByHostRef.current = {};
     setHistory([]);
     setStatsByHost({});
   };

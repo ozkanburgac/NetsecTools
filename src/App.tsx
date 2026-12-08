@@ -35,6 +35,7 @@ import PerformanceMetricsWidget from './components/PerformanceMetricsWidget';
 import NetworkLatencyWidget from './components/NetworkLatencyWidget';
 import LiveThreatFeedWidget from './components/LiveThreatFeedWidget';
 import ThreatHeatmapWidget from './components/ThreatHeatmapWidget';
+import MetasploitWorkspace from './components/MetasploitWorkspace';
 import DashboardQuickActions, {
   QuickActionResultPanel,
   type QuickActionPanelData,
@@ -72,6 +73,11 @@ function AppContent({
     unackLiveFeedCount,
     totalUnacknowledgedThreats,
     highestUnackSeverity,
+    isSseConnected,
+    lastAccessedAtMs,
+    newEventsSinceLastAccessCount,
+    highestNewEventSeverity,
+    markDashboardEventsSeen,
   } = useSecurityMonitor();
   const [globalTarget, setGlobalTarget] = useState<string | null>(null);
   const [isDark, setIsDark] = useState(true);
@@ -88,22 +94,30 @@ function AppContent({
       try {
         const parsed = JSON.parse(saved);
         if (Array.isArray(parsed)) {
+          let next = [...parsed];
           const migratedGeoMap = localStorage.getItem('netsec_migrated_threatgeomap_v1');
           if (!migratedGeoMap) {
-            const next = parsed.includes('threatgeomap') ? parsed : [...parsed, 'threatgeomap'];
-            localStorage.setItem('netsec_enabled_tabs', JSON.stringify(next));
+            if (!next.includes('threatgeomap')) next = [...next, 'threatgeomap'];
             localStorage.setItem('netsec_migrated_threatgeomap_v1', '1');
-            return next;
           }
-          return parsed;
+          const migratedMetasploit = localStorage.getItem('netsec_migrated_metasploit_v1');
+          if (!migratedMetasploit) {
+            if (!next.includes('metasploit')) next = [...next, 'metasploit'];
+            localStorage.setItem('netsec_migrated_metasploit_v1', '1');
+          }
+          if (!migratedGeoMap || !migratedMetasploit) {
+            localStorage.setItem('netsec_enabled_tabs', JSON.stringify(next));
+          }
+          return next;
         }
       } catch (e) {}
     }
     localStorage.setItem('netsec_migrated_threatgeomap_v1', '1');
+    localStorage.setItem('netsec_migrated_metasploit_v1', '1');
     return [
       'dashboard', 'metadefender', 'secmon', 'threathistory', 'networkmap', 'reportgen',
       'threatgeomap', 'fingerprint', 'dns', 'ping', 'portscan', 'nmap', 'zmap',
-      'nettools', 'webanalysis', 'smtp', 'emailtest', 'webshell', 'vulnscan',
+      'nettools', 'webanalysis', 'smtp', 'emailtest', 'webshell', 'vulnscan', 'metasploit',
       'threatintel', 'osint', 'pcap', 'ipcalc', 'wpscan', 'cve', 'password', 'settings'
     ];
   });
@@ -189,7 +203,7 @@ function AppContent({
     const defaultTabs = [
       'dashboard', 'metadefender', 'secmon', 'threathistory', 'networkmap', 'reportgen',
       'threatgeomap', 'fingerprint', 'dns', 'ping', 'portscan', 'nmap', 'zmap',
-      'nettools', 'webanalysis', 'smtp', 'emailtest', 'webshell', 'vulnscan',
+      'nettools', 'webanalysis', 'smtp', 'emailtest', 'webshell', 'vulnscan', 'metasploit',
       'threatintel', 'osint', 'pcap', 'ipcalc', 'wpscan', 'cve', 'password', 'settings'
     ];
     setEnabledTabIds(defaultTabs);
@@ -298,6 +312,7 @@ function AppContent({
     { id: 'metadefender', name: 'CDR & Sandbox (MetaDefender)', category: 'CDR & Sandbox', icon: ShieldCheck },
 
     // Vulnerability & Auditing
+    { id: 'metasploit', name: 'Metasploit', category: 'Vulnerability & Auditing', icon: Terminal },
     { id: 'vulnscan', name: 'php2shell & Vuln Scanner', category: 'Vulnerability & Auditing', icon: ShieldAlert },
     { id: 'webshell', name: 'Webshell File Scanner', category: 'Vulnerability & Auditing', icon: ShieldAlert },
     { id: 'wpscan', name: 'WP Scanner', category: 'Vulnerability & Auditing', icon: Search },
@@ -629,7 +644,13 @@ function AppContent({
                   return (
                     <button
                       key={tab.id}
-                      onClick={() => setActiveTab(tab.id)}
+                      data-testid={`sidebar-tab-${tab.id}`}
+                      onClick={() => {
+                        if (tab.id === 'dashboard') {
+                          markDashboardEventsSeen();
+                        }
+                        setActiveTab(tab.id);
+                      }}
                       className={cn(
                         "w-full flex items-center gap-2.5 px-3 py-2 rounded-xl text-xs font-medium transition-all duration-200 text-left",
                         activeTab === tab.id 
@@ -639,6 +660,36 @@ function AppContent({
                     >
                       <Icon size={16} className="shrink-0" />
                       <span className="truncate flex-1">{tab.name}</span>
+                      {tab.id === 'dashboard' && newEventsSinceLastAccessCount > 0 && (
+                        <span
+                          data-testid="dashboard-new-events-badge"
+                          aria-label={`${newEventsSinceLastAccessCount} new security event${newEventsSinceLastAccessCount === 1 ? '' : 's'} since last access`}
+                          title={`${newEventsSinceLastAccessCount} new security event${newEventsSinceLastAccessCount === 1 ? '' : 's'} since last access (${new Date(lastAccessedAtMs).toLocaleTimeString([], { hour12: false })}) — click Dashboard Overview to mark as seen`}
+                          className={cn(
+                            "ml-auto inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md text-[10px] font-mono font-semibold border tabular-nums shrink-0 whitespace-nowrap transition-colors",
+                            highestNewEventSeverity === 'Critical'
+                              ? "bg-red-500/15 text-red-600 dark:text-red-400 border-red-500/35"
+                              : highestNewEventSeverity === 'High'
+                              ? "bg-amber-500/15 text-amber-700 dark:text-amber-300 border-amber-500/35"
+                              : "bg-emerald-500/15 text-emerald-700 dark:text-emerald-400 border-emerald-500/35"
+                          )}
+                        >
+                          {isSseConnected && (
+                            <span
+                              aria-hidden="true"
+                              className={cn(
+                                "w-1.5 h-1.5 rounded-full shrink-0",
+                                highestNewEventSeverity === 'Critical'
+                                  ? "bg-red-500"
+                                  : highestNewEventSeverity === 'High'
+                                  ? "bg-amber-500"
+                                  : "bg-emerald-500"
+                              )}
+                            />
+                          )}
+                          {newEventsSinceLastAccessCount > 99 ? '99+' : newEventsSinceLastAccessCount}
+                        </span>
+                      )}
                       {tab.id === 'secmon' && totalUnacknowledgedThreats > 0 && (
                         <span
                           data-testid="secmon-tab-badge"
@@ -887,6 +938,7 @@ function AppContent({
             {activeTab === 'emailtest' && <EmailTester />}
             {activeTab === 'webshell' && <WebshellScanner />}
             {activeTab === 'vulnscan' && <VulnerabilityScanner />}
+            {activeTab === 'metasploit' && <MetasploitWorkspace />}
             {activeTab === 'threatgeomap' && (
               <GlobalThreatOriginMap
                 onPivotTool={(tool, target) => {

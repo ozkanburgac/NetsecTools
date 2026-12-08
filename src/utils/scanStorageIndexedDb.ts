@@ -42,6 +42,8 @@ export interface ThreatLogEntry {
   category?: string;
   priorityScore?: number;
   mitigationSteps?: string[];
+  acknowledged?: boolean;
+  acknowledgedAt?: string;
 }
 
 export interface EntityAnalysisRecord {
@@ -281,6 +283,45 @@ export async function clearAllThreatLogs(): Promise<void> {
 
     request.onsuccess = () => resolve();
     request.onerror = () => reject('Error clearing threat logs');
+  });
+}
+
+export async function bulkDeleteThreatLogs(ids: string[]): Promise<void> {
+  if (ids.length === 0) return;
+  const db = await openScanDb();
+  return new Promise((resolve, reject) => {
+    const tx = db.transaction(THREAT_STORE, 'readwrite');
+    const store = tx.objectStore(THREAT_STORE);
+    ids.forEach((id) => {
+      store.delete(id);
+    });
+    tx.oncomplete = () => resolve();
+    tx.onerror = () => reject('Error deleting selected threat logs');
+  });
+}
+
+export async function bulkAcknowledgeThreatLogs(entries: ThreatLogEntry[]): Promise<ThreatLogEntry[]> {
+  if (entries.length === 0) return [];
+  const db = await openScanDb();
+  const acknowledgedAt = new Date().toISOString();
+  const updatedEntries: ThreatLogEntry[] = entries.map((entry) => ({
+    ...entry,
+    createdAtMs:
+      typeof entry.createdAtMs === 'number' && Number.isFinite(entry.createdAtMs)
+        ? entry.createdAtMs
+        : resolveThreatEntryTimeMs(entry) || Date.now(),
+    acknowledged: true,
+    acknowledgedAt: entry.acknowledgedAt || acknowledgedAt,
+  }));
+
+  return new Promise((resolve, reject) => {
+    const tx = db.transaction(THREAT_STORE, 'readwrite');
+    const store = tx.objectStore(THREAT_STORE);
+    updatedEntries.forEach((item) => {
+      store.put(item);
+    });
+    tx.oncomplete = () => resolve(updatedEntries);
+    tx.onerror = () => reject('Error acknowledging selected threat logs');
   });
 }
 

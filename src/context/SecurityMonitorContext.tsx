@@ -225,6 +225,10 @@ interface SecurityMonitorContextValue {
   unackLiveFeedCount: number;
   totalUnacknowledgedThreats: number;
   highestUnackSeverity: ThreatSeverity | null;
+  lastAccessedAtMs: number;
+  newEventsSinceLastAccessCount: number;
+  highestNewEventSeverity: ThreatSeverity | null;
+  markDashboardEventsSeen: () => void;
   syncLiveFeedThreats: (items: LiveFeedThreatRef[]) => void;
   acknowledgeLiveFeedThreat: (id: string) => void;
   acknowledgeAllLiveFeedThreats: () => void;
@@ -237,6 +241,14 @@ interface SecurityMonitorContextValue {
   clearAcknowledgedAlerts: () => void;
   dismissAlert: (alertId: string) => void;
   triggerTestHighThreat: (severity?: 'High' | 'Critical') => Promise<void>;
+}
+
+const APP_LAST_ACCESSED_STORAGE_KEY = 'netsec_app_last_accessed_at_v1';
+
+interface MissedServerEventRef {
+  id: string;
+  severity: ThreatSeverity;
+  createdAtMs: number;
 }
 
 const SecurityMonitorContext = createContext<SecurityMonitorContextValue | undefined>(undefined);
@@ -327,6 +339,24 @@ export function SecurityMonitorProvider({
   });
   const [isSseConnected, setIsSseConnected] = useState<boolean>(false);
 
+  // Track last time user accessed the application for real-time Dashboard sidebar badge
+  const [lastAccessedAtMs, setLastAccessedAtMs] = useState<number>(() => {
+    try {
+      const raw = localStorage.getItem(APP_LAST_ACCESSED_STORAGE_KEY);
+      if (raw) {
+        const parsed = Number(raw);
+        if (Number.isFinite(parsed) && parsed > 0 && parsed <= Date.now()) {
+          return parsed;
+        }
+      }
+    } catch {
+      // ignore storage errors
+    }
+    return Date.now() - 10 * 60 * 1000;
+  });
+  const [missedServerEvents, setMissedServerEvents] = useState<MissedServerEventRef[]>([]);
+  const initialLastAccessedAtRef = useRef<number>(lastAccessedAtMs);
+
   const [autoAiTriage, setAutoAiTriage] = useState<boolean>(true);
   const [aiServiceError, setAiServiceError] = useState<string | null>(null);
   const [isBatchTriaging, setIsBatchTriaging] = useState<boolean>(false);
@@ -379,6 +409,68 @@ export function SecurityMonitorProvider({
   useEffect(() => {
     localStorage.setItem('secmon_active', String(isMonitoring));
   }, [isMonitoring]);
+
+  // Fetch security events that occurred on the server while the user was away
+  useEffect(() => {
+    let cancelled = false;
+    const sinceMs = initialLastAccessedAtRef.current;
+
+    const loadMissedEvents = async () => {
+      try {
+        const res = await fetch(getApiUrl(`/api/secmon/events/since?since=${sinceMs}`), {
+          headers: { Accept: 'application/json' },
+          cache: 'no-store',
+        });
+        if (!res.ok) return;
+        const data = await res.json();
+        if (cancelled || !Array.isArray(data?.events)) return;
+        const parsed: MissedServerEventRef[] = data.events
+          .filter((evt: any) => evt && typeof evt.id === 'string')
+          .map((evt: any) => ({
+            id: evt.id,
+            severity: parseValidSeverity(evt.severity),
+            createdAtMs:
+              typeof evt.createdAtMs === 'number' && Number.isFinite(evt.createdAtMs)
+                ? evt.createdAtMs
+                : Date.parse(evt.timestamp) || Date.now(),
+          }));
+        setMissedServerEvents(parsed);
+      } catch {
+        // fallback gracefully to client SSE alerts
+      }
+    };
+
+    loadMissedEvents();
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  // Persist last accessed timestamp whenever the user leaves or hides the application
+  useEffect(() => {
+    const persistLastAccessed = () => {
+      try {
+        localStorage.setItem(APP_LAST_ACCESSED_STORAGE_KEY, String(Date.now()));
+      } catch {
+        // ignore storage errors
+      }
+    };
+
+    const handleVisibilityChange = () => {
+      if (document.visibilityState === 'hidden') {
+        persistLastAccessed();
+      }
+    };
+
+    window.addEventListener('pagehide', persistLastAccessed);
+    window.addEventListener('beforeunload', persistLastAccessed);
+    document.addEventListener('visibilitychange', handleVisibilityChange);
+    return () => {
+      window.removeEventListener('pagehide', persistLastAccessed);
+      window.removeEventListener('beforeunload', persistLastAccessed);
+      document.removeEventListener('visibilitychange', handleVisibilityChange);
+    };
+  }, []);
 
   const setIsThreatToastEnabled = useCallback((enabled: boolean) => {
     setIsThreatToastEnabledState(enabled);
@@ -1448,6 +1540,46 @@ export function SecurityMonitorProvider({
     return best;
   }, [alerts, liveFeedThreats, acknowledgedFeedIdSet]);
 
+  const markDashboardEventsSeen = useCallback(() => {
+    const now = Date.now();
+    setLastAccessedAtMs(now);
+    setMissedServerEvents([]);
+    try {
+      localStorage.setItem(APP_LAST_ACCESSED_STORAGE_KEY, String(now));
+    } catch {
+      // ignore storage errors
+    }
+  }, []);
+
+  const { newEventsSinceLastAccessCount, highestNewEventSeverity } = useMemo(() => {
+    const seenIds = new Set<string>();
+    let best: ThreatSeverity | null = null;
+    const rank = (s: ThreatSeverity | null) => (s ? SEVERITY_ORDER[s] : 0);
+
+    for (const evt of missedServerEvents) {
+      if (evt.createdAtMs <= lastAccessedAtMs) continue;
+      if (seenIds.has(evt.id)) continue;
+      seenIds.add(evt.id);
+      if (rank(evt.severity) > rank(best)) {
+        best = evt.severity;
+      }
+    }
+
+    for (const a of alerts) {
+      if (a.createdAtMs <= lastAccessedAtMs) continue;
+      if (seenIds.has(a.id)) continue;
+      seenIds.add(a.id);
+      if (rank(a.severity) > rank(best)) {
+        best = a.severity;
+      }
+    }
+
+    return {
+      newEventsSinceLastAccessCount: seenIds.size,
+      highestNewEventSeverity: best,
+    };
+  }, [missedServerEvents, alerts, lastAccessedAtMs]);
+
   const value: SecurityMonitorContextValue = {
     ports,
     alerts,
@@ -1512,6 +1644,10 @@ export function SecurityMonitorProvider({
     unackLiveFeedCount,
     totalUnacknowledgedThreats,
     highestUnackSeverity,
+    lastAccessedAtMs,
+    newEventsSinceLastAccessCount,
+    highestNewEventSeverity,
+    markDashboardEventsSeen,
     syncLiveFeedThreats,
     acknowledgeLiveFeedThreat,
     acknowledgeAllLiveFeedThreats,

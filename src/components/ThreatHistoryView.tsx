@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useMemo, useCallback } from 'react';
+import React, { useState, useEffect, useMemo, useCallback, useRef } from 'react';
 import {
   ShieldAlert,
   Database,
@@ -15,11 +15,24 @@ import {
   Network,
   RotateCcw,
   X,
+  CheckCircle2,
+  Circle,
+  ChevronDown,
+  ChevronRight,
+  History,
 } from 'lucide-react';
-import { ThreatLogEntry, getAllThreatLogs, clearAllThreatLogs } from '../utils/scanStorageIndexedDb';
+import {
+  ThreatLogEntry,
+  getAllThreatLogs,
+  clearAllThreatLogs,
+  bulkDeleteThreatLogs,
+  bulkAcknowledgeThreatLogs,
+} from '../utils/scanStorageIndexedDb';
 import { useSecurityMonitor } from '../context/SecurityMonitorContext';
+import { useToast } from './Toast';
 import AddressUrlManager from './AddressUrlManager';
 import SiemThreatTrendChart from './SiemThreatTrendChart';
+import ThreatEventTimeline, { type ThreatTimelineLiveContext } from './ThreatEventTimeline';
 
 type SeverityFilterValue = 'ALL' | 'Critical' | 'High' | 'Medium' | 'Low' | 'Info';
 type TimeRangePreset = 'all' | '15m' | '1h' | '24h' | '7d' | 'custom';
@@ -84,7 +97,8 @@ function formatThreatTimestamp(entry: ThreatLogEntry): string {
 }
 
 export default function ThreatHistoryView() {
-  const { alerts } = useSecurityMonitor();
+  const { alerts, acknowledgeAlert, dismissAlert } = useSecurityMonitor();
+  const { showToast } = useToast();
 
   const [activeSubTab, setActiveSubTab] = useState<'entities' | 'siem_logs'>('entities');
   const [storedLogs, setStoredLogs] = useState<ThreatLogEntry[]>([]);
@@ -102,6 +116,14 @@ export default function ThreatHistoryView() {
   const [selectedThreat, setSelectedThreat] = useState<ThreatLogEntry | null>(null);
   const [confirmClear, setConfirmClear] = useState(false);
 
+  // Multi-select bulk operations state
+  const [selectedIds, setSelectedIds] = useState<string[]>([]);
+  const [isBulkWorking, setIsBulkWorking] = useState(false);
+  const selectAllCheckboxRef = useRef<HTMLInputElement | null>(null);
+
+  // Inline vertical timeline expansion state per threat row
+  const [expandedTimelineIds, setExpandedTimelineIds] = useState<string[]>([]);
+
   const loadThreats = useCallback(async () => {
     setLoading(true);
     try {
@@ -118,11 +140,23 @@ export default function ThreatHistoryView() {
     loadThreats();
   }, [loadThreats, alerts.length]);
 
+  const liveAlertById = useMemo(() => {
+    const map = new Map<string, (typeof alerts)[number]>();
+    for (const a of alerts) {
+      map.set(a.id, a);
+    }
+    return map;
+  }, [alerts]);
+
   // Combine IndexedDB stored threat logs with live session alerts (deduplicated by ID)
   const threatLogs = useMemo<ThreatLogEntry[]>(() => {
     const byId = new Map<string, ThreatLogEntry>();
     for (const entry of storedLogs) {
-      byId.set(entry.id, entry);
+      const liveAlert = liveAlertById.get(entry.id);
+      byId.set(entry.id, {
+        ...entry,
+        acknowledged: Boolean(entry.acknowledged || liveAlert?.acknowledged),
+      });
     }
     for (const alert of alerts) {
       if (!byId.has(alert.id)) {
@@ -139,11 +173,40 @@ export default function ThreatHistoryView() {
           actionTaken: alert.actionTaken,
           category: alert.category,
           priorityScore: alert.priorityScore,
+          mitigationSteps: alert.immediateMitigations.map((m) => m.step),
+          acknowledged: alert.acknowledged,
         });
       }
     }
     return Array.from(byId.values());
-  }, [storedLogs, alerts]);
+  }, [storedLogs, alerts, liveAlertById]);
+
+  const sourceIpCountMap = useMemo(() => {
+    const counts = new Map<string, number>();
+    for (const t of threatLogs) {
+      const ip = t.sourceIp?.trim();
+      if (!ip) continue;
+      counts.set(ip, (counts.get(ip) || 0) + 1);
+    }
+    return counts;
+  }, [threatLogs]);
+
+  const getTimelineLiveContext = useCallback(
+    (threatId: string): ThreatTimelineLiveContext | undefined => {
+      const live = liveAlertById.get(threatId);
+      if (!live) return undefined;
+      return {
+        sourceType: live.sourceType,
+        mitreTactic: live.mitreTactic,
+        aiRationale: live.aiRationale,
+        triageStatus: live.triageStatus,
+        priorityRank: live.priorityRank,
+        rawLog: live.rawLog,
+        immediateMitigations: live.immediateMitigations,
+      };
+    },
+    [liveAlertById]
+  );
 
   const distinctSourceIps = useMemo(() => {
     const set = new Set<string>();
@@ -213,6 +276,8 @@ export default function ThreatHistoryView() {
     await clearAllThreatLogs();
     setStoredLogs([]);
     setSelectedThreat(null);
+    setSelectedIds([]);
+    setExpandedTimelineIds([]);
     setConfirmClear(false);
   };
 
@@ -271,6 +336,171 @@ export default function ThreatHistoryView() {
       return sortOrder === 'desc' ? timeB - timeA : timeA - timeB;
     });
   }, [threatLogs, searchQuery, sourceIpFilter, severityFilter, timePreset, fromTimestamp, toTimestamp, sortOrder]);
+
+  // Prune stale selected & expanded IDs when threatLogs change
+  useEffect(() => {
+    const validIds = new Set(threatLogs.map((t) => t.id));
+    setSelectedIds((prev) => {
+      const next = prev.filter((id) => validIds.has(id));
+      return next.length === prev.length ? prev : next;
+    });
+    setExpandedTimelineIds((prev) => {
+      const next = prev.filter((id) => validIds.has(id));
+      return next.length === prev.length ? prev : next;
+    });
+  }, [threatLogs]);
+
+  const expandedTimelineIdSet = useMemo(() => new Set(expandedTimelineIds), [expandedTimelineIds]);
+
+  const handleToggleRowTimeline = (threatId: string) => {
+    setExpandedTimelineIds((prev) =>
+      prev.includes(threatId) ? prev.filter((id) => id !== threatId) : [...prev, threatId]
+    );
+  };
+
+  const handleAcknowledgeSingleThreat = useCallback(
+    async (threat: ThreatLogEntry) => {
+      try {
+        const [updated] = await bulkAcknowledgeThreatLogs([threat]);
+        if (!updated) return;
+        setStoredLogs((prev) => {
+          const exists = prev.some((p) => p.id === updated.id);
+          return exists ? prev.map((p) => (p.id === updated.id ? updated : p)) : [updated, ...prev];
+        });
+        if (liveAlertById.has(threat.id)) {
+          acknowledgeAlert(threat.id);
+        }
+        if (selectedThreat?.id === threat.id) {
+          setSelectedThreat(updated);
+        }
+        showToast(`Acknowledged threat "${threat.signature}".`, 'success');
+      } catch (err) {
+        console.error('Failed to acknowledge threat:', err);
+        showToast('Failed to acknowledge threat.', 'error');
+      }
+    },
+    [liveAlertById, acknowledgeAlert, selectedThreat, showToast]
+  );
+
+  const selectedIdSet = useMemo(() => new Set(selectedIds), [selectedIds]);
+
+  const selectedThreats = useMemo(
+    () => threatLogs.filter((t) => selectedIdSet.has(t.id)),
+    [threatLogs, selectedIdSet]
+  );
+
+  const selectedUnackThreats = useMemo(
+    () => selectedThreats.filter((t) => !t.acknowledged),
+    [selectedThreats]
+  );
+
+  const visibleSelectedCount = useMemo(
+    () => filteredThreats.filter((t) => selectedIdSet.has(t.id)).length,
+    [filteredThreats, selectedIdSet]
+  );
+
+  const allVisibleSelected =
+    filteredThreats.length > 0 && visibleSelectedCount === filteredThreats.length;
+  const someVisibleSelected =
+    visibleSelectedCount > 0 && visibleSelectedCount < filteredThreats.length;
+
+  useEffect(() => {
+    if (selectAllCheckboxRef.current) {
+      selectAllCheckboxRef.current.indeterminate = someVisibleSelected;
+    }
+  }, [someVisibleSelected]);
+
+  const handleToggleRowSelection = (threatId: string) => {
+    setSelectedIds((prev) =>
+      prev.includes(threatId) ? prev.filter((id) => id !== threatId) : [...prev, threatId]
+    );
+  };
+
+  const handleToggleSelectAllVisible = () => {
+    const visibleIds = filteredThreats.map((t) => t.id);
+    if (allVisibleSelected) {
+      const visibleSet = new Set(visibleIds);
+      setSelectedIds((prev) => prev.filter((id) => !visibleSet.has(id)));
+    } else {
+      setSelectedIds((prev) => {
+        const existing = new Set(prev);
+        const toAdd = visibleIds.filter((id) => !existing.has(id));
+        return [...prev, ...toAdd];
+      });
+    }
+  };
+
+  const handleBulkAcknowledge = async () => {
+    if (selectedThreats.length === 0 || isBulkWorking) return;
+    setIsBulkWorking(true);
+    try {
+      const updated = await bulkAcknowledgeThreatLogs(selectedThreats);
+      const updatedMap = new Map(updated.map((u) => [u.id, u]));
+
+      setStoredLogs((prev) => {
+        const existingIds = new Set(prev.map((p) => p.id));
+        const merged = prev.map((p) => updatedMap.get(p.id) || p);
+        const newlyPersisted = updated.filter((u) => !existingIds.has(u.id));
+        return [...newlyPersisted, ...merged];
+      });
+
+      const liveAlertIds = new Set(alerts.map((a) => a.id));
+      selectedThreats.forEach((t) => {
+        if (liveAlertIds.has(t.id)) {
+          acknowledgeAlert(t.id);
+        }
+      });
+
+      if (selectedThreat && updatedMap.has(selectedThreat.id)) {
+        setSelectedThreat(updatedMap.get(selectedThreat.id) || null);
+      }
+
+      const count = selectedThreats.length;
+      setSelectedIds([]);
+      showToast(
+        `Acknowledged ${count} threat history entr${count === 1 ? 'y' : 'ies'}.`,
+        'success'
+      );
+    } catch (err) {
+      console.error('Bulk acknowledge failed:', err);
+      showToast('Failed to acknowledge selected threats.', 'error');
+    } finally {
+      setIsBulkWorking(false);
+    }
+  };
+
+  const handleBulkDelete = async () => {
+    if (selectedIds.length === 0 || isBulkWorking) return;
+    setIsBulkWorking(true);
+    const idsToDelete = [...selectedIds];
+    const deleteSet = new Set(idsToDelete);
+    try {
+      await bulkDeleteThreatLogs(idsToDelete);
+      setStoredLogs((prev) => prev.filter((entry) => !deleteSet.has(entry.id)));
+
+      const liveAlertIds = new Set(alerts.map((a) => a.id));
+      idsToDelete.forEach((id) => {
+        if (liveAlertIds.has(id)) {
+          dismissAlert(id);
+        }
+      });
+
+      if (selectedThreat && deleteSet.has(selectedThreat.id)) {
+        setSelectedThreat(null);
+      }
+
+      setSelectedIds([]);
+      showToast(
+        `Deleted ${idsToDelete.length} threat history entr${idsToDelete.length === 1 ? 'y' : 'ies'}.`,
+        'info'
+      );
+    } catch (err) {
+      console.error('Bulk delete failed:', err);
+      showToast('Failed to delete selected threats.', 'error');
+    } finally {
+      setIsBulkWorking(false);
+    }
+  };
 
   const exportToJson = () => {
     const payload = hasActiveFilters ? filteredThreats : threatLogs;
@@ -621,6 +851,60 @@ export default function ThreatHistoryView() {
             onResetFilters={handleResetFilters}
           />
 
+          {/* Bulk Actions Bar */}
+          {selectedIds.length > 0 && (
+            <div
+              data-testid="siem-bulk-action-bar"
+              className="flex flex-wrap items-center justify-between gap-3 px-4 py-3 rounded-2xl bg-zinc-50 dark:bg-zinc-950 border border-emerald-500/35 text-xs"
+            >
+              <div className="flex flex-wrap items-center gap-2.5">
+                <span
+                  data-testid="siem-bulk-selection-count"
+                  className="font-mono tabular-nums font-semibold text-zinc-900 dark:text-zinc-100"
+                >
+                  {selectedIds.length} threat{selectedIds.length === 1 ? '' : 's'} selected
+                </span>
+                <span className="text-zinc-400" aria-hidden="true">·</span>
+                <span className="font-mono tabular-nums text-[11px] text-zinc-500 dark:text-zinc-400">
+                  {selectedUnackThreats.length} unacknowledged
+                </span>
+                <button
+                  type="button"
+                  data-testid="siem-bulk-clear-btn"
+                  onClick={() => setSelectedIds([])}
+                  className="ml-1 text-[11px] font-medium text-zinc-500 hover:text-zinc-900 dark:text-zinc-400 dark:hover:text-zinc-100 underline underline-offset-2 transition-colors whitespace-nowrap"
+                >
+                  Clear selection
+                </button>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-2 shrink-0">
+                <button
+                  type="button"
+                  data-testid="siem-bulk-acknowledge-btn"
+                  onClick={handleBulkAcknowledge}
+                  disabled={isBulkWorking || selectedUnackThreats.length === 0}
+                  className="px-3.5 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 disabled:opacity-45 disabled:pointer-events-none text-white font-semibold inline-flex items-center gap-1.5 transition-colors whitespace-nowrap"
+                >
+                  <CheckCircle2 size={13} />
+                  {selectedUnackThreats.length === 0
+                    ? 'All Acknowledged'
+                    : `Acknowledge Selected (${selectedUnackThreats.length})`}
+                </button>
+                <button
+                  type="button"
+                  data-testid="siem-bulk-delete-btn"
+                  onClick={handleBulkDelete}
+                  disabled={isBulkWorking}
+                  className="px-3.5 py-1.5 rounded-xl bg-red-600 hover:bg-red-500 disabled:opacity-45 disabled:pointer-events-none text-white font-semibold inline-flex items-center gap-1.5 transition-colors whitespace-nowrap"
+                >
+                  <Trash2 size={13} />
+                  Delete Selected ({selectedIds.length})
+                </button>
+              </div>
+            </div>
+          )}
+
           {/* Threat Logs Table */}
           {filteredThreats.length === 0 ? (
             <div className="p-8 text-center text-xs text-zinc-500 bg-zinc-50 dark:bg-zinc-800/40 rounded-2xl border border-zinc-200 dark:border-zinc-800 space-y-2">
@@ -637,69 +921,189 @@ export default function ThreatHistoryView() {
             </div>
           ) : (
             <div className="overflow-x-auto border border-zinc-200 dark:border-zinc-800 rounded-2xl">
+              {expandedTimelineIds.length > 0 && (
+                <div className="px-4 py-2 bg-zinc-50/80 dark:bg-zinc-950/70 border-b border-zinc-200 dark:border-zinc-800 flex items-center justify-between gap-2 text-[11px]">
+                  <span className="font-mono tabular-nums text-zinc-500 dark:text-zinc-400">
+                    {expandedTimelineIds.length} threat timeline{expandedTimelineIds.length === 1 ? '' : 's'} expanded
+                  </span>
+                  <button
+                    type="button"
+                    data-testid="siem-collapse-all-timelines-btn"
+                    onClick={() => setExpandedTimelineIds([])}
+                    className="font-medium text-zinc-600 dark:text-zinc-300 hover:text-zinc-900 dark:hover:text-zinc-100 underline underline-offset-2 transition-colors whitespace-nowrap"
+                  >
+                    Collapse all timelines
+                  </button>
+                </div>
+              )}
               <table className="w-full text-left text-xs">
                 <thead>
                   <tr className="bg-zinc-50 dark:bg-zinc-800/80 border-b border-zinc-200 dark:border-zinc-800 text-zinc-400 uppercase text-[10px]">
+                    <th className="p-3 w-10 text-center">
+                      <input
+                        ref={selectAllCheckboxRef}
+                        type="checkbox"
+                        checked={allVisibleSelected}
+                        onChange={handleToggleSelectAllVisible}
+                        data-testid="siem-select-all-checkbox"
+                        aria-label="Select all visible threat history entries"
+                        className="w-3.5 h-3.5 rounded border-zinc-300 dark:border-zinc-600 accent-emerald-600 cursor-pointer align-middle"
+                      />
+                    </th>
+                    <th className="p-3 w-9 text-center" aria-label="Toggle timeline" />
                     <th className="p-3 font-semibold">Severity</th>
+                    <th className="p-3 font-semibold">Status</th>
                     <th className="p-3 font-semibold">Timestamp</th>
                     <th className="p-3 font-semibold">Source IP</th>
                     <th className="p-3 font-semibold">Target Port</th>
                     <th className="p-3 font-semibold">Signature</th>
                     <th className="p-3 font-semibold">Automated Response Action</th>
-                    <th className="p-3 font-semibold text-right">Inspect</th>
+                    <th className="p-3 font-semibold text-right">Actions</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-zinc-100 dark:divide-zinc-800/60 font-mono">
-                  {filteredThreats.map((threat) => (
-                    <tr
-                      key={threat.id}
-                      data-testid="siem-threat-row"
-                      className="hover:bg-zinc-50 dark:hover:bg-zinc-800/40 transition-colors"
-                    >
-                      <td className="p-3">
-                        <span
-                          className={`px-2 py-0.5 rounded-full text-[10px] font-bold font-sans uppercase border ${getSeverityBadgeStyle(
-                            threat.severity
-                          )}`}
+                  {filteredThreats.map((threat) => {
+                    const isChecked = selectedIdSet.has(threat.id);
+                    const isAck = Boolean(threat.acknowledged);
+                    const isExpanded = expandedTimelineIdSet.has(threat.id);
+                    return (
+                      <React.Fragment key={threat.id}>
+                        <tr
+                          data-testid="siem-threat-row"
+                          data-threat-id={threat.id}
+                          data-acknowledged={isAck ? 'true' : 'false'}
+                          className={`transition-colors ${
+                            isChecked
+                              ? 'bg-emerald-500/8 dark:bg-emerald-500/12'
+                              : isExpanded
+                              ? 'bg-zinc-50/90 dark:bg-zinc-800/50'
+                              : 'hover:bg-zinc-50 dark:hover:bg-zinc-800/40'
+                          }`}
                         >
-                          {threat.severity}
-                        </span>
-                      </td>
-                      <td className="p-3 text-zinc-500 text-[11px] whitespace-nowrap">
-                        {formatThreatTimestamp(threat)}
-                      </td>
-                      <td className="p-3 font-bold text-zinc-800 dark:text-zinc-200">
-                        <button
-                          type="button"
-                          onClick={() => setSourceIpFilter(threat.sourceIp)}
-                          title={`Filter history by ${threat.sourceIp}`}
-                          className="hover:text-emerald-500 hover:underline transition-colors text-left"
-                        >
-                          {threat.sourceIp}
-                        </button>
-                      </td>
-                      <td className="p-3">
-                        <span className="px-2 py-0.5 rounded bg-zinc-100 dark:bg-zinc-800 text-zinc-700 dark:text-zinc-300 font-sans text-[11px]">
-                          Port {threat.port} ({threat.service})
-                        </span>
-                      </td>
-                      <td className="p-3 font-sans font-semibold text-zinc-800 dark:text-zinc-200 truncate max-w-xs">
-                        {threat.signature}
-                      </td>
-                      <td className="p-3 text-emerald-600 dark:text-emerald-400 font-sans text-[11px]">
-                        {threat.actionTaken}
-                      </td>
-                      <td className="p-3 text-right">
-                        <button
-                          type="button"
-                          onClick={() => setSelectedThreat(threat)}
-                          className="p-1.5 bg-zinc-100 dark:bg-zinc-800 hover:bg-zinc-200 dark:hover:bg-zinc-700 text-zinc-700 dark:text-zinc-300 rounded-lg transition-colors inline-flex items-center gap-1 font-sans text-[11px]"
-                        >
-                          <Eye size={12} /> Inspect
-                        </button>
-                      </td>
-                    </tr>
-                  ))}
+                          <td className="p-3 text-center">
+                            <input
+                              type="checkbox"
+                              checked={isChecked}
+                              onChange={() => handleToggleRowSelection(threat.id)}
+                              data-testid={`siem-select-row-${threat.id}`}
+                              aria-label={`Select threat ${threat.signature}`}
+                              className="w-3.5 h-3.5 rounded border-zinc-300 dark:border-zinc-600 accent-emerald-600 cursor-pointer align-middle"
+                            />
+                          </td>
+                          <td className="p-2 text-center">
+                            <button
+                              type="button"
+                              data-testid={`siem-timeline-toggle-${threat.id}`}
+                              aria-expanded={isExpanded}
+                              aria-label={isExpanded ? `Collapse timeline for ${threat.signature}` : `Expand timeline for ${threat.signature}`}
+                              onClick={() => handleToggleRowTimeline(threat.id)}
+                              className={`p-1 rounded-md transition-colors ${
+                                isExpanded
+                                  ? 'bg-emerald-500/15 text-emerald-600 dark:text-emerald-400'
+                                  : 'text-zinc-400 hover:text-zinc-800 dark:hover:text-zinc-100 hover:bg-zinc-200/70 dark:hover:bg-zinc-700/60'
+                              }`}
+                            >
+                              {isExpanded ? <ChevronDown size={14} /> : <ChevronRight size={14} />}
+                            </button>
+                          </td>
+                          <td className="p-3">
+                            <span
+                              className={`px-2 py-0.5 rounded-full text-[10px] font-bold font-sans uppercase border ${getSeverityBadgeStyle(
+                                threat.severity
+                              )}`}
+                            >
+                              {threat.severity}
+                            </span>
+                          </td>
+                          <td className="p-3 font-sans whitespace-nowrap">
+                            {isAck ? (
+                              <span
+                                data-testid={`siem-row-status-${threat.id}`}
+                                className="inline-flex items-center gap-1 text-[11px] font-medium text-emerald-600 dark:text-emerald-400"
+                              >
+                                <CheckCircle2 size={12} className="shrink-0" />
+                                Acknowledged
+                              </span>
+                            ) : (
+                              <span
+                                data-testid={`siem-row-status-${threat.id}`}
+                                className="inline-flex items-center gap-1 text-[11px] font-medium text-zinc-500 dark:text-zinc-400"
+                              >
+                                <Circle size={10} className="shrink-0 text-amber-500" />
+                                Unacknowledged
+                              </span>
+                            )}
+                          </td>
+                          <td className="p-3 text-zinc-500 text-[11px] whitespace-nowrap tabular-nums">
+                            {formatThreatTimestamp(threat)}
+                          </td>
+                          <td className="p-3 font-bold text-zinc-800 dark:text-zinc-200">
+                            <button
+                              type="button"
+                              onClick={() => setSourceIpFilter(threat.sourceIp)}
+                              title={`Filter history by ${threat.sourceIp}`}
+                              className="hover:text-emerald-500 hover:underline transition-colors text-left"
+                            >
+                              {threat.sourceIp}
+                            </button>
+                          </td>
+                          <td className="p-3">
+                            <span className="px-2 py-0.5 rounded bg-zinc-100 dark:bg-zinc-800 text-zinc-700 dark:text-zinc-300 font-sans text-[11px] whitespace-nowrap">
+                              Port {threat.port} ({threat.service})
+                            </span>
+                          </td>
+                          <td className="p-3 font-sans font-semibold text-zinc-800 dark:text-zinc-200 truncate max-w-xs">
+                            {threat.signature}
+                          </td>
+                          <td className="p-3 text-emerald-600 dark:text-emerald-400 font-sans text-[11px]">
+                            {threat.actionTaken}
+                          </td>
+                          <td className="p-3 text-right">
+                            <div className="inline-flex items-center justify-end gap-1.5">
+                              <button
+                                type="button"
+                                data-testid={`siem-row-timeline-btn-${threat.id}`}
+                                onClick={() => handleToggleRowTimeline(threat.id)}
+                                className={`px-2 py-1.5 rounded-lg transition-colors inline-flex items-center gap-1 font-sans text-[11px] whitespace-nowrap border ${
+                                  isExpanded
+                                    ? 'bg-emerald-500/12 border-emerald-500/35 text-emerald-700 dark:text-emerald-300 font-semibold'
+                                    : 'bg-zinc-100 dark:bg-zinc-800 border-transparent hover:bg-zinc-200 dark:hover:bg-zinc-700 text-zinc-700 dark:text-zinc-300'
+                                }`}
+                              >
+                                <History size={12} /> Timeline
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => setSelectedThreat(threat)}
+                                className="px-2 py-1.5 bg-zinc-100 dark:bg-zinc-800 hover:bg-zinc-200 dark:hover:bg-zinc-700 text-zinc-700 dark:text-zinc-300 rounded-lg transition-colors inline-flex items-center gap-1 font-sans text-[11px] whitespace-nowrap"
+                              >
+                                <Eye size={12} /> Inspect
+                              </button>
+                            </div>
+                          </td>
+                        </tr>
+
+                        {isExpanded && (
+                          <tr
+                            data-testid={`siem-timeline-row-${threat.id}`}
+                            className="bg-zinc-50/70 dark:bg-zinc-950/60"
+                          >
+                            <td colSpan={10} className="px-6 py-5">
+                              <div className="bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 rounded-xl p-5">
+                                <ThreatEventTimeline
+                                  threat={threat}
+                                  liveContext={getTimelineLiveContext(threat.id)}
+                                  parsedTimeMs={parseThreatTimeMs(threat)}
+                                  relatedSameIpCount={sourceIpCountMap.get(threat.sourceIp?.trim() || '') || 1}
+                                  onAcknowledge={handleAcknowledgeSingleThreat}
+                                />
+                              </div>
+                            </td>
+                          </tr>
+                        )}
+                      </React.Fragment>
+                    );
+                  })}
                 </tbody>
               </table>
             </div>
@@ -708,55 +1112,61 @@ export default function ThreatHistoryView() {
           {/* Threat Detail Modal */}
           {selectedThreat && (
             <div className="fixed inset-0 z-50 bg-black/60 backdrop-blur-sm flex items-center justify-center p-4">
-              <div className="bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 rounded-2xl p-6 max-w-lg w-full shadow-2xl space-y-4">
+              <div className="bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 rounded-2xl p-6 max-w-2xl w-full max-h-[85vh] overflow-y-auto shadow-2xl space-y-5">
                 <div className="flex items-center justify-between border-b border-zinc-200 dark:border-zinc-800 pb-3">
                   <h3 className="font-bold text-zinc-900 dark:text-zinc-100 text-sm flex items-center gap-2">
                     <ShieldAlert size={16} className="text-red-500" />
-                    IndexedDB Threat Event Inspection
+                    Threat Event Inspection &amp; Remediation Timeline
                   </h3>
                   <button
                     type="button"
                     onClick={() => setSelectedThreat(null)}
-                    className="text-zinc-400 hover:text-zinc-100 transition-colors"
+                    aria-label="Close threat inspection modal"
+                    className="p-1 text-zinc-400 hover:text-zinc-900 dark:hover:text-zinc-100 transition-colors"
                   >
-                    ✕
+                    <X size={16} />
                   </button>
                 </div>
 
-                <div className="space-y-3 text-xs">
-                  <div className="flex items-center justify-between">
-                    <span className="text-zinc-400 uppercase font-bold">Severity:</span>
-                    <span className="font-bold text-red-500">{selectedThreat.severity}</span>
+                <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 text-xs bg-zinc-50 dark:bg-zinc-950 border border-zinc-200 dark:border-zinc-800 rounded-xl p-3.5">
+                  <div>
+                    <div className="text-[11px] text-zinc-500">Severity</div>
+                    <div className="font-semibold text-red-500 mt-0.5">{selectedThreat.severity}</div>
                   </div>
-                  <div className="flex items-center justify-between">
-                    <span className="text-zinc-400 uppercase font-bold">Source IP:</span>
-                    <span className="font-mono text-zinc-800 dark:text-zinc-200 font-bold">
+                  <div>
+                    <div className="text-[11px] text-zinc-500">Status</div>
+                    <div
+                      className={`font-semibold mt-0.5 ${
+                        selectedThreat.acknowledged
+                          ? 'text-emerald-600 dark:text-emerald-400'
+                          : 'text-amber-600 dark:text-amber-400'
+                      }`}
+                    >
+                      {selectedThreat.acknowledged ? 'Acknowledged' : 'Unacknowledged'}
+                    </div>
+                  </div>
+                  <div>
+                    <div className="text-[11px] text-zinc-500">Source IP</div>
+                    <div className="font-mono font-semibold text-zinc-800 dark:text-zinc-200 mt-0.5">
                       {selectedThreat.sourceIp}
-                    </span>
+                    </div>
                   </div>
-                  <div className="flex items-center justify-between">
-                    <span className="text-zinc-400 uppercase font-bold">Targeted Port:</span>
-                    <span className="font-mono text-zinc-800 dark:text-zinc-200">
-                      Port {selectedThreat.port} ({selectedThreat.service})
-                    </span>
-                  </div>
-                  <div className="flex items-center justify-between">
-                    <span className="text-zinc-400 uppercase font-bold">Timestamp:</span>
-                    <span className="font-mono text-zinc-500 dark:text-zinc-400">
-                      {formatThreatTimestamp(selectedThreat)}
-                    </span>
-                  </div>
-
-                  <div className="bg-zinc-950 p-3 rounded-xl border border-zinc-800 font-mono text-emerald-400 space-y-1">
-                    <div className="text-[10px] uppercase font-bold text-zinc-500">Anomaly Diagnostic Details</div>
-                    <div className="text-[11px] leading-relaxed">{selectedThreat.details}</div>
-                  </div>
-
-                  <div className="bg-red-500/10 p-3 rounded-xl border border-red-500/20 text-red-400 space-y-1">
-                    <div className="text-[10px] uppercase font-bold text-red-500">Action Applied</div>
-                    <div className="text-[11px] font-semibold">{selectedThreat.actionTaken}</div>
+                  <div>
+                    <div className="text-[11px] text-zinc-500">Target Port</div>
+                    <div className="font-mono text-zinc-800 dark:text-zinc-200 mt-0.5">
+                      {selectedThreat.port} ({selectedThreat.service})
+                    </div>
                   </div>
                 </div>
+
+                <ThreatEventTimeline
+                  threat={selectedThreat}
+                  liveContext={getTimelineLiveContext(selectedThreat.id)}
+                  parsedTimeMs={parseThreatTimeMs(selectedThreat)}
+                  relatedSameIpCount={sourceIpCountMap.get(selectedThreat.sourceIp?.trim() || '') || 1}
+                  onAcknowledge={handleAcknowledgeSingleThreat}
+                  compact
+                />
               </div>
             </div>
           )}

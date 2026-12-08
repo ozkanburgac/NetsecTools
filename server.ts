@@ -12,7 +12,7 @@ import {
 } from "./src/utils/osintEngine.server.ts";
 import { triageSecurityEventsWithGemini } from "./src/utils/threatTriageService.server.ts";
 import { fetchLiveThreatFeed, isValidThreatFeedTopic } from "./src/utils/liveThreatFeedService.server.ts";
-import { fetchGlobalThreatHeatmap, parseThreatVectorCategory } from "./src/utils/globalThreatHeatmapService.server.ts";
+import { fetchGlobalThreatHeatmap, parseThreatCategoriesParam } from "./src/utils/globalThreatHeatmapService.server.ts";
 import { analyzeRawEmailSource, analyzeLimitedProviderSummary, runBulkEmailAudit, type BulkAuditRequestItem } from "./src/utils/emailAnalysisService.server.ts";
 import {
   createScheduledEmailJob,
@@ -752,6 +752,177 @@ async function startServer() {
   // Security Monitoring Service (secmon) - Real-Time Threat Event SSE Stream & Broadcast Hub
   const secmonSseClients = new Set<express.Response>();
 
+  interface SecMonStreamEventRecord {
+    id: string;
+    timestamp: string;
+    createdAtMs: number;
+    displayTime: string;
+    port: number;
+    service: string;
+    sourceIp: string;
+    signature: string;
+    details: string;
+    rawLog: string;
+    severity: "Critical" | "High" | "Medium" | "Low";
+    priorityScore: number;
+    priorityRank: "P1" | "P2" | "P3" | "P4";
+    category: string;
+    actionTaken: string;
+    metrics: Record<string, any>;
+  }
+
+  const SECMON_EVENT_TEMPLATES = [
+    {
+      port: 445,
+      service: "SMB",
+      severity: "Critical" as const,
+      priorityScore: 96,
+      priorityRank: "P1" as const,
+      category: "Lateral Movement & Exploit",
+      sourceIps: ["185.220.101.44", "45.142.120.19"],
+      signature: "SMB EternalBlue / Lateral Movement Probe",
+      details: "Rapid SMBv1/v2 Tree Connect and IPC$ named-pipe enumeration bursts detected from external relay node.",
+      rawLog: "IDS[4091]: ET EXPLOIT Possible SMB Lateral Movement / Named Pipe Probe SRC=185.220.101.44 DST_PORT=445 PROTO=TCP",
+    },
+    {
+      port: 22,
+      service: "SSH",
+      severity: "High" as const,
+      priorityScore: 81,
+      priorityRank: "P2" as const,
+      category: "Credential Brute Force",
+      sourceIps: ["203.0.113.84", "194.26.135.72"],
+      signature: "Distributed SSH Dictionary Brute Force",
+      details: "78 failed publickey/password SSH login attempts for root/admin accounts within a 15-second window.",
+      rawLog: "sshd[8821]: Failed password for invalid user admin from 203.0.113.84 port 51204 ssh2 (78 attempts/15s)",
+    },
+    {
+      port: 6379,
+      service: "Redis",
+      severity: "Critical" as const,
+      priorityScore: 94,
+      priorityRank: "P1" as const,
+      category: "Unauthenticated RCE Risk",
+      sourceIps: ["198.51.100.203", "91.199.212.55"],
+      signature: "Unauthenticated Redis CONFIG SET Attempt",
+      details: "Inbound TCP session attempted CONFIG SET dir /var/spool/cron and SLAVEOF commands without AUTH.",
+      rawLog: "redis-sec[1102]: Suspicious unauthenticated command sequence (CONFIG SET / SLAVEOF) from 198.51.100.203:6379",
+    },
+    {
+      port: 443,
+      service: "HTTPS",
+      severity: "High" as const,
+      priorityScore: 86,
+      priorityRank: "P2" as const,
+      category: "L7 Denial of Service",
+      sourceIps: ["192.0.2.144", "104.244.72.115"],
+      signature: "HTTP/2 Rapid Reset & L7 API Flood",
+      details: "Edge proxy reported 3,450 req/sec targeting /api/auth/login with anomalous JA3 TLS fingerprint.",
+      rawLog: "waf-edge[309]: High-rate HTTP/2 RST_STREAM flood on /api/auth/login (3450 rps) SRC=192.0.2.144",
+    },
+    {
+      port: 3306,
+      service: "MySQL",
+      severity: "High" as const,
+      priorityScore: 88,
+      priorityRank: "P2" as const,
+      category: "SQL Injection / Exfiltration",
+      sourceIps: ["198.51.100.77", "172.16.84.19"],
+      signature: "MySQL UNION SELECT & Schema Dump Query",
+      details: "Anomalous SELECT FROM information_schema.tables burst originating from unapproved client subnet.",
+      rawLog: "db-audit[514]: Query pattern matched SQLi/exfiltration signature against information_schema from 198.51.100.77",
+    },
+    {
+      port: 53,
+      service: "DNS",
+      severity: "High" as const,
+      priorityScore: 79,
+      priorityRank: "P2" as const,
+      category: "Command & Control Exfiltration",
+      sourceIps: ["203.0.113.199", "45.83.64.22"],
+      signature: "Suspicious DNS Tunneling TXT Queries",
+      details: "High-entropy Base32 subdomain TXT lookups (>180 queries/min) targeting newly registered external domain.",
+      rawLog: "dns-sensor[902]: High entropy subdomain TXT query burst (*.exfil-c2.example) from 203.0.113.199",
+    },
+    {
+      port: 80,
+      service: "HTTP",
+      severity: "Medium" as const,
+      priorityScore: 52,
+      priorityRank: "P3" as const,
+      category: "Reconnaissance & Port Scan",
+      sourceIps: ["192.0.2.58", "198.51.100.12"],
+      signature: "Automated Vulnerability Scanner User-Agent",
+      details: "Sequential 404/403 requests probing /.env, /.git/config, and /wp-login.php at low request rate.",
+      rawLog: "nginx-access: 192.0.2.58 GET /.git/config 404 (automated scanner sweep, 14 req/min)",
+    },
+    {
+      port: 123,
+      service: "NTP",
+      severity: "Low" as const,
+      priorityScore: 28,
+      priorityRank: "P4" as const,
+      category: "Reconnaissance & Port Scan",
+      sourceIps: ["203.0.113.41", "192.0.2.210"],
+      signature: "Low-Volume NTP Version & Monlist Poll",
+      details: "Single external UDP/123 monlist query dropped by default stateless firewall policy.",
+      rawLog: "fw-drop: IN=eth0 SRC=203.0.113.41 PROTO=UDP DPT=123 LEN=48 (monlist probe blocked)",
+    },
+  ];
+
+  const MAX_RECENT_SECMON_EVENTS = 200;
+  const secmonRecentEvents: SecMonStreamEventRecord[] = [];
+
+  const recordSecMonEvent = (record: SecMonStreamEventRecord) => {
+    secmonRecentEvents.unshift(record);
+    if (secmonRecentEvents.length > MAX_RECENT_SECMON_EVENTS) {
+      secmonRecentEvents.length = MAX_RECENT_SECMON_EVENTS;
+    }
+  };
+
+  const buildTemplateSecMonEvent = (createdAtMs = Date.now(), tplIdx?: number): SecMonStreamEventRecord => {
+    const idx =
+      typeof tplIdx === "number"
+        ? Math.abs(tplIdx) % SECMON_EVENT_TEMPLATES.length
+        : Math.floor(Math.random() * SECMON_EVENT_TEMPLATES.length);
+    const tpl = SECMON_EVENT_TEMPLATES[idx];
+    const sourceIp = tpl.sourceIps[Math.floor(Math.random() * tpl.sourceIps.length)];
+    const pps = Math.floor(Math.random() * 650) + 45;
+    const eventDate = new Date(createdAtMs);
+    return {
+      id: `sse-${createdAtMs}-${Math.floor(Math.random() * 10000)}`,
+      timestamp: eventDate.toISOString(),
+      createdAtMs,
+      displayTime: eventDate.toLocaleTimeString(),
+      port: tpl.port,
+      service: tpl.service,
+      severity: tpl.severity,
+      priorityScore: tpl.priorityScore,
+      priorityRank: tpl.priorityRank,
+      category: tpl.category,
+      sourceIp,
+      signature: tpl.signature,
+      details: tpl.details,
+      rawLog: tpl.rawLog,
+      actionTaken: "Ingested from Live Security Stream",
+      metrics: { pps },
+    };
+  };
+
+  // Seed recent baseline events so returning sessions have realistic catch-up telemetry
+  const bootNowMs = Date.now();
+  recordSecMonEvent(buildTemplateSecMonEvent(bootNowMs - 240_000, 6));
+  recordSecMonEvent(buildTemplateSecMonEvent(bootNowMs - 110_000, 1));
+  recordSecMonEvent(buildTemplateSecMonEvent(bootNowMs - 45_000, 3));
+
+  // Background perimeter sensor records events even while no browser tab is connected
+  const secmonBackgroundSensor = setInterval(() => {
+    if (secmonSseClients.size === 0) {
+      recordSecMonEvent(buildTemplateSecMonEvent(Date.now()));
+    }
+  }, 20000);
+  secmonBackgroundSensor.unref?.();
+
   const broadcastSecMonThreat = (eventData: {
     id?: string;
     port?: number;
@@ -772,11 +943,13 @@ async function startServer() {
       severity === "Critical" ? 94 : severity === "High" ? 82 : severity === "Medium" ? 52 : 28;
     const defaultRank =
       severity === "Critical" ? "P1" : severity === "High" ? "P2" : severity === "Medium" ? "P3" : "P4";
+    const nowMs = Date.now();
 
-    const payload = {
-      id: eventData.id || `sse-${Date.now()}-${Math.floor(Math.random() * 10000)}`,
-      timestamp: new Date().toISOString(),
-      displayTime: new Date().toLocaleTimeString(),
+    const payload: SecMonStreamEventRecord = {
+      id: eventData.id || `sse-${nowMs}-${Math.floor(Math.random() * 10000)}`,
+      timestamp: new Date(nowMs).toISOString(),
+      createdAtMs: nowMs,
+      displayTime: new Date(nowMs).toLocaleTimeString(),
       port: Number(eventData.port) || 443,
       service: eventData.service || "TCP",
       sourceIp: eventData.sourceIp || "185.220.101.44",
@@ -791,6 +964,8 @@ async function startServer() {
       metrics: eventData.metrics || { pps: 420 },
     };
 
+    recordSecMonEvent(payload);
+
     const serialized = `event: threat-event\ndata: ${JSON.stringify(payload)}\n\n`;
     for (const clientRes of secmonSseClients) {
       try {
@@ -801,6 +976,31 @@ async function startServer() {
     }
     return payload;
   };
+
+  app.get("/api/secmon/events/since", (req, res) => {
+    const rawSince = Number(req.query.since);
+    const sinceMs = Number.isFinite(rawSince) && rawSince > 0 ? Math.floor(rawSince) : 0;
+    const matched = secmonRecentEvents.filter((evt) => evt.createdAtMs > sinceMs);
+    const severityRank: Record<SecMonStreamEventRecord["severity"], number> = {
+      Critical: 4,
+      High: 3,
+      Medium: 2,
+      Low: 1,
+    };
+    let highestSeverity: SecMonStreamEventRecord["severity"] | null = null;
+    for (const evt of matched) {
+      if (!highestSeverity || severityRank[evt.severity] > severityRank[highestSeverity]) {
+        highestSeverity = evt.severity;
+      }
+    }
+    return res.json({
+      since: sinceMs,
+      serverNowMs: Date.now(),
+      count: matched.length,
+      highestSeverity,
+      events: matched.slice(0, 100),
+    });
+  });
 
   app.post("/api/secmon/events/emit", (req, res) => {
     try {
@@ -1072,125 +1272,9 @@ async function startServer() {
 
     secmonSseClients.add(res);
 
-    const eventTemplates = [
-      {
-        port: 445,
-        service: "SMB",
-        severity: "Critical" as const,
-        priorityScore: 96,
-        priorityRank: "P1" as const,
-        category: "Lateral Movement & Exploit",
-        sourceIps: ["185.220.101.44", "45.142.120.19"],
-        signature: "SMB EternalBlue / Lateral Movement Probe",
-        details: "Rapid SMBv1/v2 Tree Connect and IPC$ named-pipe enumeration bursts detected from external relay node.",
-        rawLog: "IDS[4091]: ET EXPLOIT Possible SMB Lateral Movement / Named Pipe Probe SRC=185.220.101.44 DST_PORT=445 PROTO=TCP",
-      },
-      {
-        port: 22,
-        service: "SSH",
-        severity: "High" as const,
-        priorityScore: 81,
-        priorityRank: "P2" as const,
-        category: "Credential Brute Force",
-        sourceIps: ["203.0.113.84", "194.26.135.72"],
-        signature: "Distributed SSH Dictionary Brute Force",
-        details: "78 failed publickey/password SSH login attempts for root/admin accounts within a 15-second window.",
-        rawLog: "sshd[8821]: Failed password for invalid user admin from 203.0.113.84 port 51204 ssh2 (78 attempts/15s)",
-      },
-      {
-        port: 6379,
-        service: "Redis",
-        severity: "Critical" as const,
-        priorityScore: 94,
-        priorityRank: "P1" as const,
-        category: "Unauthenticated RCE Risk",
-        sourceIps: ["198.51.100.203", "91.199.212.55"],
-        signature: "Unauthenticated Redis CONFIG SET Attempt",
-        details: "Inbound TCP session attempted CONFIG SET dir /var/spool/cron and SLAVEOF commands without AUTH.",
-        rawLog: "redis-sec[1102]: Suspicious unauthenticated command sequence (CONFIG SET / SLAVEOF) from 198.51.100.203:6379",
-      },
-      {
-        port: 443,
-        service: "HTTPS",
-        severity: "High" as const,
-        priorityScore: 86,
-        priorityRank: "P2" as const,
-        category: "L7 Denial of Service",
-        sourceIps: ["192.0.2.144", "104.244.72.115"],
-        signature: "HTTP/2 Rapid Reset & L7 API Flood",
-        details: "Edge proxy reported 3,450 req/sec targeting /api/auth/login with anomalous JA3 TLS fingerprint.",
-        rawLog: "waf-edge[309]: High-rate HTTP/2 RST_STREAM flood on /api/auth/login (3450 rps) SRC=192.0.2.144",
-      },
-      {
-        port: 3306,
-        service: "MySQL",
-        severity: "High" as const,
-        priorityScore: 88,
-        priorityRank: "P2" as const,
-        category: "SQL Injection / Exfiltration",
-        sourceIps: ["198.51.100.77", "172.16.84.19"],
-        signature: "MySQL UNION SELECT & Schema Dump Query",
-        details: "Anomalous SELECT FROM information_schema.tables burst originating from unapproved client subnet.",
-        rawLog: "db-audit[514]: Query pattern matched SQLi/exfiltration signature against information_schema from 198.51.100.77",
-      },
-      {
-        port: 53,
-        service: "DNS",
-        severity: "High" as const,
-        priorityScore: 79,
-        priorityRank: "P2" as const,
-        category: "Command & Control Exfiltration",
-        sourceIps: ["203.0.113.199", "45.83.64.22"],
-        signature: "Suspicious DNS Tunneling TXT Queries",
-        details: "High-entropy Base32 subdomain TXT lookups (>180 queries/min) targeting newly registered external domain.",
-        rawLog: "dns-sensor[902]: High entropy subdomain TXT query burst (*.exfil-c2.example) from 203.0.113.199",
-      },
-      {
-        port: 80,
-        service: "HTTP",
-        severity: "Medium" as const,
-        priorityScore: 52,
-        priorityRank: "P3" as const,
-        category: "Reconnaissance & Port Scan",
-        sourceIps: ["192.0.2.58", "198.51.100.12"],
-        signature: "Automated Vulnerability Scanner User-Agent",
-        details: "Sequential 404/403 requests probing /.env, /.git/config, and /wp-login.php at low request rate.",
-        rawLog: "nginx-access: 192.0.2.58 GET /.git/config 404 (automated scanner sweep, 14 req/min)",
-      },
-      {
-        port: 123,
-        service: "NTP",
-        severity: "Low" as const,
-        priorityScore: 28,
-        priorityRank: "P4" as const,
-        category: "Reconnaissance & Port Scan",
-        sourceIps: ["203.0.113.41", "192.0.2.210"],
-        signature: "Low-Volume NTP Version & Monlist Poll",
-        details: "Single external UDP/123 monlist query dropped by default stateless firewall policy.",
-        rawLog: "fw-drop: IN=eth0 SRC=203.0.113.41 PROTO=UDP DPT=123 LEN=48 (monlist probe blocked)",
-      },
-    ];
-
     const emitSingleClientEvent = () => {
-      const tpl = eventTemplates[Math.floor(Math.random() * eventTemplates.length)];
-      const sourceIp = tpl.sourceIps[Math.floor(Math.random() * tpl.sourceIps.length)];
-      const pps = Math.floor(Math.random() * 650) + 45;
-      const payload = {
-        id: `sse-${Date.now()}-${Math.floor(Math.random() * 1000)}`,
-        timestamp: new Date().toISOString(),
-        displayTime: new Date().toLocaleTimeString(),
-        port: tpl.port,
-        service: tpl.service,
-        severity: tpl.severity,
-        priorityScore: tpl.priorityScore,
-        priorityRank: tpl.priorityRank,
-        category: tpl.category,
-        sourceIp,
-        signature: tpl.signature,
-        details: tpl.details,
-        rawLog: tpl.rawLog,
-        metrics: { pps },
-      };
+      const payload = buildTemplateSecMonEvent(Date.now());
+      recordSecMonEvent(payload);
       try {
         res.write(`event: threat-event\ndata: ${JSON.stringify(payload)}\n\n`);
       } catch {
@@ -3139,8 +3223,8 @@ Sent automatically by NetSec Port Monitoring Engine.
   app.get("/api/threat-heatmap", async (req, res) => {
     try {
       const refresh = String(req.query?.refresh || "").toLowerCase() === "true";
-      const category = parseThreatVectorCategory(req.query?.category);
-      const data = await fetchGlobalThreatHeatmap({ refresh, category });
+      const categories = parseThreatCategoriesParam(req.query?.categories, req.query?.category);
+      const data = await fetchGlobalThreatHeatmap({ refresh, categories });
       res.json(data);
     } catch (error: any) {
       res.status(500).json({ error: error.message || "Failed to fetch live global threat heatmap data" });
