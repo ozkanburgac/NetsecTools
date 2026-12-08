@@ -20,6 +20,9 @@ import {
   ChevronDown,
   ChevronRight,
   History,
+  Layers,
+  StickyNote,
+  Plus,
 } from 'lucide-react';
 import {
   ThreatLogEntry,
@@ -27,6 +30,8 @@ import {
   clearAllThreatLogs,
   bulkDeleteThreatLogs,
   bulkAcknowledgeThreatLogs,
+  appendThreatLogNote,
+  deleteThreatLogNote,
 } from '../utils/scanStorageIndexedDb';
 import { useSecurityMonitor } from '../context/SecurityMonitorContext';
 import { useToast } from './Toast';
@@ -97,6 +102,17 @@ function formatThreatTimestamp(entry: ThreatLogEntry): string {
   return entry.timestamp;
 }
 
+function formatNoteTimestamp(iso: string): string {
+  const ms = Date.parse(iso);
+  if (Number.isNaN(ms)) return iso;
+  return new Date(ms).toLocaleString([], {
+    month: 'short',
+    day: '2-digit',
+    hour: '2-digit',
+    minute: '2-digit',
+  });
+}
+
 export default function ThreatHistoryView() {
   const { alerts, acknowledgeAlert, dismissAlert } = useSecurityMonitor();
   const { showToast } = useToast();
@@ -124,6 +140,11 @@ export default function ThreatHistoryView() {
 
   // Inline vertical timeline expansion state per threat row
   const [expandedTimelineIds, setExpandedTimelineIds] = useState<string[]>([]);
+
+  // Inline investigation notes draft & expansion state per threat row
+  const [noteDrafts, setNoteDrafts] = useState<Record<string, string>>({});
+  const [savingNoteIds, setSavingNoteIds] = useState<Record<string, boolean>>({});
+  const [expandedNotesIds, setExpandedNotesIds] = useState<string[]>([]);
 
   const loadThreats = useCallback(async () => {
     setLoading(true);
@@ -325,7 +346,8 @@ export default function ThreatHistoryView() {
         t.port.toString().includes(q) ||
         t.details.toLowerCase().includes(q) ||
         t.actionTaken.toLowerCase().includes(q) ||
-        (t.category || '').toLowerCase().includes(q);
+        (t.category || '').toLowerCase().includes(q) ||
+        (t.notes || []).some((n) => n.text.toLowerCase().includes(q));
 
       const matchesIp = !ipQuery || t.sourceIp.toLowerCase().includes(ipQuery);
 
@@ -403,6 +425,64 @@ export default function ThreatHistoryView() {
     },
     [liveAlertById, acknowledgeAlert, selectedThreat, showToast]
   );
+
+  const handleAppendThreatNote = useCallback(
+    async (threat: ThreatLogEntry, overrideText?: string) => {
+      const rawText = overrideText !== undefined ? overrideText : noteDrafts[threat.id] || '';
+      const trimmed = rawText.trim();
+      if (!trimmed || savingNoteIds[threat.id]) return;
+
+      setSavingNoteIds((prev) => ({ ...prev, [threat.id]: true }));
+      try {
+        const updated = await appendThreatLogNote(threat, trimmed);
+        setStoredLogs((prev) => {
+          const exists = prev.some((p) => p.id === updated.id);
+          return exists ? prev.map((p) => (p.id === updated.id ? updated : p)) : [updated, ...prev];
+        });
+        if (selectedThreat?.id === threat.id) {
+          setSelectedThreat(updated);
+        }
+        setNoteDrafts((prev) => ({ ...prev, [threat.id]: '' }));
+        showToast('Investigation note appended.', 'success');
+      } catch (err) {
+        console.error('Failed to append investigation note:', err);
+        showToast('Failed to save investigation note.', 'error');
+      } finally {
+        setSavingNoteIds((prev) => ({ ...prev, [threat.id]: false }));
+      }
+    },
+    [noteDrafts, savingNoteIds, selectedThreat, showToast]
+  );
+
+  const handleDeleteThreatNote = useCallback(
+    async (threat: ThreatLogEntry, noteId: string) => {
+      if (savingNoteIds[threat.id]) return;
+      setSavingNoteIds((prev) => ({ ...prev, [threat.id]: true }));
+      try {
+        const updated = await deleteThreatLogNote(threat, noteId);
+        setStoredLogs((prev) => {
+          const exists = prev.some((p) => p.id === updated.id);
+          return exists ? prev.map((p) => (p.id === updated.id ? updated : p)) : [updated, ...prev];
+        });
+        if (selectedThreat?.id === threat.id) {
+          setSelectedThreat(updated);
+        }
+        showToast('Investigation note removed.', 'info');
+      } catch (err) {
+        console.error('Failed to delete investigation note:', err);
+        showToast('Failed to delete investigation note.', 'error');
+      } finally {
+        setSavingNoteIds((prev) => ({ ...prev, [threat.id]: false }));
+      }
+    },
+    [savingNoteIds, selectedThreat, showToast]
+  );
+
+  const handleToggleExpandedNotes = (threatId: string) => {
+    setExpandedNotesIds((prev) =>
+      prev.includes(threatId) ? prev.filter((id) => id !== threatId) : [...prev, threatId]
+    );
+  };
 
   const selectedIdSet = useMemo(() => new Set(selectedIds), [selectedIds]);
 
@@ -961,28 +1041,34 @@ export default function ThreatHistoryView() {
             onResetFilters={handleResetFilters}
           />
 
-          {/* Bulk Actions Bar */}
-          {selectedIds.length > 0 && (
+          {/* Dedicated Bulk Action Bar — visible only when multiple threats are selected */}
+          {selectedIds.length > 1 && (
             <div
+              role="region"
+              aria-label="Bulk Action"
               data-testid="siem-bulk-action-bar"
-              className="flex flex-wrap items-center justify-between gap-3 px-4 py-3 rounded-2xl bg-zinc-50 dark:bg-zinc-950 border border-emerald-500/35 text-xs"
+              className="flex flex-wrap items-center justify-between gap-3 px-4 py-3 rounded-2xl bg-zinc-50 dark:bg-zinc-950/90 border border-zinc-200 dark:border-zinc-700/80 border-l-4 border-l-emerald-500 shadow-sm text-xs"
             >
               <div className="flex flex-wrap items-center gap-2.5">
+                <span className="inline-flex items-center gap-1.5 font-bold uppercase tracking-wider text-[11px] text-zinc-900 dark:text-zinc-100 whitespace-nowrap">
+                  <Layers size={13} className="text-emerald-600 dark:text-emerald-400" />
+                  Bulk Action
+                </span>
+                <span className="h-4 w-px bg-zinc-200 dark:bg-zinc-800" aria-hidden="true" />
                 <span
                   data-testid="siem-bulk-selection-count"
-                  className="font-mono tabular-nums font-semibold text-zinc-900 dark:text-zinc-100"
+                  className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-lg bg-emerald-500/10 border border-emerald-500/25 font-mono tabular-nums font-semibold text-emerald-700 dark:text-emerald-300 whitespace-nowrap"
                 >
-                  {selectedIds.length} threat{selectedIds.length === 1 ? '' : 's'} selected
+                  {selectedIds.length} selected
                 </span>
-                <span className="text-zinc-400" aria-hidden="true">·</span>
-                <span className="font-mono tabular-nums text-[11px] text-zinc-500 dark:text-zinc-400">
+                <span className="font-mono tabular-nums text-[11px] text-zinc-500 dark:text-zinc-400 whitespace-nowrap">
                   {selectedUnackThreats.length} unacknowledged
                 </span>
                 <button
                   type="button"
                   data-testid="siem-bulk-clear-btn"
                   onClick={() => setSelectedIds([])}
-                  className="ml-1 text-[11px] font-medium text-zinc-500 hover:text-zinc-900 dark:text-zinc-400 dark:hover:text-zinc-100 underline underline-offset-2 transition-colors whitespace-nowrap"
+                  className="ml-0.5 text-[11px] font-medium text-zinc-500 hover:text-zinc-900 dark:text-zinc-400 dark:hover:text-zinc-100 underline underline-offset-2 transition-colors whitespace-nowrap"
                 >
                   Clear selection
                 </button>
@@ -994,12 +1080,18 @@ export default function ThreatHistoryView() {
                   data-testid="siem-bulk-acknowledge-btn"
                   onClick={handleBulkAcknowledge}
                   disabled={isBulkWorking || selectedUnackThreats.length === 0}
+                  title={
+                    selectedUnackThreats.length === 0
+                      ? 'All selected threats are already acknowledged'
+                      : `Acknowledge ${selectedUnackThreats.length} unacknowledged threat${selectedUnackThreats.length === 1 ? '' : 's'}`
+                  }
                   className="px-3.5 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 disabled:opacity-45 disabled:pointer-events-none text-white font-semibold inline-flex items-center gap-1.5 transition-colors whitespace-nowrap"
                 >
                   <CheckCircle2 size={13} />
-                  {selectedUnackThreats.length === 0
-                    ? 'All Acknowledged'
-                    : `Acknowledge Selected (${selectedUnackThreats.length})`}
+                  <span>Acknowledge All</span>
+                  <span className="font-mono tabular-nums text-[10px] px-1.5 py-0.5 rounded-md bg-white/20">
+                    {selectedUnackThreats.length}
+                  </span>
                 </button>
                 <button
                   type="button"
@@ -1009,7 +1101,10 @@ export default function ThreatHistoryView() {
                   className="px-3.5 py-1.5 rounded-xl bg-red-600 hover:bg-red-500 disabled:opacity-45 disabled:pointer-events-none text-white font-semibold inline-flex items-center gap-1.5 transition-colors whitespace-nowrap"
                 >
                   <Trash2 size={13} />
-                  Delete Selected ({selectedIds.length})
+                  <span>Delete Selected</span>
+                  <span className="font-mono tabular-nums text-[10px] px-1.5 py-0.5 rounded-md bg-white/20">
+                    {selectedIds.length}
+                  </span>
                 </button>
               </div>
             </div>
@@ -1068,6 +1163,7 @@ export default function ThreatHistoryView() {
                     <th className="p-3 font-semibold">Target Port</th>
                     <th className="p-3 font-semibold">Signature</th>
                     <th className="p-3 font-semibold">Automated Response Action</th>
+                    <th className="p-3 font-semibold min-w-[240px]">Notes</th>
                     <th className="p-3 font-semibold text-right">Actions</th>
                   </tr>
                 </thead>
@@ -1076,6 +1172,12 @@ export default function ThreatHistoryView() {
                     const isChecked = selectedIdSet.has(threat.id);
                     const isAck = Boolean(threat.acknowledged);
                     const isExpanded = expandedTimelineIdSet.has(threat.id);
+                    const rowNotes = threat.notes || [];
+                    const isNotesExpanded = expandedNotesIds.includes(threat.id);
+                    const visibleNotes =
+                      rowNotes.length > 2 && !isNotesExpanded ? rowNotes.slice(-2) : rowNotes;
+                    const draftValue = noteDrafts[threat.id] || '';
+                    const isSavingNote = Boolean(savingNoteIds[threat.id]);
                     return (
                       <React.Fragment key={threat.id}>
                         <tr
@@ -1168,6 +1270,97 @@ export default function ThreatHistoryView() {
                           <td className="p-3 text-emerald-600 dark:text-emerald-400 font-sans text-[11px]">
                             {threat.actionTaken}
                           </td>
+                          <td
+                            data-testid={`siem-notes-cell-${threat.id}`}
+                            className="p-2.5 font-sans align-top min-w-[240px] max-w-[300px]"
+                          >
+                            <div className="space-y-1.5">
+                              {rowNotes.length > 0 && (
+                                <div className="space-y-1">
+                                  {rowNotes.length > 2 && (
+                                    <button
+                                      type="button"
+                                      data-testid={`siem-notes-expand-${threat.id}`}
+                                      onClick={() => handleToggleExpandedNotes(threat.id)}
+                                      className="text-[10px] font-medium text-emerald-600 dark:text-emerald-400 hover:underline whitespace-nowrap"
+                                    >
+                                      {isNotesExpanded
+                                        ? 'Show latest 2 notes'
+                                        : `Show all ${rowNotes.length} notes`}
+                                    </button>
+                                  )}
+                                  <ul
+                                    data-testid={`siem-notes-list-${threat.id}`}
+                                    className="space-y-1"
+                                  >
+                                    {visibleNotes.map((note) => (
+                                      <li
+                                        key={note.id}
+                                        data-testid="siem-note-item"
+                                        className="group flex items-start justify-between gap-1.5 px-2 py-1 rounded-lg bg-zinc-100/80 dark:bg-zinc-800/70 border border-zinc-200/80 dark:border-zinc-700/70 text-[11px]"
+                                      >
+                                        <div className="min-w-0 flex-1">
+                                          <p className="text-zinc-800 dark:text-zinc-200 leading-snug break-words">
+                                            {note.text}
+                                          </p>
+                                          <span className="block font-mono tabular-nums text-[9px] text-zinc-400 dark:text-zinc-500 mt-0.5">
+                                            {formatNoteTimestamp(note.createdAt)}
+                                          </span>
+                                        </div>
+                                        <button
+                                          type="button"
+                                          data-testid={`siem-note-delete-${note.id}`}
+                                          aria-label="Delete investigation note"
+                                          onClick={() => handleDeleteThreatNote(threat, note.id)}
+                                          disabled={isSavingNote}
+                                          className="p-0.5 text-zinc-400 hover:text-red-500 opacity-60 group-hover:opacity-100 focus:opacity-100 transition-opacity shrink-0"
+                                        >
+                                          <X size={11} />
+                                        </button>
+                                      </li>
+                                    ))}
+                                  </ul>
+                                </div>
+                              )}
+                              <form
+                                onSubmit={(e) => {
+                                  e.preventDefault();
+                                  handleAppendThreatNote(threat);
+                                }}
+                                className="flex items-center gap-1"
+                              >
+                                <input
+                                  type="text"
+                                  data-testid={`siem-note-input-${threat.id}`}
+                                  aria-label={`Add investigation note for ${threat.signature}`}
+                                  placeholder={
+                                    rowNotes.length > 0
+                                      ? 'Append comment...'
+                                      : 'Add investigation note...'
+                                  }
+                                  value={draftValue}
+                                  onChange={(e) =>
+                                    setNoteDrafts((prev) => ({
+                                      ...prev,
+                                      [threat.id]: e.target.value,
+                                    }))
+                                  }
+                                  disabled={isSavingNote}
+                                  className="w-full min-w-0 px-2 py-1 text-[11px] rounded-lg bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-700 text-zinc-800 dark:text-zinc-200 placeholder:text-zinc-400 focus:outline-none focus:ring-1 focus:ring-emerald-500/70"
+                                />
+                                <button
+                                  type="submit"
+                                  data-testid={`siem-note-add-btn-${threat.id}`}
+                                  disabled={isSavingNote || !draftValue.trim()}
+                                  title="Append note"
+                                  className="px-2 py-1 rounded-lg bg-zinc-900 dark:bg-zinc-100 hover:bg-emerald-600 dark:hover:bg-emerald-500 text-white dark:text-zinc-950 dark:hover:text-white disabled:opacity-35 disabled:pointer-events-none text-[11px] font-semibold inline-flex items-center gap-0.5 transition-colors shrink-0 whitespace-nowrap"
+                                >
+                                  <Plus size={11} />
+                                  <span>Add</span>
+                                </button>
+                              </form>
+                            </div>
+                          </td>
                           <td className="p-3 text-right">
                             <div className="inline-flex items-center justify-end gap-1.5">
                               <button
@@ -1198,7 +1391,7 @@ export default function ThreatHistoryView() {
                             data-testid={`siem-timeline-row-${threat.id}`}
                             className="bg-zinc-50/70 dark:bg-zinc-950/60"
                           >
-                            <td colSpan={10} className="px-6 py-5">
+                            <td colSpan={11} className="px-6 py-5">
                               <div className="bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 rounded-xl p-5">
                                 <ThreatEventTimeline
                                   threat={threat}
@@ -1277,6 +1470,86 @@ export default function ThreatHistoryView() {
                   onAcknowledge={handleAcknowledgeSingleThreat}
                   compact
                 />
+
+                {/* Investigation Notes Log inside Inspection Modal */}
+                <div className="border-t border-zinc-200 dark:border-zinc-800 pt-4 space-y-2.5 text-xs">
+                  <div className="flex items-center justify-between">
+                    <h4 className="font-semibold text-zinc-800 dark:text-zinc-200 flex items-center gap-1.5">
+                      <StickyNote size={14} className="text-emerald-500" />
+                      Investigation Notes
+                      <span className="font-mono tabular-nums text-[11px] text-zinc-500">
+                        ({(selectedThreat.notes || []).length})
+                      </span>
+                    </h4>
+                  </div>
+
+                  {(selectedThreat.notes || []).length === 0 ? (
+                    <p className="text-[11px] text-zinc-500 dark:text-zinc-400">
+                      No investigation comments recorded for this incident yet.
+                    </p>
+                  ) : (
+                    <ul className="space-y-1.5 max-h-40 overflow-y-auto pr-1">
+                      {(selectedThreat.notes || []).map((note) => (
+                        <li
+                          key={note.id}
+                          className="flex items-start justify-between gap-2 px-3 py-2 rounded-xl bg-zinc-50 dark:bg-zinc-950 border border-zinc-200 dark:border-zinc-800"
+                        >
+                          <div className="min-w-0 flex-1">
+                            <p className="text-zinc-800 dark:text-zinc-200 leading-relaxed break-words">
+                              {note.text}
+                            </p>
+                            <span className="block font-mono tabular-nums text-[10px] text-zinc-400 mt-0.5">
+                              {formatNoteTimestamp(note.createdAt)}
+                            </span>
+                          </div>
+                          <button
+                            type="button"
+                            aria-label="Delete investigation note"
+                            onClick={() => handleDeleteThreatNote(selectedThreat, note.id)}
+                            disabled={Boolean(savingNoteIds[selectedThreat.id])}
+                            className="p-1 text-zinc-400 hover:text-red-500 transition-colors shrink-0"
+                          >
+                            <X size={13} />
+                          </button>
+                        </li>
+                      ))}
+                    </ul>
+                  )}
+
+                  <form
+                    onSubmit={(e) => {
+                      e.preventDefault();
+                      handleAppendThreatNote(selectedThreat);
+                    }}
+                    className="flex items-center gap-2"
+                  >
+                    <input
+                      type="text"
+                      data-testid="siem-modal-note-input"
+                      placeholder="Append investigation comment or incident detail..."
+                      value={noteDrafts[selectedThreat.id] || ''}
+                      onChange={(e) =>
+                        setNoteDrafts((prev) => ({
+                          ...prev,
+                          [selectedThreat.id]: e.target.value,
+                        }))
+                      }
+                      disabled={Boolean(savingNoteIds[selectedThreat.id])}
+                      className="flex-1 px-3 py-2 rounded-xl bg-zinc-50 dark:bg-zinc-950 border border-zinc-200 dark:border-zinc-700 text-zinc-800 dark:text-zinc-200 focus:outline-none focus:ring-2 focus:ring-emerald-500/60"
+                    />
+                    <button
+                      type="submit"
+                      data-testid="siem-modal-note-add-btn"
+                      disabled={
+                        Boolean(savingNoteIds[selectedThreat.id]) ||
+                        !(noteDrafts[selectedThreat.id] || '').trim()
+                      }
+                      className="px-3.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 disabled:opacity-45 disabled:pointer-events-none text-white font-semibold inline-flex items-center gap-1 transition-colors whitespace-nowrap"
+                    >
+                      <Plus size={13} /> Append Note
+                    </button>
+                  </form>
+                </div>
               </div>
             </div>
           )}

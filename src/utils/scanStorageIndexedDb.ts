@@ -28,6 +28,12 @@ export interface ScanHistoryRecord {
   detailedResultsJson: string; // Stored JSON string
 }
 
+export interface ThreatNoteItem {
+  id: string;
+  text: string;
+  createdAt: string;
+}
+
 export interface ThreatLogEntry {
   id: string;
   timestamp: string;
@@ -44,6 +50,7 @@ export interface ThreatLogEntry {
   mitigationSteps?: string[];
   acknowledged?: boolean;
   acknowledgedAt?: string;
+  notes?: ThreatNoteItem[];
 }
 
 export interface EntityAnalysisRecord {
@@ -322,6 +329,61 @@ export async function bulkAcknowledgeThreatLogs(entries: ThreatLogEntry[]): Prom
     });
     tx.oncomplete = () => resolve(updatedEntries);
     tx.onerror = () => reject('Error acknowledging selected threat logs');
+  });
+}
+
+export async function appendThreatLogNote(
+  entry: ThreatLogEntry,
+  noteText: string
+): Promise<ThreatLogEntry> {
+  const trimmed = noteText.trim();
+  if (!trimmed) return entry;
+
+  const db = await openScanDb();
+  const newNote: ThreatNoteItem = {
+    id: `note_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
+    text: trimmed,
+    createdAt: new Date().toISOString(),
+  };
+
+  const updatedEntry: ThreatLogEntry = {
+    ...entry,
+    createdAtMs:
+      typeof entry.createdAtMs === 'number' && Number.isFinite(entry.createdAtMs)
+        ? entry.createdAtMs
+        : resolveThreatEntryTimeMs(entry) || Date.now(),
+    notes: [...(entry.notes || []), newNote],
+  };
+
+  return new Promise((resolve, reject) => {
+    const tx = db.transaction(THREAT_STORE, 'readwrite');
+    const store = tx.objectStore(THREAT_STORE);
+    const request = store.put(updatedEntry);
+    request.onsuccess = () => resolve(updatedEntry);
+    request.onerror = () => reject('Error saving threat investigation note');
+  });
+}
+
+export async function deleteThreatLogNote(
+  entry: ThreatLogEntry,
+  noteId: string
+): Promise<ThreatLogEntry> {
+  const db = await openScanDb();
+  const updatedEntry: ThreatLogEntry = {
+    ...entry,
+    createdAtMs:
+      typeof entry.createdAtMs === 'number' && Number.isFinite(entry.createdAtMs)
+        ? entry.createdAtMs
+        : resolveThreatEntryTimeMs(entry) || Date.now(),
+    notes: (entry.notes || []).filter((n) => n.id !== noteId),
+  };
+
+  return new Promise((resolve, reject) => {
+    const tx = db.transaction(THREAT_STORE, 'readwrite');
+    const store = tx.objectStore(THREAT_STORE);
+    const request = store.put(updatedEntry);
+    request.onsuccess = () => resolve(updatedEntry);
+    request.onerror = () => reject('Error deleting threat investigation note');
   });
 }
 
