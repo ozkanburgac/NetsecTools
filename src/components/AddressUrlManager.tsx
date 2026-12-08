@@ -2,13 +2,16 @@ import React, { useState, useEffect, useMemo } from 'react';
 import {
   Globe, ShieldAlert, Plus, Trash2, Edit3, Search, Filter, RefreshCw, CheckCircle2,
   AlertTriangle, Shield, Download, Tag, FileText, Database, Radio, ArrowUpRight,
-  TrendingUp, Clock, Layers, ShieldCheck, ChevronRight, Cpu
+  TrendingUp, Clock, Layers, ShieldCheck, ChevronRight, Cpu, RotateCcw
 } from 'lucide-react';
 import {
   ManagedEntity, EntityAnalysisRecord, getAllManagedEntities, saveManagedEntity,
   deleteManagedEntity, bulkDeleteManagedEntities, clearAllManagedEntities
 } from '../utils/scanStorageIndexedDb';
 import { useToast } from './Toast';
+
+type EntitySeverityLevel = ManagedEntity['threatSeverity'];
+const ENTITY_SEVERITY_LEVELS: EntitySeverityLevel[] = ['Critical', 'High', 'Medium', 'Low', 'Clean'];
 
 // Seed data if database is empty on first load
 const INITIAL_SEED_ENTITIES: ManagedEntity[] = [
@@ -115,7 +118,7 @@ export default function AddressUrlManager() {
   const [searchQuery, setSearchQuery] = useState('');
   const [typeFilter, setTypeFilter] = useState('ALL');
   const [categoryFilter, setCategoryFilter] = useState('ALL');
-  const [severityFilter, setSeverityFilter] = useState('ALL');
+  const [selectedSeverities, setSelectedSeverities] = useState<EntitySeverityLevel[]>([]);
 
   // Selected Checkboxes for Bulk Action
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
@@ -351,6 +354,58 @@ export default function AddressUrlManager() {
     loadData();
   };
 
+  const severityCounts = useMemo(() => {
+    const counts: Record<'ALL' | EntitySeverityLevel, number> = {
+      ALL: entities.length,
+      Critical: 0,
+      High: 0,
+      Medium: 0,
+      Low: 0,
+      Clean: 0,
+    };
+    entities.forEach((e) => {
+      if (counts[e.threatSeverity] !== undefined) {
+        counts[e.threatSeverity] += 1;
+      }
+    });
+    return counts;
+  }, [entities]);
+
+  const criticalHighCount = severityCounts.Critical + severityCounts.High;
+  const isAllSeverities = selectedSeverities.length === 0;
+  const isHighPriorityOnly =
+    selectedSeverities.length === 2 &&
+    selectedSeverities.includes('Critical') &&
+    selectedSeverities.includes('High');
+
+  const toggleSeverityLevel = (sev: EntitySeverityLevel) => {
+    setSelectedSeverities((prev) => {
+      const next = prev.includes(sev) ? prev.filter((item) => item !== sev) : [...prev, sev];
+      return next.length === ENTITY_SEVERITY_LEVELS.length ? [] : next;
+    });
+  };
+
+  const toggleHighPriorityFilter = () => {
+    setSelectedSeverities((prev) => {
+      const alreadyHighPriority =
+        prev.length === 2 && prev.includes('Critical') && prev.includes('High');
+      return alreadyHighPriority ? [] : ['Critical', 'High'];
+    });
+  };
+
+  const hasActiveFilters =
+    searchQuery.trim().length > 0 ||
+    typeFilter !== 'ALL' ||
+    categoryFilter !== 'ALL' ||
+    selectedSeverities.length > 0;
+
+  const handleResetFilters = () => {
+    setSearchQuery('');
+    setTypeFilter('ALL');
+    setCategoryFilter('ALL');
+    setSelectedSeverities([]);
+  };
+
   const filteredEntities = useMemo(() => {
     return entities.filter(e => {
       const q = searchQuery.toLowerCase();
@@ -361,11 +416,12 @@ export default function AddressUrlManager() {
 
       const matchesType = typeFilter === 'ALL' || e.type === typeFilter;
       const matchesCategory = categoryFilter === 'ALL' || e.category === categoryFilter;
-      const matchesSev = severityFilter === 'ALL' || e.threatSeverity === severityFilter;
+      const matchesSev =
+        selectedSeverities.length === 0 || selectedSeverities.includes(e.threatSeverity);
 
       return matchesSearch && matchesType && matchesCategory && matchesSev;
     });
-  }, [entities, searchQuery, typeFilter, categoryFilter, severityFilter]);
+  }, [entities, searchQuery, typeFilter, categoryFilter, selectedSeverities]);
 
   const categoryCounts = useMemo(() => {
     const counts = { Blacklisted: 0, Whitelisted: 0, Monitored: 0, Suspicious: 0, Investigating: 0 };
@@ -459,50 +515,186 @@ export default function AddressUrlManager() {
       </div>
 
       {/* Filter and Search Bar */}
-      <div className="bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 rounded-2xl p-4 flex flex-col md:flex-row items-center justify-between gap-3 text-xs">
-        <div className="relative w-full md:w-80">
-          <Search size={14} className="absolute left-3 top-2.5 text-zinc-400" />
-          <input
-            type="text"
-            placeholder="Search address, URL, domain, hash, or tags..."
-            value={searchQuery}
-            onChange={(e) => setSearchQuery(e.target.value)}
-            className="w-full pl-9 pr-3 py-2 bg-zinc-50 dark:bg-zinc-800/80 border border-zinc-200 dark:border-zinc-700 rounded-xl text-zinc-800 dark:text-zinc-200 focus:outline-none focus:ring-2 focus:ring-emerald-500"
-          />
-        </div>
-
-        <div className="flex flex-wrap items-center gap-2 w-full md:w-auto">
-          {/* Type Filter */}
-          <div className="flex items-center gap-1 bg-zinc-100 dark:bg-zinc-800 p-1 rounded-xl">
-            <span className="text-zinc-400 font-bold text-[10px] uppercase px-1">Type:</span>
-            {['ALL', 'IP', 'Domain', 'URL', 'Hash'].map((t) => (
-              <button
-                key={t}
-                onClick={() => setTypeFilter(t)}
-                className={`px-2 py-1 rounded-lg text-[11px] font-bold transition-all ${
-                  typeFilter === t
-                    ? 'bg-emerald-600 text-white shadow-sm'
-                    : 'text-zinc-500 hover:text-zinc-900 dark:hover:text-zinc-100'
-                }`}
-              >
-                {t}
-              </button>
-            ))}
+      <div
+        data-testid="entities-filter-bar"
+        className="bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 rounded-2xl p-4 space-y-3 text-xs"
+      >
+        <div className="flex flex-col md:flex-row items-center justify-between gap-3">
+          <div className="relative w-full md:w-80">
+            <Search size={14} className="absolute left-3 top-2.5 text-zinc-400" />
+            <input
+              type="text"
+              data-testid="entities-search-input"
+              placeholder="Search address, URL, domain, hash, or tags..."
+              value={searchQuery}
+              onChange={(e) => setSearchQuery(e.target.value)}
+              className="w-full pl-9 pr-3 py-2 bg-zinc-50 dark:bg-zinc-800/80 border border-zinc-200 dark:border-zinc-700 rounded-xl text-zinc-800 dark:text-zinc-200 focus:outline-none focus:ring-2 focus:ring-emerald-500"
+            />
           </div>
 
-          {/* Category Filter */}
-          <select
-            value={categoryFilter}
-            onChange={(e) => setCategoryFilter(e.target.value)}
-            className="px-3 py-2 bg-zinc-50 dark:bg-zinc-800 border border-zinc-200 dark:border-zinc-700 rounded-xl text-zinc-800 dark:text-zinc-200 font-semibold focus:outline-none"
+          <div className="flex flex-wrap items-center gap-2 w-full md:w-auto">
+            {/* Type Filter */}
+            <div className="flex items-center gap-1 bg-zinc-100 dark:bg-zinc-800 p-1 rounded-xl">
+              <span className="text-zinc-400 font-bold text-[10px] uppercase px-1">Type:</span>
+              {['ALL', 'IP', 'Domain', 'URL', 'Hash'].map((t) => (
+                <button
+                  key={t}
+                  type="button"
+                  onClick={() => setTypeFilter(t)}
+                  className={`px-2 py-1 rounded-lg text-[11px] font-bold transition-all whitespace-nowrap ${
+                    typeFilter === t
+                      ? 'bg-emerald-600 text-white shadow-sm'
+                      : 'text-zinc-500 hover:text-zinc-900 dark:hover:text-zinc-100'
+                  }`}
+                >
+                  {t}
+                </button>
+              ))}
+            </div>
+
+            {/* Category Filter */}
+            <select
+              value={categoryFilter}
+              onChange={(e) => setCategoryFilter(e.target.value)}
+              className="px-3 py-2 bg-zinc-50 dark:bg-zinc-800 border border-zinc-200 dark:border-zinc-700 rounded-xl text-zinc-800 dark:text-zinc-200 font-semibold focus:outline-none"
+            >
+              <option value="ALL">All Categories</option>
+              <option value="Blacklisted">Blacklisted</option>
+              <option value="Suspicious">Suspicious</option>
+              <option value="Monitored">Monitored</option>
+              <option value="Investigating">Investigating</option>
+              <option value="Whitelisted">Whitelisted</option>
+            </select>
+          </div>
+        </div>
+
+        {/* Severity Level Filter Row */}
+        <div className="flex flex-wrap items-center justify-between gap-2 pt-2.5 border-t border-zinc-200/80 dark:border-zinc-800/80">
+          <div
+            role="group"
+            aria-label="Filter managed entities by severity level"
+            className="flex flex-wrap items-center gap-1.5"
           >
-            <option value="ALL">All Categories</option>
-            <option value="Blacklisted">Blacklisted</option>
-            <option value="Suspicious">Suspicious</option>
-            <option value="Monitored">Monitored</option>
-            <option value="Investigating">Investigating</option>
-            <option value="Whitelisted">Whitelisted</option>
-          </select>
+            <span className="inline-flex items-center gap-1 text-zinc-500 dark:text-zinc-400 font-semibold mr-1 whitespace-nowrap">
+              <Filter size={12} className="text-zinc-400" /> Severity:
+            </span>
+
+            <button
+              type="button"
+              data-testid="entities-sev-all"
+              aria-pressed={isAllSeverities}
+              onClick={() => setSelectedSeverities([])}
+              className={`px-2.5 py-1 rounded-lg font-semibold border transition-colors inline-flex items-center gap-1.5 whitespace-nowrap ${
+                isAllSeverities
+                  ? 'bg-zinc-900 dark:bg-zinc-100 text-white dark:text-zinc-950 border-zinc-900 dark:border-zinc-100'
+                  : 'bg-white dark:bg-zinc-900 text-zinc-600 dark:text-zinc-400 border-zinc-200 dark:border-zinc-700 hover:bg-zinc-100 dark:hover:bg-zinc-800'
+              }`}
+            >
+              <span>All</span>
+              <span className="font-mono text-[10px] opacity-80 tabular-nums">
+                ({severityCounts.ALL})
+              </span>
+            </button>
+
+            <button
+              type="button"
+              data-testid="entities-sev-high-priority"
+              aria-pressed={isHighPriorityOnly}
+              onClick={toggleHighPriorityFilter}
+              title="Focus on Critical and High severity security entities"
+              className={`px-2.5 py-1 rounded-lg font-semibold border transition-colors inline-flex items-center gap-1.5 whitespace-nowrap ${
+                isHighPriorityOnly
+                  ? 'bg-red-600 text-white border-red-500 shadow-sm'
+                  : 'bg-red-500/5 text-red-600 dark:text-red-400 border-red-500/25 hover:bg-red-500/15'
+              }`}
+            >
+              <ShieldAlert size={11} />
+              <span>High Priority</span>
+              <span className="font-mono text-[10px] opacity-85 tabular-nums">
+                ({criticalHighCount})
+              </span>
+            </button>
+
+            <span
+              aria-hidden="true"
+              className="hidden sm:inline-block h-4 w-px bg-zinc-200 dark:bg-zinc-800 mx-0.5"
+            />
+
+            {ENTITY_SEVERITY_LEVELS.map((sev) => {
+              const isActive = selectedSeverities.includes(sev);
+              const activeColor =
+                sev === 'Critical'
+                  ? 'bg-red-600 text-white border-red-500'
+                  : sev === 'High'
+                  ? 'bg-orange-600 text-white border-orange-500'
+                  : sev === 'Medium'
+                  ? 'bg-amber-600 text-white border-amber-500'
+                  : sev === 'Low'
+                  ? 'bg-sky-600 text-white border-sky-500'
+                  : 'bg-emerald-600 text-white border-emerald-500';
+              const dotColor =
+                sev === 'Critical'
+                  ? 'bg-red-500'
+                  : sev === 'High'
+                  ? 'bg-orange-500'
+                  : sev === 'Medium'
+                  ? 'bg-amber-500'
+                  : sev === 'Low'
+                  ? 'bg-sky-500'
+                  : 'bg-emerald-500';
+
+              return (
+                <button
+                  key={sev}
+                  type="button"
+                  data-testid={`entities-sev-${sev.toLowerCase()}`}
+                  aria-pressed={isActive}
+                  onClick={() => toggleSeverityLevel(sev)}
+                  className={`px-2.5 py-1 rounded-lg font-semibold border transition-colors inline-flex items-center gap-1.5 whitespace-nowrap ${
+                    isActive
+                      ? activeColor
+                      : 'bg-white dark:bg-zinc-900 text-zinc-600 dark:text-zinc-300 border-zinc-200 dark:border-zinc-700 hover:bg-zinc-100 dark:hover:bg-zinc-800'
+                  }`}
+                >
+                  <span
+                    aria-hidden="true"
+                    className={`w-1.5 h-1.5 rounded-full ${isActive ? 'bg-white' : dotColor}`}
+                  />
+                  <span>{sev}</span>
+                  <span className="font-mono text-[10px] opacity-80 tabular-nums">
+                    ({severityCounts[sev]})
+                  </span>
+                </button>
+              );
+            })}
+          </div>
+
+          <div className="flex items-center gap-2">
+            {selectedSeverities.length > 0 && (
+              <span
+                data-testid="entities-active-severity-label"
+                className="text-[11px] font-semibold text-zinc-600 dark:text-zinc-300 whitespace-nowrap"
+              >
+                {selectedSeverities.join(' + ')}
+              </span>
+            )}
+            <span
+              data-testid="entities-filter-count"
+              className="text-[11px] font-mono text-zinc-500 dark:text-zinc-400 tabular-nums whitespace-nowrap"
+            >
+              Showing {filteredEntities.length} of {entities.length}
+            </span>
+            {hasActiveFilters && (
+              <button
+                type="button"
+                data-testid="entities-clear-filters-btn"
+                onClick={handleResetFilters}
+                className="px-2.5 py-1 rounded-lg text-[11px] font-semibold bg-zinc-200/80 dark:bg-zinc-800 hover:bg-zinc-300 dark:hover:bg-zinc-700 text-zinc-700 dark:text-zinc-200 inline-flex items-center gap-1 transition-colors whitespace-nowrap"
+              >
+                <RotateCcw size={11} /> Clear Filters
+              </button>
+            )}
+          </div>
         </div>
       </div>
 
@@ -527,14 +719,26 @@ export default function AddressUrlManager() {
           <Globe className="mx-auto text-zinc-400" size={32} />
           <h4 className="font-bold text-zinc-800 dark:text-zinc-200 text-sm">No Matching Entities Found</h4>
           <p className="text-xs text-zinc-500 max-w-md mx-auto">
-            Try adjusting your search criteria or add a new IP address, domain, or URL target to your repository.
+            Try adjusting your severity or search filters, or add a new IP address, domain, or URL target to your repository.
           </p>
-          <button
-            onClick={handleOpenAddModal}
-            className="px-4 py-2 bg-emerald-600 hover:bg-emerald-500 text-white rounded-xl text-xs font-bold inline-flex items-center gap-1.5"
-          >
-            <Plus size={14} /> Add First Target
-          </button>
+          <div className="flex items-center justify-center gap-2 pt-1">
+            {hasActiveFilters && (
+              <button
+                type="button"
+                onClick={handleResetFilters}
+                className="px-4 py-2 bg-zinc-100 dark:bg-zinc-800 hover:bg-zinc-200 dark:hover:bg-zinc-700 text-zinc-700 dark:text-zinc-200 border border-zinc-200 dark:border-zinc-700 rounded-xl text-xs font-bold inline-flex items-center gap-1.5"
+              >
+                <RotateCcw size={13} /> Reset Filters
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={handleOpenAddModal}
+              className="px-4 py-2 bg-emerald-600 hover:bg-emerald-500 text-white rounded-xl text-xs font-bold inline-flex items-center gap-1.5"
+            >
+              <Plus size={14} /> Add First Target
+            </button>
+          </div>
         </div>
       ) : (
         <div className="bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 rounded-3xl overflow-hidden shadow-sm">

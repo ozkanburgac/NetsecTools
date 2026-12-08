@@ -34,10 +34,11 @@ import AddressUrlManager from './AddressUrlManager';
 import SiemThreatTrendChart from './SiemThreatTrendChart';
 import ThreatEventTimeline, { type ThreatTimelineLiveContext } from './ThreatEventTimeline';
 
-type SeverityFilterValue = 'ALL' | 'Critical' | 'High' | 'Medium' | 'Low' | 'Info';
+type ThreatSeverityLevel = ThreatLogEntry['severity'];
+type SeverityCountKey = 'ALL' | ThreatSeverityLevel;
 type TimeRangePreset = 'all' | '15m' | '1h' | '24h' | '7d' | 'custom';
 
-const SEVERITY_OPTIONS: SeverityFilterValue[] = ['ALL', 'Critical', 'High', 'Medium', 'Low', 'Info'];
+const SEVERITY_LEVELS: ThreatSeverityLevel[] = ['Critical', 'High', 'Medium', 'Low', 'Info'];
 
 const TIME_PRESETS: Array<{ id: TimeRangePreset; label: string; windowMs?: number }> = [
   { id: 'all', label: 'All Time' },
@@ -107,7 +108,7 @@ export default function ThreatHistoryView() {
   // Search & Filter Bar State
   const [searchQuery, setSearchQuery] = useState('');
   const [sourceIpFilter, setSourceIpFilter] = useState('');
-  const [severityFilter, setSeverityFilter] = useState<SeverityFilterValue>('ALL');
+  const [selectedSeverities, setSelectedSeverities] = useState<ThreatSeverityLevel[]>([]);
   const [timePreset, setTimePreset] = useState<TimeRangePreset>('all');
   const [fromTimestamp, setFromTimestamp] = useState('');
   const [toTimestamp, setToTimestamp] = useState('');
@@ -217,7 +218,7 @@ export default function ThreatHistoryView() {
   }, [threatLogs]);
 
   const severityCounts = useMemo(() => {
-    const counts: Record<SeverityFilterValue, number> = {
+    const counts: Record<SeverityCountKey, number> = {
       ALL: threatLogs.length,
       Critical: 0,
       High: 0,
@@ -233,10 +234,31 @@ export default function ThreatHistoryView() {
     return counts;
   }, [threatLogs]);
 
+  const isAllSeverities = selectedSeverities.length === 0;
+  const isHighPriorityOnly =
+    selectedSeverities.length === 2 &&
+    selectedSeverities.includes('Critical') &&
+    selectedSeverities.includes('High');
+
+  const toggleSeverityLevel = (sev: ThreatSeverityLevel) => {
+    setSelectedSeverities((prev) => {
+      const next = prev.includes(sev) ? prev.filter((item) => item !== sev) : [...prev, sev];
+      return next.length === SEVERITY_LEVELS.length ? [] : next;
+    });
+  };
+
+  const toggleHighPriorityFilter = () => {
+    setSelectedSeverities((prev) => {
+      const alreadyHighPriority =
+        prev.length === 2 && prev.includes('Critical') && prev.includes('High');
+      return alreadyHighPriority ? [] : ['Critical', 'High'];
+    });
+  };
+
   const hasActiveFilters =
     searchQuery.trim().length > 0 ||
     sourceIpFilter.trim().length > 0 ||
-    severityFilter !== 'ALL' ||
+    selectedSeverities.length > 0 ||
     timePreset !== 'all' ||
     fromTimestamp !== '' ||
     toTimestamp !== '';
@@ -244,7 +266,7 @@ export default function ThreatHistoryView() {
   const handleResetFilters = () => {
     setSearchQuery('');
     setSourceIpFilter('');
-    setSeverityFilter('ALL');
+    setSelectedSeverities([]);
     setTimePreset('all');
     setFromTimestamp('');
     setToTimestamp('');
@@ -307,7 +329,7 @@ export default function ThreatHistoryView() {
 
       const matchesIp = !ipQuery || t.sourceIp.toLowerCase().includes(ipQuery);
 
-      const matchesSev = severityFilter === 'ALL' || t.severity === severityFilter;
+      const matchesSev = selectedSeverities.length === 0 || selectedSeverities.includes(t.severity);
 
       let matchesTime = true;
       if (presetStartMs !== null || (customFromMs !== null && !Number.isNaN(customFromMs)) || (customToMs !== null && !Number.isNaN(customToMs))) {
@@ -335,7 +357,7 @@ export default function ThreatHistoryView() {
       const timeB = parseThreatTimeMs(b) ?? 0;
       return sortOrder === 'desc' ? timeB - timeA : timeA - timeB;
     });
-  }, [threatLogs, searchQuery, sourceIpFilter, severityFilter, timePreset, fromTimestamp, toTimestamp, sortOrder]);
+  }, [threatLogs, searchQuery, sourceIpFilter, selectedSeverities, timePreset, fromTimestamp, toTimestamp, sortOrder]);
 
   // Prune stale selected & expanded IDs when threatLogs change
   useEffect(() => {
@@ -649,10 +671,28 @@ export default function ThreatHistoryView() {
               </div>
             </div>
 
-            <div className="bg-red-500/10 p-3.5 rounded-xl border border-red-500/20 text-center">
-              <div className="text-red-500 font-bold uppercase text-[10px]">Critical / High Events</div>
-              <div className="text-xl font-extrabold text-red-500 mt-0.5 tabular-nums">{criticalHighCount}</div>
-            </div>
+            <button
+              type="button"
+              data-testid="siem-kpi-critical-high"
+              onClick={toggleHighPriorityFilter}
+              aria-pressed={isHighPriorityOnly}
+              title="Toggle High Priority filter (Critical & High severity)"
+              className={`p-3.5 rounded-xl border text-center transition-colors ${
+                isHighPriorityOnly
+                  ? 'bg-red-500/20 border-red-500 ring-1 ring-red-500/40'
+                  : 'bg-red-500/10 border-red-500/20 hover:bg-red-500/15 hover:border-red-500/40'
+              }`}
+            >
+              <div className="text-red-600 dark:text-red-400 font-bold uppercase text-[10px]">
+                Critical / High Events
+              </div>
+              <div className="text-xl font-extrabold text-red-600 dark:text-red-400 mt-0.5 tabular-nums">
+                {criticalHighCount}
+              </div>
+              <div className="text-[10px] font-medium text-red-500/80 dark:text-red-400/80 mt-0.5">
+                {isHighPriorityOnly ? 'Priority Filter Active' : 'Click to Focus'}
+              </div>
+            </button>
 
             <div className="bg-amber-500/10 p-3.5 rounded-xl border border-amber-500/20 text-center">
               <div className="text-amber-500 font-bold uppercase text-[10px]">Top Target Port</div>
@@ -736,14 +776,60 @@ export default function ThreatHistoryView() {
               </div>
             </div>
 
-            {/* Row 2: Severity Filter Pills */}
-            <div className="flex flex-wrap items-center justify-between gap-2 pt-1 border-t border-zinc-200/80 dark:border-zinc-800/80">
-              <div className="flex flex-wrap items-center gap-1.5">
-                <span className="inline-flex items-center gap-1 text-zinc-500 font-semibold mr-1">
+            {/* Row 2: Severity Level Filter (Multi-select + High Priority Focus) */}
+            <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-zinc-200/80 dark:border-zinc-800/80">
+              <div
+                role="group"
+                aria-label="Filter SIEM threats by severity level"
+                className="flex flex-wrap items-center gap-1.5"
+              >
+                <span className="inline-flex items-center gap-1 text-zinc-500 dark:text-zinc-400 font-semibold mr-1 whitespace-nowrap">
                   <Filter size={12} className="text-zinc-400" /> Severity:
                 </span>
-                {SEVERITY_OPTIONS.map((sev) => {
-                  const isActive = severityFilter === sev;
+
+                <button
+                  type="button"
+                  data-testid="siem-sev-all"
+                  aria-pressed={isAllSeverities}
+                  onClick={() => setSelectedSeverities([])}
+                  className={`px-2.5 py-1 rounded-lg font-semibold border transition-colors inline-flex items-center gap-1.5 whitespace-nowrap ${
+                    isAllSeverities
+                      ? 'bg-zinc-900 dark:bg-zinc-100 text-white dark:text-zinc-950 border-zinc-900 dark:border-zinc-100'
+                      : 'bg-white dark:bg-zinc-900 text-zinc-600 dark:text-zinc-400 border-zinc-200 dark:border-zinc-700 hover:bg-zinc-100 dark:hover:bg-zinc-800'
+                  }`}
+                >
+                  <span>All</span>
+                  <span className="font-mono text-[10px] opacity-80 tabular-nums">
+                    ({severityCounts.ALL})
+                  </span>
+                </button>
+
+                <button
+                  type="button"
+                  data-testid="siem-sev-high-priority"
+                  aria-pressed={isHighPriorityOnly}
+                  onClick={toggleHighPriorityFilter}
+                  title="Focus on Critical and High severity security incidents"
+                  className={`px-2.5 py-1 rounded-lg font-semibold border transition-colors inline-flex items-center gap-1.5 whitespace-nowrap ${
+                    isHighPriorityOnly
+                      ? 'bg-red-600 text-white border-red-500 shadow-sm'
+                      : 'bg-red-500/5 text-red-600 dark:text-red-400 border-red-500/25 hover:bg-red-500/15'
+                  }`}
+                >
+                  <ShieldAlert size={11} />
+                  <span>High Priority</span>
+                  <span className="font-mono text-[10px] opacity-85 tabular-nums">
+                    ({criticalHighCount})
+                  </span>
+                </button>
+
+                <span
+                  aria-hidden="true"
+                  className="hidden sm:inline-block h-4 w-px bg-zinc-200 dark:bg-zinc-800 mx-0.5"
+                />
+
+                {SEVERITY_LEVELS.map((sev) => {
+                  const isActive = selectedSeverities.includes(sev);
                   const activeColor =
                     sev === 'Critical'
                       ? 'bg-red-600 text-white border-red-500'
@@ -753,22 +839,35 @@ export default function ThreatHistoryView() {
                       ? 'bg-amber-600 text-white border-amber-500'
                       : sev === 'Low'
                       ? 'bg-sky-600 text-white border-sky-500'
-                      : sev === 'Info'
-                      ? 'bg-emerald-600 text-white border-emerald-500'
-                      : 'bg-zinc-900 dark:bg-zinc-100 text-white dark:text-zinc-950 border-zinc-900 dark:border-zinc-100';
+                      : 'bg-emerald-600 text-white border-emerald-500';
+                  const dotColor =
+                    sev === 'Critical'
+                      ? 'bg-red-500'
+                      : sev === 'High'
+                      ? 'bg-orange-500'
+                      : sev === 'Medium'
+                      ? 'bg-amber-500'
+                      : sev === 'Low'
+                      ? 'bg-sky-500'
+                      : 'bg-emerald-500';
 
                   return (
                     <button
                       key={sev}
                       type="button"
                       data-testid={`siem-sev-${sev.toLowerCase()}`}
-                      onClick={() => setSeverityFilter(sev)}
-                      className={`px-2.5 py-1 rounded-lg font-semibold border transition-colors inline-flex items-center gap-1.5 ${
+                      aria-pressed={isActive}
+                      onClick={() => toggleSeverityLevel(sev)}
+                      className={`px-2.5 py-1 rounded-lg font-semibold border transition-colors inline-flex items-center gap-1.5 whitespace-nowrap ${
                         isActive
                           ? activeColor
-                          : 'bg-white dark:bg-zinc-900 text-zinc-600 dark:text-zinc-400 border-zinc-200 dark:border-zinc-700 hover:bg-zinc-100 dark:hover:bg-zinc-800'
+                          : 'bg-white dark:bg-zinc-900 text-zinc-600 dark:text-zinc-300 border-zinc-200 dark:border-zinc-700 hover:bg-zinc-100 dark:hover:bg-zinc-800'
                       }`}
                     >
+                      <span
+                        aria-hidden="true"
+                        className={`w-1.5 h-1.5 rounded-full ${isActive ? 'bg-white' : dotColor}`}
+                      />
                       <span>{sev}</span>
                       <span className="font-mono text-[10px] opacity-80 tabular-nums">
                         ({severityCounts[sev]})
@@ -779,7 +878,18 @@ export default function ThreatHistoryView() {
               </div>
 
               <div className="flex items-center gap-2">
-                <span data-testid="siem-filter-count" className="text-[11px] font-mono text-zinc-500 dark:text-zinc-400">
+                {selectedSeverities.length > 0 && (
+                  <span
+                    data-testid="siem-active-severity-label"
+                    className="text-[11px] font-semibold text-zinc-600 dark:text-zinc-300 whitespace-nowrap"
+                  >
+                    {selectedSeverities.join(' + ')}
+                  </span>
+                )}
+                <span
+                  data-testid="siem-filter-count"
+                  className="text-[11px] font-mono text-zinc-500 dark:text-zinc-400 tabular-nums whitespace-nowrap"
+                >
                   Showing {filteredThreats.length} of {threatLogs.length}
                 </span>
                 {hasActiveFilters && (
@@ -787,7 +897,7 @@ export default function ThreatHistoryView() {
                     type="button"
                     data-testid="siem-clear-filters-btn"
                     onClick={handleResetFilters}
-                    className="px-2.5 py-1 rounded-lg text-[11px] font-semibold bg-zinc-200/80 dark:bg-zinc-800 hover:bg-zinc-300 dark:hover:bg-zinc-700 text-zinc-700 dark:text-zinc-200 inline-flex items-center gap-1 transition-colors"
+                    className="px-2.5 py-1 rounded-lg text-[11px] font-semibold bg-zinc-200/80 dark:bg-zinc-800 hover:bg-zinc-300 dark:hover:bg-zinc-700 text-zinc-700 dark:text-zinc-200 inline-flex items-center gap-1 transition-colors whitespace-nowrap"
                   >
                     <RotateCcw size={11} /> Clear Filters
                   </button>
