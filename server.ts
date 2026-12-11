@@ -27,6 +27,15 @@ import {
 import { analyzeFileWithMultiService, analyzeUrlWithMultiService, analyzeHashWithMultiService } from "./src/utils/metadefenderService.server.ts";
 import { handleNmapScanRequest } from "./src/utils/nmapEngine.server.ts";
 import { handleNmapVulnAuditRequest } from "./src/utils/nmapVulnAudit.server.ts";
+import {
+  listIocRecords,
+  executeIocLookup,
+  upsertIocRecord,
+  updateIocRecordMeta,
+  deleteIocRecord,
+  detectIocType,
+  refangIndicator,
+} from "./src/utils/iocDatabaseService.server.ts";
 import express from "express";
 import cors from "cors";
 import geoip from "geoip-lite";
@@ -6658,6 +6667,100 @@ Sent automatically by NetSec Port Monitoring Engine.
       res.json(anyrunData);
     } catch (error: any) {
       res.status(500).json({ error: error.message || "Any.Run lookup failed" });
+    }
+  });
+
+  // --- IOC Database Endpoints (Local SQLite + Internet Feeds + Google Search Grounding + Gemini AI) ---
+  app.get("/api/ioc/records", (req, res) => {
+    try {
+      const q = typeof req.query.q === "string" ? req.query.q : undefined;
+      const type = typeof req.query.type === "string" ? req.query.type : undefined;
+      const verdict = typeof req.query.verdict === "string" ? req.query.verdict : undefined;
+      const severity = typeof req.query.severity === "string" ? req.query.severity : undefined;
+      const records = listIocRecords({ q, type, verdict, severity });
+      res.json({ records, count: records.length });
+    } catch (error: any) {
+      res.status(500).json({ error: error?.message || "Failed to fetch IOC database records." });
+    }
+  });
+
+  app.post("/api/ioc/lookup", async (req, res) => {
+    try {
+      const { indicator, type, modes, saveToDatabase } = req.body || {};
+      if (typeof indicator !== "string" || !indicator.trim()) {
+        return res.status(400).json({ error: "Indicator value is required." });
+      }
+      if (indicator.trim().length > 512) {
+        return res.status(400).json({ error: "Indicator exceeds maximum length of 512 characters." });
+      }
+      const response = await executeIocLookup({
+        indicator: indicator.trim(),
+        type: typeof type === "string" ? type : "auto",
+        modes: {
+          internet: modes?.internet !== false,
+          google: modes?.google !== false,
+          ai: modes?.ai !== false,
+        },
+        saveToDatabase: Boolean(saveToDatabase),
+      });
+      res.json(response);
+    } catch (error: any) {
+      const status = typeof error?.statusCode === "number" ? error.statusCode : 500;
+      res.status(status).json({ error: error?.message || "IOC lookup failed." });
+    }
+  });
+
+  app.post("/api/ioc/records", (req, res) => {
+    try {
+      const body = req.body || {};
+      if (typeof body.indicator !== "string" || !body.indicator.trim()) {
+        return res.status(400).json({ error: "Indicator value is required." });
+      }
+      const refanged = refangIndicator(body.indicator);
+      if (!refanged || refanged.length > 512) {
+        return res.status(400).json({ error: "Invalid indicator value." });
+      }
+      const saved = upsertIocRecord({
+        ...body,
+        indicator: refanged,
+        type: body.type || detectIocType(refanged),
+      });
+      res.status(201).json({ record: saved });
+    } catch (error: any) {
+      res.status(400).json({ error: error?.message || "Failed to save IOC record." });
+    }
+  });
+
+  app.patch("/api/ioc/records/:id", (req, res) => {
+    try {
+      const id = String(req.params.id || "").trim();
+      if (!id || id.length > 128) {
+        return res.status(400).json({ error: "Invalid IOC record ID." });
+      }
+      const { notes, verdict, severity, tags } = req.body || {};
+      const updated = updateIocRecordMeta(id, { notes, verdict, severity, tags });
+      if (!updated) {
+        return res.status(404).json({ error: "IOC record not found." });
+      }
+      res.json({ record: updated });
+    } catch (error: any) {
+      res.status(500).json({ error: error?.message || "Failed to update IOC record." });
+    }
+  });
+
+  app.delete("/api/ioc/records/:id", (req, res) => {
+    try {
+      const id = String(req.params.id || "").trim();
+      if (!id || id.length > 128) {
+        return res.status(400).json({ error: "Invalid IOC record ID." });
+      }
+      const deleted = deleteIocRecord(id);
+      if (!deleted) {
+        return res.status(404).json({ error: "IOC record not found." });
+      }
+      res.json({ deleted: true, id });
+    } catch (error: any) {
+      res.status(500).json({ error: error?.message || "Failed to delete IOC record." });
     }
   });
 

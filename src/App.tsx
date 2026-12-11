@@ -36,6 +36,7 @@ import NetworkLatencyWidget from './components/NetworkLatencyWidget';
 import LiveThreatFeedWidget from './components/LiveThreatFeedWidget';
 import ThreatHeatmapWidget from './components/ThreatHeatmapWidget';
 import MetasploitWorkspace from './components/MetasploitWorkspace';
+import IocDatabaseView from './components/IocDatabaseView';
 import DashboardQuickActions, {
   QuickActionResultPanel,
   type QuickActionPanelData,
@@ -105,7 +106,12 @@ function AppContent({
             if (!next.includes('metasploit')) next = [...next, 'metasploit'];
             localStorage.setItem('netsec_migrated_metasploit_v1', '1');
           }
-          if (!migratedGeoMap || !migratedMetasploit) {
+          const migratedIocDb = localStorage.getItem('netsec_migrated_iocdb_v1');
+          if (!migratedIocDb) {
+            if (!next.includes('iocdb')) next = [...next, 'iocdb'];
+            localStorage.setItem('netsec_migrated_iocdb_v1', '1');
+          }
+          if (!migratedGeoMap || !migratedMetasploit || !migratedIocDb) {
             localStorage.setItem('netsec_enabled_tabs', JSON.stringify(next));
           }
           return next;
@@ -114,9 +120,10 @@ function AppContent({
     }
     localStorage.setItem('netsec_migrated_threatgeomap_v1', '1');
     localStorage.setItem('netsec_migrated_metasploit_v1', '1');
+    localStorage.setItem('netsec_migrated_iocdb_v1', '1');
     return [
       'dashboard', 'metadefender', 'secmon', 'threathistory', 'networkmap', 'reportgen',
-      'threatgeomap', 'fingerprint', 'dns', 'ping', 'portscan', 'nmap', 'zmap',
+      'iocdb', 'threatgeomap', 'fingerprint', 'dns', 'ping', 'portscan', 'nmap', 'zmap',
       'nettools', 'webanalysis', 'smtp', 'emailtest', 'webshell', 'vulnscan', 'metasploit',
       'threatintel', 'osint', 'pcap', 'ipcalc', 'wpscan', 'cve', 'password', 'settings'
     ];
@@ -202,7 +209,7 @@ function AppContent({
   const handleResetTabs = () => {
     const defaultTabs = [
       'dashboard', 'metadefender', 'secmon', 'threathistory', 'networkmap', 'reportgen',
-      'threatgeomap', 'fingerprint', 'dns', 'ping', 'portscan', 'nmap', 'zmap',
+      'iocdb', 'threatgeomap', 'fingerprint', 'dns', 'ping', 'portscan', 'nmap', 'zmap',
       'nettools', 'webanalysis', 'smtp', 'emailtest', 'webshell', 'vulnscan', 'metasploit',
       'threatintel', 'osint', 'pcap', 'ipcalc', 'wpscan', 'cve', 'password', 'settings'
     ];
@@ -319,6 +326,7 @@ function AppContent({
     { id: 'cve', name: 'CVE Search', category: 'Vulnerability & Auditing', icon: Database },
 
     // Intelligence & Recon
+    { id: 'iocdb', name: 'IOC Database', category: 'Intelligence & Recon', icon: Database },
     { id: 'threatgeomap', name: 'Global Threat Origin Map', category: 'Intelligence & Recon', icon: MapPin },
     { id: 'osint', name: 'OSINT Intelligence Hub', category: 'Intelligence & Recon', icon: Radar },
     { id: 'threatintel', name: 'Threat Intelligence', category: 'Intelligence & Recon', icon: ShieldCheck },
@@ -939,6 +947,15 @@ function AppContent({
             {activeTab === 'webshell' && <WebshellScanner />}
             {activeTab === 'vulnscan' && <VulnerabilityScanner />}
             {activeTab === 'metasploit' && <MetasploitWorkspace />}
+            {activeTab === 'iocdb' && (
+              <IocDatabaseView
+                initialTarget={globalTarget}
+                onPivotTool={(tool, target) => {
+                  setGlobalTarget(target);
+                  setActiveTab(tool);
+                }}
+              />
+            )}
             {activeTab === 'threatgeomap' && (
               <GlobalThreatOriginMap
                 onPivotTool={(tool, target) => {
