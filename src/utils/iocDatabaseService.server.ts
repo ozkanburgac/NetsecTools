@@ -602,6 +602,26 @@ function normalizeSeverity(raw: unknown): IocSeverity {
   return "Info";
 }
 
+export function sanitizeIocTags(rawTags: unknown): string[] {
+  if (!Array.isArray(rawTags)) return [];
+  const unique = new Set<string>();
+  for (const raw of rawTags) {
+    if (typeof raw !== "string") continue;
+    const cleaned = raw
+      .trim()
+      .toLowerCase()
+      .replace(/[^a-z0-9._:/ -]/g, "")
+      .replace(/\s+/g, "-")
+      .replace(/^-+|-+$/g, "")
+      .slice(0, 32);
+    if (cleaned) {
+      unique.add(cleaned);
+      if (unique.size >= 20) break;
+    }
+  }
+  return Array.from(unique);
+}
+
 function sanitizeHttpUrl(raw: unknown): string | null {
   if (typeof raw !== "string") return null;
   const trimmed = raw.trim();
@@ -655,6 +675,7 @@ export function listIocRecords(filters?: {
   type?: string;
   verdict?: string;
   severity?: string;
+  tag?: string;
 }): IocRecord[] {
   const conditions: string[] = [];
   const params: Record<string, string> = {};
@@ -670,6 +691,13 @@ export function listIocRecords(filters?: {
   if (filters?.severity && filters.severity !== "all") {
     conditions.push("severity = @severity");
     params.severity = normalizeSeverity(filters.severity);
+  }
+  if (filters?.tag && filters.tag !== "all" && filters.tag.trim()) {
+    const cleanTag = sanitizeIocTags([filters.tag])[0];
+    if (cleanTag) {
+      conditions.push("LOWER(tags_json) LIKE @tag");
+      params.tag = `%"${cleanTag}"%`;
+    }
   }
   if (filters?.q && filters.q.trim()) {
     conditions.push(
@@ -719,9 +747,7 @@ export function upsertIocRecord(input: Partial<IocRecord> & { indicator: string 
     mitreTechniques: Array.isArray(input.mitreTechniques)
       ? input.mitreTechniques.map((s) => String(s).trim()).filter(Boolean)
       : existing?.mitreTechniques || [],
-    tags: Array.isArray(input.tags)
-      ? Array.from(new Set(input.tags.map((s) => String(s).trim().toLowerCase()).filter(Boolean)))
-      : existing?.tags || [],
+    tags: Array.isArray(input.tags) ? sanitizeIocTags(input.tags) : existing?.tags || [],
     summary: String(input.summary ?? existing?.summary ?? "").trim(),
     technicalDetails:
       input.technicalDetails && typeof input.technicalDetails === "object"
@@ -770,9 +796,7 @@ export function updateIocRecordMeta(
     notes: patch.notes !== undefined ? String(patch.notes).trim().slice(0, 2000) : current.notes,
     verdict: patch.verdict !== undefined ? normalizeVerdict(patch.verdict) : current.verdict,
     severity: patch.severity !== undefined ? normalizeSeverity(patch.severity) : current.severity,
-    tags: Array.isArray(patch.tags)
-      ? Array.from(new Set(patch.tags.map((t) => String(t).trim().toLowerCase()).filter(Boolean)))
-      : current.tags,
+    tags: Array.isArray(patch.tags) ? sanitizeIocTags(patch.tags) : current.tags,
     updatedAt: new Date().toISOString(),
   };
   return saveIocRecordInternal(updated);
@@ -1671,3 +1695,186 @@ export async function executeIocLookup(params: {
     aiError,
   };
 }
+
+export const MAX_BATCH_INDICATORS = 25;
+const BATCH_LOOKUP_CONCURRENCY = 3;
+
+export interface IocBatchItemResult {
+  input: string;
+  normalizedIndicator: string;
+  status: "ok" | "error";
+  lookup?: IocLookupResponse;
+  error?: string;
+}
+
+export interface IocBatchLookupResponse {
+  queriedAt: string;
+  durationMs: number;
+  modesExecuted: IocQueryModes;
+  totalRequested: number;
+  totalProcessed: number;
+  duplicatesRemoved: number;
+  truncatedCount: number;
+  summary: {
+    succeeded: number;
+    failed: number;
+    malicious: number;
+    suspicious: number;
+    benign: number;
+    unknown: number;
+  };
+  results: IocBatchItemResult[];
+}
+
+export async function executeBatchIocLookup(params: {
+  indicators: string[];
+  modes?: Partial<IocQueryModes>;
+  saveToDatabase?: boolean;
+}): Promise<IocBatchLookupResponse> {
+  const startedAt = Date.now();
+  const rawList = Array.isArray(params.indicators) ? params.indicators : [];
+
+  const modes: IocQueryModes = {
+    internet: params.modes?.internet !== false,
+    google: params.modes?.google !== false,
+    ai: params.modes?.ai !== false,
+  };
+
+  if (!modes.internet && !modes.google && !modes.ai) {
+    const err: any = new Error("Enable at least one query source (Internet, Google Search, or AI).");
+    err.statusCode = 400;
+    throw err;
+  }
+
+  // Normalize, refang, and deduplicate while preserving input order
+  const uniqueItems: Array<{ raw: string; normalizedKey: string }> = [];
+  const seenKeys = new Set<string>();
+  let duplicatesRemoved = 0;
+
+  for (const item of rawList) {
+    if (typeof item !== "string") continue;
+    const trimmed = item.trim();
+    if (!trimmed) continue;
+    const refanged = refangIndicator(trimmed);
+    if (!refanged) continue;
+    const detectedType = detectIocType(refanged);
+    const key = normalizeIndicatorKey(refanged, detectedType);
+    if (seenKeys.has(key)) {
+      duplicatesRemoved++;
+      continue;
+    }
+    seenKeys.add(key);
+    uniqueItems.push({ raw: trimmed, normalizedKey: key });
+  }
+
+  if (uniqueItems.length === 0) {
+    const err: any = new Error("Provide at least one valid indicator to query.");
+    err.statusCode = 400;
+    throw err;
+  }
+
+  const truncatedCount = Math.max(0, uniqueItems.length - MAX_BATCH_INDICATORS);
+  const itemsToProcess = uniqueItems.slice(0, MAX_BATCH_INDICATORS);
+
+  // Bounded concurrency worker pool preserving index order
+  const results: IocBatchItemResult[] = new Array(itemsToProcess.length);
+  let cursor = 0;
+
+  const worker = async () => {
+    while (cursor < itemsToProcess.length) {
+      const idx = cursor++;
+      const entry = itemsToProcess[idx];
+
+      if (entry.raw.length > 512) {
+        results[idx] = {
+          input: entry.raw.slice(0, 120),
+          normalizedIndicator: entry.normalizedKey.slice(0, 120),
+          status: "error",
+          error: "Indicator exceeds maximum length of 512 characters.",
+        };
+        continue;
+      }
+
+      try {
+        const lookup = await executeIocLookup({
+          indicator: entry.raw,
+          type: "auto",
+          modes,
+          saveToDatabase: Boolean(params.saveToDatabase),
+        });
+        results[idx] = {
+          input: entry.raw,
+          normalizedIndicator: lookup.normalizedIndicator,
+          status: "ok",
+          lookup,
+        };
+      } catch (err: any) {
+        results[idx] = {
+          input: entry.raw,
+          normalizedIndicator: entry.normalizedKey,
+          status: "error",
+          error: String(err?.message || "IOC lookup failed."),
+        };
+      }
+    }
+  };
+
+  const workerCount = Math.min(BATCH_LOOKUP_CONCURRENCY, itemsToProcess.length);
+  await Promise.all(Array.from({ length: workerCount }, () => worker()));
+
+  const summary = {
+    succeeded: 0,
+    failed: 0,
+    malicious: 0,
+    suspicious: 0,
+    benign: 0,
+    unknown: 0,
+  };
+
+  for (const r of results) {
+    if (r.status === "ok" && r.lookup) {
+      summary.succeeded++;
+      const v = r.lookup.result.verdict;
+      if (v === "Malicious") summary.malicious++;
+      else if (v === "Suspicious") summary.suspicious++;
+      else if (v === "Benign") summary.benign++;
+      else summary.unknown++;
+    } else {
+      summary.failed++;
+    }
+  }
+
+  return {
+    queriedAt: new Date().toISOString(),
+    durationMs: Date.now() - startedAt,
+    modesExecuted: modes,
+    totalRequested: rawList.length,
+    totalProcessed: itemsToProcess.length,
+    duplicatesRemoved,
+    truncatedCount,
+    summary,
+    results,
+  };
+}
+
+export function upsertIocRecordsBatch(recordsInput: Array<Partial<IocRecord> & { indicator: string }>): IocRecord[] {
+  const limited = recordsInput.slice(0, MAX_BATCH_INDICATORS);
+  const saved: IocRecord[] = [];
+  const runTx = db.transaction((items: Array<Partial<IocRecord> & { indicator: string }>) => {
+    for (const item of items) {
+      if (typeof item?.indicator !== "string") continue;
+      const refanged = refangIndicator(item.indicator);
+      if (!refanged || refanged.length > 512) continue;
+      saved.push(
+        upsertIocRecord({
+          ...item,
+          indicator: refanged,
+          type: item.type || detectIocType(refanged),
+        })
+      );
+    }
+  });
+  runTx(limited);
+  return saved;
+}
+

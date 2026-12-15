@@ -10,6 +10,7 @@ import {
   Eye,
   Globe,
   Info,
+  Layers,
   Loader2,
   Plus,
   RefreshCw,
@@ -19,11 +20,21 @@ import {
   ShieldAlert,
   ShieldCheck,
   Sparkles,
+  Tag,
   Trash2,
   X,
 } from 'lucide-react';
 import { clsx } from 'clsx';
 import { useToast } from './Toast';
+import IocBatchQuerySection, {
+  type BatchIocLookupResponse,
+  type IocBatchLookupResponse,
+} from './IocBatchQuerySection';
+import IocTagEditor, {
+  ASSIGNABLE_SEVERITIES,
+  SeverityLevelSelector,
+  type AssignableSeverity,
+} from './IocTagEditor';
 
 export type IocType = 'ip' | 'domain' | 'url' | 'hash' | 'cve' | 'email';
 export type IocVerdict = 'Malicious' | 'Suspicious' | 'Benign' | 'Unknown';
@@ -175,6 +186,7 @@ export default function IocDatabaseView({ initialTarget, onPivotTool }: IocDatab
   const { showToast } = useToast();
 
   // Query Console State
+  const [queryMode, setQueryMode] = useState<'single' | 'batch'>('single');
   const [queryInput, setQueryInput] = useState(initialTarget || '');
   const [useInternet, setUseInternet] = useState(true);
   const [useGoogle, setUseGoogle] = useState(true);
@@ -184,27 +196,42 @@ export default function IocDatabaseView({ initialTarget, onPivotTool }: IocDatab
   const [lookupError, setLookupError] = useState<string | null>(null);
   const [isSavingLookup, setIsSavingLookup] = useState(false);
 
+  // Batch Query State
+  const [batchText, setBatchText] = useState('');
+  const [uploadedFileName, setUploadedFileName] = useState<string | null>(null);
+  const [batchAutoSave, setBatchAutoSave] = useState(false);
+  const [isBatchQuerying, setIsBatchQuerying] = useState(false);
+  const [batchResult, setBatchResult] = useState<IocBatchLookupResponse | null>(null);
+  const [batchError, setBatchError] = useState<string | null>(null);
+  const [isSavingBatchAll, setIsSavingBatchAll] = useState(false);
+  const [savingBatchRowKey, setSavingBatchRowKey] = useState<string | null>(null);
+
   // Known IOC Database Directory State
   const [records, setRecords] = useState<IocRecord[]>([]);
   const [loadingRecords, setLoadingRecords] = useState(true);
   const [dbSearch, setDbSearch] = useState('');
   const [typeFilter, setTypeFilter] = useState<'all' | IocType>('all');
   const [verdictFilter, setVerdictFilter] = useState<'all' | IocVerdict>('all');
+  const [severityFilter, setSeverityFilter] = useState<'all' | AssignableSeverity>('all');
+  const [tagFilter, setTagFilter] = useState<string>('all');
   const [defangDisplay, setDefangDisplay] = useState(false);
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
+  const [updatingRowSeverityId, setUpdatingRowSeverityId] = useState<string | null>(null);
 
   // Selected IOC Detail Modal State
   const [selectedRecord, setSelectedRecord] = useState<IocRecord | null>(null);
+  const [severityDraft, setSeverityDraft] = useState<IocSeverity>('Medium');
+  const [tagsDraft, setTagsDraft] = useState<string[]>([]);
   const [notesDraft, setNotesDraft] = useState('');
   const [savingNotes, setSavingNotes] = useState(false);
 
-  // Add Manual IOC Form State
+  // Add Custom Indicator Form State
   const [isAddOpen, setIsAddOpen] = useState(false);
   const [newIndicator, setNewIndicator] = useState('');
   const [newVerdict, setNewVerdict] = useState<IocVerdict>('Suspicious');
-  const [newSeverity, setNewSeverity] = useState<IocSeverity>('Medium');
+  const [newSeverity, setNewSeverity] = useState<AssignableSeverity>('Medium');
   const [newMalwareFamily, setNewMalwareFamily] = useState('');
-  const [newTags, setNewTags] = useState('');
+  const [newCustomTags, setNewCustomTags] = useState<string[]>([]);
   const [newSummary, setNewSummary] = useState('');
   const [savingManual, setSavingManual] = useState(false);
 
@@ -315,6 +342,161 @@ export default function IocDatabaseView({ initialTarget, onPivotTool }: IocDatab
     }
   };
 
+  const handleRunBatchLookup = async (indicators: string[]) => {
+    if (!indicators.length || isBatchQuerying) return;
+    if (!useInternet && !useGoogle && !useAi) {
+      setBatchError('Enable at least one query source (Internet, Google Search, or AI).');
+      return;
+    }
+
+    setIsBatchQuerying(true);
+    setBatchError(null);
+    try {
+      const resp = await fetch('/api/ioc/lookup/batch', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          indicators,
+          modes: {
+            internet: useInternet,
+            google: useGoogle,
+            ai: useAi,
+          },
+          saveToDatabase: batchAutoSave,
+        }),
+      });
+      const data = await resp.json();
+      if (!resp.ok) {
+        throw new Error(data?.error || 'Batch IOC lookup failed');
+      }
+      const batchResp = data as IocBatchLookupResponse;
+      setBatchResult(batchResp);
+
+      if (batchAutoSave) {
+        const savedRecords = batchResp.results
+          .filter((item) => item.status === 'ok' && item.lookup)
+          .map((item) => item.lookup!.result as IocRecord);
+        if (savedRecords.length > 0) {
+          setRecords((prev) => {
+            const byIndicator = new Map<string, IocRecord>();
+            for (const rec of savedRecords) byIndicator.set(rec.indicator, rec);
+            const remaining = prev.filter((r) => !byIndicator.has(r.indicator));
+            return [...savedRecords, ...remaining];
+          });
+        }
+      }
+
+      showToast(
+        `Batch completed: ${batchResp.summary.succeeded}/${batchResp.totalProcessed} succeeded (${batchResp.summary.malicious} malicious, ${batchResp.summary.suspicious} suspicious).`,
+        'success'
+      );
+    } catch (err: any) {
+      const msg = err?.message || 'Batch IOC lookup failed.';
+      setBatchError(msg);
+      showToast(msg, 'error');
+    } finally {
+      setIsBatchQuerying(false);
+    }
+  };
+
+  const handleSaveBatchSingleResult = async (lookup: BatchIocLookupResponse) => {
+    if (savingBatchRowKey) return;
+    setSavingBatchRowKey(lookup.normalizedIndicator);
+    try {
+      const resp = await fetch('/api/ioc/records', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(lookup.result),
+      });
+      const data = await resp.json();
+      if (!resp.ok) throw new Error(data?.error || 'Failed to save IOC');
+      const saved: IocRecord = data.record;
+
+      setRecords((prev) => [
+        saved,
+        ...prev.filter((r) => r.id !== saved.id && r.indicator !== saved.indicator),
+      ]);
+      setBatchResult((prev) =>
+        prev
+          ? {
+              ...prev,
+              results: prev.results.map((item) =>
+                item.status === 'ok' && item.lookup?.normalizedIndicator === lookup.normalizedIndicator
+                  ? {
+                      ...item,
+                      lookup: {
+                        ...item.lookup,
+                        matchedInDatabase: true,
+                        databaseRecordId: saved.id,
+                        result: saved,
+                      },
+                    }
+                  : item
+              ),
+            }
+          : prev
+      );
+      showToast(`Saved "${saved.indicator}" to IOC Database.`, 'success');
+    } catch (err: any) {
+      showToast(err?.message || 'Failed to save IOC record.', 'error');
+    } finally {
+      setSavingBatchRowKey(null);
+    }
+  };
+
+  const handleSaveAllBatchResults = async () => {
+    if (!batchResult || isSavingBatchAll) return;
+    const toSave = batchResult.results
+      .filter((item) => item.status === 'ok' && item.lookup)
+      .map((item) => item.lookup!.result);
+    if (toSave.length === 0) return;
+
+    setIsSavingBatchAll(true);
+    try {
+      const resp = await fetch('/api/ioc/records/batch', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ records: toSave }),
+      });
+      const data = await resp.json();
+      if (!resp.ok) throw new Error(data?.error || 'Failed to save batch IOC records');
+      const savedList: IocRecord[] = Array.isArray(data.records) ? data.records : [];
+      const savedByIndicator = new Map<string, IocRecord>();
+      for (const s of savedList) savedByIndicator.set(s.indicator, s);
+
+      setRecords((prev) => {
+        const remaining = prev.filter((r) => !savedByIndicator.has(r.indicator));
+        return [...savedList, ...remaining];
+      });
+      setBatchResult((prev) =>
+        prev
+          ? {
+              ...prev,
+              results: prev.results.map((item) => {
+                if (item.status !== 'ok' || !item.lookup) return item;
+                const saved = savedByIndicator.get(item.lookup.result.indicator);
+                if (!saved) return item;
+                return {
+                  ...item,
+                  lookup: {
+                    ...item.lookup,
+                    matchedInDatabase: true,
+                    databaseRecordId: saved.id,
+                    result: saved,
+                  },
+                };
+              }),
+            }
+          : prev
+      );
+      showToast(`Saved ${savedList.length} indicator(s) to IOC Database.`, 'success');
+    } catch (err: any) {
+      showToast(err?.message || 'Failed to save batch IOC records.', 'error');
+    } finally {
+      setIsSavingBatchAll(false);
+    }
+  };
+
   const handleManualAdd = async (e: React.FormEvent) => {
     e.preventDefault();
     const cleaned = newIndicator.trim();
@@ -331,18 +513,15 @@ export default function IocDatabaseView({ initialTarget, onPivotTool }: IocDatab
           confidence: newVerdict === 'Malicious' ? 85 : newVerdict === 'Suspicious' ? 70 : 90,
           malwareFamily: newMalwareFamily.trim() || 'None',
           threatActor: 'Analyst Submitted',
-          tags: newTags
-            .split(',')
-            .map((t) => t.trim())
-            .filter(Boolean),
+          tags: newCustomTags,
           summary:
-            newSummary.trim() || `Manually added indicator (${newVerdict} · ${newSeverity}).`,
+            newSummary.trim() || `Custom indicator (${newVerdict} · ${newSeverity}).`,
           sources: [
             {
               name: 'Analyst Submission',
               channel: 'Local DB',
               status: newVerdict === 'Benign' ? 'clean' : 'hit',
-              summary: 'Added manually via IOC Database console.',
+              summary: 'Added as a custom indicator via IOC Database console.',
             },
           ],
         }),
@@ -353,14 +532,40 @@ export default function IocDatabaseView({ initialTarget, onPivotTool }: IocDatab
       setRecords((prev) => [saved, ...prev.filter((r) => r.id !== saved.id)]);
       setNewIndicator('');
       setNewMalwareFamily('');
-      setNewTags('');
+      setNewCustomTags([]);
+      setNewSeverity('Medium');
       setNewSummary('');
       setIsAddOpen(false);
-      showToast(`Added "${saved.indicator}" to IOC Database.`, 'success');
+      showToast(`Added custom indicator "${saved.indicator}" (${saved.severity}).`, 'success');
     } catch (err: any) {
       showToast(err?.message || 'Failed to add IOC record.', 'error');
     } finally {
       setSavingManual(false);
+    }
+  };
+
+  const handleInlineSeverityChange = async (record: IocRecord, nextSeverity: AssignableSeverity) => {
+    if (updatingRowSeverityId || record.severity === nextSeverity) return;
+    setUpdatingRowSeverityId(record.id);
+    try {
+      const resp = await fetch(`/api/ioc/records/${encodeURIComponent(record.id)}`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ severity: nextSeverity }),
+      });
+      const data = await resp.json();
+      if (!resp.ok) throw new Error(data?.error || 'Failed to update severity');
+      const updated: IocRecord = data.record;
+      setRecords((prev) => prev.map((r) => (r.id === updated.id ? updated : r)));
+      if (selectedRecord?.id === updated.id) {
+        setSelectedRecord(updated);
+        setSeverityDraft(updated.severity);
+      }
+      showToast(`Severity for "${updated.indicator}" set to ${updated.severity}.`, 'success');
+    } catch (err: any) {
+      showToast(err?.message || 'Failed to update severity level.', 'error');
+    } finally {
+      setUpdatingRowSeverityId(null);
     }
   };
 
@@ -387,16 +592,23 @@ export default function IocDatabaseView({ initialTarget, onPivotTool }: IocDatab
       const resp = await fetch(`/api/ioc/records/${encodeURIComponent(selectedRecord.id)}`, {
         method: 'PATCH',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ notes: notesDraft }),
+        body: JSON.stringify({
+          severity: severityDraft,
+          tags: tagsDraft,
+          notes: notesDraft,
+        }),
       });
       const data = await resp.json();
-      if (!resp.ok) throw new Error(data?.error || 'Failed to save notes');
+      if (!resp.ok) throw new Error(data?.error || 'Failed to save changes');
       const updated: IocRecord = data.record;
       setSelectedRecord(updated);
+      setSeverityDraft(updated.severity);
+      setTagsDraft(updated.tags || []);
+      setNotesDraft(updated.notes || '');
       setRecords((prev) => prev.map((r) => (r.id === updated.id ? updated : r)));
-      showToast('Analyst notes saved.', 'success');
+      showToast('Indicator severity, tags, and notes saved.', 'success');
     } catch (err: any) {
-      showToast(err?.message || 'Failed to save notes.', 'error');
+      showToast(err?.message || 'Failed to save indicator changes.', 'error');
     } finally {
       setSavingNotes(false);
     }
@@ -442,11 +654,28 @@ export default function IocDatabaseView({ initialTarget, onPivotTool }: IocDatab
     return { total: records.length, malicious, suspicious, benign };
   }, [records]);
 
+  const tagCounts = useMemo(() => {
+    const counts = new Map<string, number>();
+    for (const r of records) {
+      for (const t of r.tags || []) {
+        const clean = t.trim().toLowerCase();
+        if (clean) counts.set(clean, (counts.get(clean) || 0) + 1);
+      }
+    }
+    return Array.from(counts.entries()).sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]));
+  }, [records]);
+
+  const allKnownTags = useMemo(() => tagCounts.map(([t]) => t), [tagCounts]);
+
   const filteredRecords = useMemo(() => {
     const q = dbSearch.trim().toLowerCase();
     return records.filter((r) => {
       if (typeFilter !== 'all' && r.type !== typeFilter) return false;
       if (verdictFilter !== 'all' && r.verdict !== verdictFilter) return false;
+      if (severityFilter !== 'all' && r.severity !== severityFilter) return false;
+      if (tagFilter !== 'all' && !(r.tags || []).some((t) => t.toLowerCase() === tagFilter)) {
+        return false;
+      }
       if (!q) return true;
       return (
         r.indicator.toLowerCase().includes(q) ||
@@ -457,10 +686,12 @@ export default function IocDatabaseView({ initialTarget, onPivotTool }: IocDatab
         r.notes.toLowerCase().includes(q)
       );
     });
-  }, [records, dbSearch, typeFilter, verdictFilter]);
+  }, [records, dbSearch, typeFilter, verdictFilter, severityFilter, tagFilter]);
 
   const openInspector = (rec: IocRecord) => {
     setSelectedRecord(rec);
+    setSeverityDraft(rec.severity);
+    setTagsDraft(rec.tags ? [...rec.tags] : []);
     setNotesDraft(rec.notes || '');
   };
 
@@ -487,7 +718,7 @@ export default function IocDatabaseView({ initialTarget, onPivotTool }: IocDatab
               className="px-3 py-1.5 rounded-xl bg-zinc-100 dark:bg-zinc-800 hover:bg-zinc-200 dark:hover:bg-zinc-700 border border-zinc-200 dark:border-zinc-700 text-xs font-semibold text-zinc-800 dark:text-zinc-200 inline-flex items-center gap-1.5 transition-colors whitespace-nowrap"
             >
               <Plus size={13} />
-              Add Known IOC
+              Add Custom IOC
             </button>
             <button
               type="button"
@@ -502,115 +733,176 @@ export default function IocDatabaseView({ initialTarget, onPivotTool }: IocDatab
           </div>
         </div>
 
-        {/* Search Input + Query Channel Controls */}
-        <form
-          onSubmit={(e) => {
-            e.preventDefault();
-            handleRunLookup();
-          }}
-          className="space-y-3"
-        >
-          <div className="flex flex-col sm:flex-row gap-2.5">
-            <div className="relative flex-1">
-              <Search
-                size={15}
-                className="absolute left-3.5 top-1/2 -translate-y-1/2 text-zinc-400 pointer-events-none"
-              />
-              <input
-                type="text"
-                data-testid="ioc-query-input"
-                value={queryInput}
-                onChange={(e) => {
-                  setQueryInput(e.target.value);
-                  if (lookupError) setLookupError(null);
-                }}
-                placeholder="Enter IP, domain, URL, MD5/SHA256 hash, CVE-YYYY-NNNN, or defanged IOC (e.g. 185[.]220[.]101[.]5)..."
-                className="w-full pl-10 pr-24 py-2.5 rounded-xl bg-zinc-50 dark:bg-zinc-950 border border-zinc-200 dark:border-zinc-700 text-xs font-mono text-zinc-900 dark:text-zinc-100 placeholder:font-sans placeholder:text-zinc-400 focus:outline-none focus:ring-2 focus:ring-emerald-500/50 focus:border-emerald-500"
-              />
-              {detectedInputType && (
-                <span
-                  data-testid="ioc-detected-type-badge"
-                  className="absolute right-2.5 top-1/2 -translate-y-1/2 px-2 py-0.5 rounded-md bg-zinc-200/80 dark:bg-zinc-800 text-[10px] font-mono font-semibold uppercase text-zinc-600 dark:text-zinc-300"
-                >
-                  {detectedInputType}
-                </span>
-              )}
-            </div>
-
+        {/* Mode Switcher + Shared Query Sources */}
+        <div className="flex flex-wrap items-center justify-between gap-3 text-xs">
+          <div
+            role="tablist"
+            aria-label="IOC query mode"
+            className="inline-flex items-center gap-1 p-1 rounded-xl bg-zinc-100 dark:bg-zinc-950 border border-zinc-200 dark:border-zinc-800"
+          >
             <button
-              type="submit"
-              data-testid="ioc-run-lookup-btn"
-              disabled={isQuerying}
-              className="px-5 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 disabled:opacity-55 text-white text-xs font-semibold inline-flex items-center justify-center gap-2 transition-colors whitespace-nowrap shrink-0"
-            >
-              {isQuerying ? (
-                <>
-                  <Loader2 size={14} className="animate-spin" />
-                  Investigating...
-                </>
-              ) : (
-                <>
-                  <Search size={14} />
-                  Investigate IOC
-                </>
+              type="button"
+              role="tab"
+              aria-selected={queryMode === 'single'}
+              data-testid="ioc-query-mode-single"
+              onClick={() => setQueryMode('single')}
+              className={clsx(
+                'px-3 py-1.5 rounded-lg text-xs font-medium inline-flex items-center gap-1.5 transition-colors whitespace-nowrap shrink-0',
+                queryMode === 'single'
+                  ? 'bg-white dark:bg-zinc-800 text-zinc-900 dark:text-zinc-100 shadow-xs'
+                  : 'text-zinc-500 hover:text-zinc-800 dark:hover:text-zinc-200'
               )}
+            >
+              <Search size={13} />
+              Single Lookup
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={queryMode === 'batch'}
+              data-testid="ioc-query-mode-batch"
+              onClick={() => setQueryMode('batch')}
+              className={clsx(
+                'px-3 py-1.5 rounded-lg text-xs font-medium inline-flex items-center gap-1.5 transition-colors whitespace-nowrap shrink-0',
+                queryMode === 'batch'
+                  ? 'bg-white dark:bg-zinc-800 text-zinc-900 dark:text-zinc-100 shadow-xs'
+                  : 'text-zinc-500 hover:text-zinc-800 dark:hover:text-zinc-200'
+              )}
+            >
+              <Layers size={13} />
+              Batch Paste / Upload
             </button>
           </div>
 
-          {/* Engine Toggles & Quick Sample Indicators */}
-          <div className="flex flex-wrap items-center justify-between gap-3 text-xs">
-            <div className="flex flex-wrap items-center gap-2" role="group" aria-label="Query sources">
-              <span className="text-[11px] font-semibold text-zinc-500 dark:text-zinc-400 whitespace-nowrap">
-                Query Sources:
-              </span>
-              <button
-                type="button"
-                data-testid="ioc-mode-internet"
-                aria-pressed={useInternet}
-                onClick={() => setUseInternet((prev) => !prev)}
-                className={clsx(
-                  'px-2.5 py-1 rounded-lg border text-[11px] font-medium inline-flex items-center gap-1.5 transition-colors whitespace-nowrap',
-                  useInternet
-                    ? 'bg-emerald-500/12 border-emerald-500/35 text-emerald-700 dark:text-emerald-300'
-                    : 'bg-zinc-50 dark:bg-zinc-950 border-zinc-200 dark:border-zinc-800 text-zinc-500'
+          <div className="flex flex-wrap items-center gap-2" role="group" aria-label="Query sources">
+            <span className="text-[11px] font-semibold text-zinc-500 dark:text-zinc-400 whitespace-nowrap">
+              Query Sources:
+            </span>
+            <button
+              type="button"
+              data-testid="ioc-mode-internet"
+              aria-pressed={useInternet}
+              onClick={() => setUseInternet((prev) => !prev)}
+              className={clsx(
+                'px-2.5 py-1 rounded-lg border text-[11px] font-medium inline-flex items-center gap-1.5 transition-colors whitespace-nowrap',
+                useInternet
+                  ? 'bg-emerald-500/12 border-emerald-500/35 text-emerald-700 dark:text-emerald-300'
+                  : 'bg-zinc-50 dark:bg-zinc-950 border-zinc-200 dark:border-zinc-800 text-zinc-500'
+              )}
+            >
+              <Globe size={12} />
+              Internet Feeds
+            </button>
+            <button
+              type="button"
+              data-testid="ioc-mode-google"
+              aria-pressed={useGoogle}
+              onClick={() => setUseGoogle((prev) => !prev)}
+              className={clsx(
+                'px-2.5 py-1 rounded-lg border text-[11px] font-medium inline-flex items-center gap-1.5 transition-colors whitespace-nowrap',
+                useGoogle
+                  ? 'bg-sky-500/12 border-sky-500/35 text-sky-700 dark:text-sky-300'
+                  : 'bg-zinc-50 dark:bg-zinc-950 border-zinc-200 dark:border-zinc-800 text-zinc-500'
+              )}
+            >
+              <Search size={12} />
+              Google Search
+            </button>
+            <button
+              type="button"
+              data-testid="ioc-mode-ai"
+              aria-pressed={useAi}
+              onClick={() => setUseAi((prev) => !prev)}
+              className={clsx(
+                'px-2.5 py-1 rounded-lg border text-[11px] font-medium inline-flex items-center gap-1.5 transition-colors whitespace-nowrap',
+                useAi
+                  ? 'bg-purple-500/12 border-purple-500/35 text-purple-700 dark:text-purple-300'
+                  : 'bg-zinc-50 dark:bg-zinc-950 border-zinc-200 dark:border-zinc-800 text-zinc-500'
+              )}
+            >
+              <Sparkles size={12} />
+              AI Analysis
+            </button>
+          </div>
+        </div>
+
+        {/* Single Lookup Form OR Batch Upload / Multi-line Paste Section */}
+        {queryMode === 'single' ? (
+          <form
+            onSubmit={(e) => {
+              e.preventDefault();
+              handleRunLookup();
+            }}
+            className="space-y-3"
+          >
+            <div className="flex flex-col sm:flex-row gap-2.5">
+              <div className="relative flex-1">
+                <Search
+                  size={15}
+                  className="absolute left-3.5 top-1/2 -translate-y-1/2 text-zinc-400 pointer-events-none"
+                />
+                <input
+                  type="text"
+                  data-testid="ioc-query-input"
+                  value={queryInput}
+                  onChange={(e) => {
+                    setQueryInput(e.target.value);
+                    if (lookupError) setLookupError(null);
+                  }}
+                  onPaste={(e) => {
+                    const pasted = e.clipboardData.getData('text');
+                    if (pasted && /\r?\n/.test(pasted.trim())) {
+                      const nonEmptyLines = pasted
+                        .split(/\r?\n/)
+                        .map((l) => l.trim())
+                        .filter(Boolean);
+                      if (nonEmptyLines.length > 1) {
+                        e.preventDefault();
+                        setBatchText(pasted);
+                        setUploadedFileName(null);
+                        setQueryMode('batch');
+                        showToast(
+                          `Detected ${nonEmptyLines.length} lines — switched to Batch Query mode.`,
+                          'info'
+                        );
+                      }
+                    }
+                  }}
+                  placeholder="Enter IP, domain, URL, MD5/SHA256 hash, CVE-YYYY-NNNN, or paste multiple lines for batch query..."
+                  className="w-full pl-10 pr-24 py-2.5 rounded-xl bg-zinc-50 dark:bg-zinc-950 border border-zinc-200 dark:border-zinc-700 text-xs font-mono text-zinc-900 dark:text-zinc-100 placeholder:font-sans placeholder:text-zinc-400 focus:outline-none focus:ring-2 focus:ring-emerald-500/50 focus:border-emerald-500"
+                />
+                {detectedInputType && (
+                  <span
+                    data-testid="ioc-detected-type-badge"
+                    className="absolute right-2.5 top-1/2 -translate-y-1/2 px-2 py-0.5 rounded-md bg-zinc-200/80 dark:bg-zinc-800 text-[10px] font-mono font-semibold uppercase text-zinc-600 dark:text-zinc-300"
+                  >
+                    {detectedInputType}
+                  </span>
                 )}
-              >
-                <Globe size={12} />
-                Internet Feeds
-              </button>
+              </div>
+
               <button
-                type="button"
-                data-testid="ioc-mode-google"
-                aria-pressed={useGoogle}
-                onClick={() => setUseGoogle((prev) => !prev)}
-                className={clsx(
-                  'px-2.5 py-1 rounded-lg border text-[11px] font-medium inline-flex items-center gap-1.5 transition-colors whitespace-nowrap',
-                  useGoogle
-                    ? 'bg-sky-500/12 border-sky-500/35 text-sky-700 dark:text-sky-300'
-                    : 'bg-zinc-50 dark:bg-zinc-950 border-zinc-200 dark:border-zinc-800 text-zinc-500'
-                )}
+                type="submit"
+                data-testid="ioc-run-lookup-btn"
+                disabled={isQuerying}
+                className="px-5 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 disabled:opacity-55 text-white text-xs font-semibold inline-flex items-center justify-center gap-2 transition-colors whitespace-nowrap shrink-0"
               >
-                <Search size={12} />
-                Google Search
-              </button>
-              <button
-                type="button"
-                data-testid="ioc-mode-ai"
-                aria-pressed={useAi}
-                onClick={() => setUseAi((prev) => !prev)}
-                className={clsx(
-                  'px-2.5 py-1 rounded-lg border text-[11px] font-medium inline-flex items-center gap-1.5 transition-colors whitespace-nowrap',
-                  useAi
-                    ? 'bg-purple-500/12 border-purple-500/35 text-purple-700 dark:text-purple-300'
-                    : 'bg-zinc-50 dark:bg-zinc-950 border-zinc-200 dark:border-zinc-800 text-zinc-500'
+                {isQuerying ? (
+                  <>
+                    <Loader2 size={14} className="animate-spin" />
+                    Investigating...
+                  </>
+                ) : (
+                  <>
+                    <Search size={14} />
+                    Investigate IOC
+                  </>
                 )}
-              >
-                <Sparkles size={12} />
-                AI Analysis
               </button>
             </div>
 
-            <div className="flex flex-wrap items-center gap-1.5">
+            {/* Quick Sample Indicators */}
+            <div className="flex flex-wrap items-center gap-1.5 text-xs">
               <span className="text-[11px] text-zinc-400 whitespace-nowrap">Try:</span>
               {QUICK_SAMPLE_IOCS.map((sample) => (
                 <button
@@ -625,18 +917,42 @@ export default function IocDatabaseView({ initialTarget, onPivotTool }: IocDatab
                 </button>
               ))}
             </div>
-          </div>
 
-          {lookupError && (
-            <div
-              role="alert"
-              className="px-3 py-2 rounded-xl bg-red-500/10 border border-red-500/30 text-xs text-red-600 dark:text-red-400 flex items-center gap-2"
-            >
-              <AlertTriangle size={14} className="shrink-0" />
-              <span>{lookupError}</span>
-            </div>
-          )}
-        </form>
+            {lookupError && (
+              <div
+                role="alert"
+                className="px-3 py-2 rounded-xl bg-red-500/10 border border-red-500/30 text-xs text-red-600 dark:text-red-400 flex items-center gap-2"
+              >
+                <AlertTriangle size={14} className="shrink-0" />
+                <span>{lookupError}</span>
+              </div>
+            )}
+          </form>
+        ) : (
+          <IocBatchQuerySection
+            batchText={batchText}
+            onBatchTextChange={(next) => {
+              setBatchText(next);
+              if (batchError) setBatchError(null);
+            }}
+            uploadedFileName={uploadedFileName}
+            onUploadedFileNameChange={setUploadedFileName}
+            autoSaveToDb={batchAutoSave}
+            onAutoSaveToDbChange={setBatchAutoSave}
+            isRunning={isBatchQuerying}
+            batchError={batchError}
+            batchResult={batchResult}
+            defangDisplay={defangDisplay}
+            isSavingAll={isSavingBatchAll}
+            savingRowKey={savingBatchRowKey}
+            onRunBatch={handleRunBatchLookup}
+            onClearBatchResult={() => setBatchResult(null)}
+            onInspectLookup={(lookup) => setLookupResult(lookup as IocLookupResponse)}
+            onSaveSingleResult={handleSaveBatchSingleResult}
+            onSaveAllResults={handleSaveAllBatchResults}
+            onToast={showToast}
+          />
+        )}
 
         {/* Live Lookup Result Dossier */}
         {lookupResult && (
@@ -943,86 +1259,126 @@ export default function IocDatabaseView({ initialTarget, onPivotTool }: IocDatab
           </div>
         )}
 
-        {/* Collapsible Manual Add IOC Form */}
+        {/* Collapsible Add Custom Indicator Form */}
         {isAddOpen && (
           <form
             onSubmit={handleManualAdd}
             data-testid="ioc-manual-add-form"
-            className="rounded-2xl border border-emerald-500/35 bg-zinc-50 dark:bg-zinc-950/80 p-4 space-y-3 text-xs"
+            className="rounded-2xl border border-emerald-500/35 bg-zinc-50 dark:bg-zinc-950/80 p-4 space-y-4 text-xs"
           >
-            <div className="flex items-center justify-between">
-              <h4 className="font-semibold text-zinc-900 dark:text-zinc-100">
-                Add Indicator Manually to IOC Database
-              </h4>
+            <div className="flex items-center justify-between border-b border-zinc-200 dark:border-zinc-800 pb-2.5">
+              <div>
+                <h4 className="font-semibold text-zinc-900 dark:text-zinc-100">
+                  Add Custom Indicator to IOC Database
+                </h4>
+                <p className="text-[11px] text-zinc-500 dark:text-zinc-400">
+                  Assign a severity level (Critical, High, Medium, Low) and attach custom tags for filtering and triage.
+                </p>
+              </div>
               <button
                 type="button"
+                aria-label="Close custom indicator form"
                 onClick={() => setIsAddOpen(false)}
                 className="p-1 text-zinc-400 hover:text-zinc-800 dark:hover:text-zinc-100"
               >
                 <X size={14} />
               </button>
             </div>
+
             <div className="grid grid-cols-1 md:grid-cols-12 gap-3">
-              <input
-                type="text"
-                required
-                data-testid="ioc-manual-indicator-input"
-                value={newIndicator}
-                onChange={(e) => setNewIndicator(e.target.value)}
-                placeholder="Indicator (IP, domain, URL, hash, CVE, email)"
-                className="md:col-span-5 px-3 py-2 rounded-xl bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-700 font-mono text-xs text-zinc-900 dark:text-zinc-100"
-              />
-              <select
-                value={newVerdict}
-                onChange={(e) => setNewVerdict(e.target.value as IocVerdict)}
-                className="md:col-span-2 px-3 py-2 rounded-xl bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-700 text-xs text-zinc-800 dark:text-zinc-200"
-              >
-                <option value="Malicious">Malicious</option>
-                <option value="Suspicious">Suspicious</option>
-                <option value="Benign">Benign</option>
-                <option value="Unknown">Unknown</option>
-              </select>
-              <select
-                value={newSeverity}
-                onChange={(e) => setNewSeverity(e.target.value as IocSeverity)}
-                className="md:col-span-2 px-3 py-2 rounded-xl bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-700 text-xs text-zinc-800 dark:text-zinc-200"
-              >
-                <option value="Critical">Critical</option>
-                <option value="High">High</option>
-                <option value="Medium">Medium</option>
-                <option value="Low">Low</option>
-                <option value="Info">Info</option>
-              </select>
-              <input
-                type="text"
-                value={newMalwareFamily}
-                onChange={(e) => setNewMalwareFamily(e.target.value)}
-                placeholder="Malware family (optional)"
-                className="md:col-span-3 px-3 py-2 rounded-xl bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-700 text-xs text-zinc-900 dark:text-zinc-100"
-              />
+              <div className="md:col-span-6 space-y-1">
+                <label className="block text-[11px] font-medium text-zinc-600 dark:text-zinc-400">
+                  Indicator Value
+                </label>
+                <input
+                  type="text"
+                  required
+                  data-testid="ioc-manual-indicator-input"
+                  value={newIndicator}
+                  onChange={(e) => setNewIndicator(e.target.value)}
+                  placeholder="IP, domain, URL, hash, CVE, or email (defanged supported)"
+                  className="w-full px-3 py-2 rounded-xl bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-700 font-mono text-xs text-zinc-900 dark:text-zinc-100 focus:outline-none focus:border-emerald-500"
+                />
+              </div>
+
+              <div className="md:col-span-3 space-y-1">
+                <label className="block text-[11px] font-medium text-zinc-600 dark:text-zinc-400">
+                  Verdict
+                </label>
+                <select
+                  data-testid="ioc-manual-verdict-select"
+                  value={newVerdict}
+                  onChange={(e) => setNewVerdict(e.target.value as IocVerdict)}
+                  className="w-full px-3 py-2 rounded-xl bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-700 text-xs text-zinc-800 dark:text-zinc-200 focus:outline-none focus:border-emerald-500"
+                >
+                  <option value="Malicious">Malicious</option>
+                  <option value="Suspicious">Suspicious</option>
+                  <option value="Benign">Benign</option>
+                  <option value="Unknown">Unknown</option>
+                </select>
+              </div>
+
+              <div className="md:col-span-3 space-y-1">
+                <label className="block text-[11px] font-medium text-zinc-600 dark:text-zinc-400">
+                  Malware Family (Optional)
+                </label>
+                <input
+                  type="text"
+                  value={newMalwareFamily}
+                  onChange={(e) => setNewMalwareFamily(e.target.value)}
+                  placeholder="e.g. Cobalt Strike, LockBit"
+                  className="w-full px-3 py-2 rounded-xl bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-700 text-xs text-zinc-900 dark:text-zinc-100 focus:outline-none focus:border-emerald-500"
+                />
+              </div>
             </div>
-            <div className="grid grid-cols-1 md:grid-cols-12 gap-3">
-              <input
-                type="text"
-                value={newSummary}
-                onChange={(e) => setNewSummary(e.target.value)}
-                placeholder="Incident summary or threat description"
-                className="md:col-span-7 px-3 py-2 rounded-xl bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-700 text-xs text-zinc-900 dark:text-zinc-100"
-              />
-              <input
-                type="text"
-                value={newTags}
-                onChange={(e) => setNewTags(e.target.value)}
-                placeholder="Tags (comma-separated, e.g. c2, phishing)"
-                className="md:col-span-3 px-3 py-2 rounded-xl bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-700 text-xs text-zinc-900 dark:text-zinc-100"
-              />
+
+            <div className="grid grid-cols-1 lg:grid-cols-12 gap-4">
+              <div className="lg:col-span-5 space-y-1.5">
+                <label className="block text-[11px] font-medium text-zinc-600 dark:text-zinc-400">
+                  Severity Level Assignment
+                </label>
+                <SeverityLevelSelector
+                  value={newSeverity}
+                  onChange={setNewSeverity}
+                  testIdPrefix="ioc-manual"
+                  disabled={savingManual}
+                />
+              </div>
+
+              <div className="lg:col-span-7 space-y-1.5">
+                <label className="block text-[11px] font-medium text-zinc-600 dark:text-zinc-400">
+                  Custom Tags
+                </label>
+                <IocTagEditor
+                  tags={newCustomTags}
+                  onChange={setNewCustomTags}
+                  existingPool={allKnownTags}
+                  testIdPrefix="ioc-manual"
+                  disabled={savingManual}
+                />
+              </div>
+            </div>
+
+            <div className="flex flex-col sm:flex-row items-stretch sm:items-end gap-3 pt-1">
+              <div className="flex-1 space-y-1">
+                <label className="block text-[11px] font-medium text-zinc-600 dark:text-zinc-400">
+                  Incident Summary / Context
+                </label>
+                <input
+                  type="text"
+                  value={newSummary}
+                  onChange={(e) => setNewSummary(e.target.value)}
+                  placeholder="Brief incident description, detection context, or campaign notes"
+                  className="w-full px-3 py-2 rounded-xl bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-700 text-xs text-zinc-900 dark:text-zinc-100 focus:outline-none focus:border-emerald-500"
+                />
+              </div>
               <button
                 type="submit"
                 data-testid="ioc-manual-submit-btn"
                 disabled={savingManual || !newIndicator.trim()}
-                className="md:col-span-2 px-3 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 disabled:opacity-45 text-white font-semibold transition-colors"
+                className="px-5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 disabled:opacity-45 text-white font-semibold transition-colors whitespace-nowrap shrink-0"
               >
-                {savingManual ? 'Saving...' : 'Save IOC'}
+                {savingManual ? 'Saving...' : 'Save Custom IOC'}
               </button>
             </div>
           </form>
@@ -1110,69 +1466,143 @@ export default function IocDatabaseView({ initialTarget, onPivotTool }: IocDatab
         </div>
 
         {/* Repository Filters */}
-        <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3 text-xs">
-          <div className="relative flex-1 max-w-md">
-            <Search size={14} className="absolute left-3 top-1/2 -translate-y-1/2 text-zinc-400" />
-            <input
-              type="text"
-              data-testid="ioc-db-search-input"
-              value={dbSearch}
-              onChange={(e) => setDbSearch(e.target.value)}
-              placeholder="Filter known IOCs by indicator, family, tag, actor, or notes..."
-              className="w-full pl-9 pr-3 py-2 rounded-xl bg-zinc-50 dark:bg-zinc-950 border border-zinc-200 dark:border-zinc-800 text-xs text-zinc-900 dark:text-zinc-100 focus:outline-none focus:border-emerald-500"
-            />
+        <div className="space-y-3 text-xs">
+          <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+            <div className="relative flex-1 max-w-md">
+              <Search size={14} className="absolute left-3 top-1/2 -translate-y-1/2 text-zinc-400" />
+              <input
+                type="text"
+                data-testid="ioc-db-search-input"
+                value={dbSearch}
+                onChange={(e) => setDbSearch(e.target.value)}
+                placeholder="Filter known IOCs by indicator, family, tag, actor, or notes..."
+                className="w-full pl-9 pr-3 py-2 rounded-xl bg-zinc-50 dark:bg-zinc-950 border border-zinc-200 dark:border-zinc-800 text-xs text-zinc-900 dark:text-zinc-100 focus:outline-none focus:border-emerald-500"
+              />
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2">
+              <div
+                role="group"
+                aria-label="Filter IOC database by indicator type"
+                className="inline-flex flex-wrap items-center p-1 rounded-xl bg-zinc-100 dark:bg-zinc-950 border border-zinc-200 dark:border-zinc-800"
+              >
+                {(['all', 'ip', 'domain', 'url', 'hash', 'cve', 'email'] as Array<'all' | IocType>).map(
+                  (t) => (
+                    <button
+                      key={t}
+                      type="button"
+                      data-testid={`ioc-type-filter-${t}`}
+                      onClick={() => setTypeFilter(t)}
+                      className={clsx(
+                        'px-2.5 py-1 rounded-lg text-[11px] font-semibold uppercase transition-colors whitespace-nowrap',
+                        typeFilter === t
+                          ? 'bg-white dark:bg-zinc-800 text-zinc-900 dark:text-zinc-100 shadow-xs'
+                          : 'text-zinc-500 hover:text-zinc-900 dark:hover:text-zinc-200'
+                      )}
+                    >
+                      {t}
+                    </button>
+                  )
+                )}
+              </div>
+
+              <button
+                type="button"
+                data-testid="ioc-defang-toggle"
+                aria-pressed={defangDisplay}
+                onClick={() => setDefangDisplay((prev) => !prev)}
+                className={clsx(
+                  'px-2.5 py-1.5 rounded-xl border text-[11px] font-medium inline-flex items-center gap-1.5 transition-colors whitespace-nowrap',
+                  defangDisplay
+                    ? 'bg-emerald-500/12 border-emerald-500/35 text-emerald-700 dark:text-emerald-300'
+                    : 'bg-zinc-50 dark:bg-zinc-950 border-zinc-200 dark:border-zinc-800 text-zinc-600 dark:text-zinc-300'
+                )}
+              >
+                <Shield size={12} />
+                Defang View
+              </button>
+
+              <button
+                type="button"
+                onClick={fetchRecords}
+                aria-label="Refresh IOC database"
+                className="p-2 rounded-xl border border-zinc-200 dark:border-zinc-800 text-zinc-500 hover:text-zinc-900 dark:hover:text-zinc-100 hover:bg-zinc-100 dark:hover:bg-zinc-800"
+              >
+                <RefreshCw size={13} className={loadingRecords ? 'animate-spin' : ''} />
+              </button>
+            </div>
           </div>
 
-          <div className="flex flex-wrap items-center gap-2">
-            <div
-              role="group"
-              aria-label="Filter IOC database by indicator type"
-              className="inline-flex flex-wrap items-center p-1 rounded-xl bg-zinc-100 dark:bg-zinc-950 border border-zinc-200 dark:border-zinc-800"
-            >
-              {(['all', 'ip', 'domain', 'url', 'hash', 'cve', 'email'] as Array<'all' | IocType>).map(
-                (t) => (
+          {/* Severity Level & Custom Tag Filter Row */}
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="text-[11px] font-medium text-zinc-500 dark:text-zinc-400 whitespace-nowrap">
+                Severity:
+              </span>
+              <div
+                role="group"
+                aria-label="Filter IOC database by severity level"
+                className="inline-flex flex-wrap items-center p-1 rounded-xl bg-zinc-100 dark:bg-zinc-950 border border-zinc-200 dark:border-zinc-800"
+              >
+                {(['all', ...ASSIGNABLE_SEVERITIES] as Array<'all' | AssignableSeverity>).map((sev) => (
                   <button
-                    key={t}
+                    key={sev}
                     type="button"
-                    data-testid={`ioc-type-filter-${t}`}
-                    onClick={() => setTypeFilter(t)}
+                    data-testid={`ioc-severity-filter-${sev.toLowerCase()}`}
+                    onClick={() => setSeverityFilter(sev)}
                     className={clsx(
-                      'px-2.5 py-1 rounded-lg text-[11px] font-semibold uppercase transition-colors whitespace-nowrap',
-                      typeFilter === t
-                        ? 'bg-white dark:bg-zinc-800 text-zinc-900 dark:text-zinc-100 shadow-xs'
+                      'px-2.5 py-1 rounded-lg text-[11px] font-medium transition-colors whitespace-nowrap',
+                      severityFilter === sev
+                        ? 'bg-white dark:bg-zinc-800 text-zinc-900 dark:text-zinc-100 shadow-xs font-semibold'
                         : 'text-zinc-500 hover:text-zinc-900 dark:hover:text-zinc-200'
                     )}
                   >
-                    {t}
+                    {sev === 'all' ? 'All' : sev}
                   </button>
-                )
-              )}
+                ))}
+              </div>
             </div>
 
-            <button
-              type="button"
-              data-testid="ioc-defang-toggle"
-              aria-pressed={defangDisplay}
-              onClick={() => setDefangDisplay((prev) => !prev)}
-              className={clsx(
-                'px-2.5 py-1.5 rounded-xl border text-[11px] font-medium inline-flex items-center gap-1.5 transition-colors whitespace-nowrap',
-                defangDisplay
-                  ? 'bg-emerald-500/12 border-emerald-500/35 text-emerald-700 dark:text-emerald-300'
-                  : 'bg-zinc-50 dark:bg-zinc-950 border-zinc-200 dark:border-zinc-800 text-zinc-600 dark:text-zinc-300'
-              )}
-            >
-              <Shield size={12} />
-              Defang View
-            </button>
+            <div className="flex flex-wrap items-center gap-2">
+              <label
+                htmlFor="ioc-tag-filter-select"
+                className="text-[11px] font-medium text-zinc-500 dark:text-zinc-400 inline-flex items-center gap-1 whitespace-nowrap"
+              >
+                <Tag size={11} />
+                Tag:
+              </label>
+              <select
+                id="ioc-tag-filter-select"
+                data-testid="ioc-tag-filter-select"
+                value={tagFilter}
+                onChange={(e) => setTagFilter(e.target.value)}
+                className="px-2.5 py-1.5 rounded-xl bg-zinc-50 dark:bg-zinc-950 border border-zinc-200 dark:border-zinc-800 text-xs font-mono text-zinc-800 dark:text-zinc-200 focus:outline-none focus:border-emerald-500"
+              >
+                <option value="all">All tags ({tagCounts.length})</option>
+                {tagCounts.map(([tag, count]) => (
+                  <option key={tag} value={tag}>
+                    #{tag} ({count})
+                  </option>
+                ))}
+              </select>
 
-            <button
-              type="button"
-              onClick={fetchRecords}
-              aria-label="Refresh IOC database"
-              className="p-2 rounded-xl border border-zinc-200 dark:border-zinc-800 text-zinc-500 hover:text-zinc-900 dark:hover:text-zinc-100 hover:bg-zinc-100 dark:hover:bg-zinc-800"
-            >
-              <RefreshCw size={13} className={loadingRecords ? 'animate-spin' : ''} />
-            </button>
+              {(severityFilter !== 'all' || tagFilter !== 'all' || typeFilter !== 'all' || verdictFilter !== 'all' || dbSearch.trim()) && (
+                <button
+                  type="button"
+                  data-testid="ioc-reset-filters-btn"
+                  onClick={() => {
+                    setDbSearch('');
+                    setTypeFilter('all');
+                    setVerdictFilter('all');
+                    setSeverityFilter('all');
+                    setTagFilter('all');
+                  }}
+                  className="px-2.5 py-1.5 rounded-xl text-[11px] font-medium text-zinc-500 hover:text-zinc-900 dark:hover:text-zinc-100 hover:bg-zinc-100 dark:hover:bg-zinc-800 transition-colors whitespace-nowrap"
+                >
+                  Clear filters
+                </button>
+              )}
+            </div>
           </div>
         </div>
 
@@ -1185,13 +1615,15 @@ export default function IocDatabaseView({ initialTarget, onPivotTool }: IocDatab
         ) : filteredRecords.length === 0 ? (
           <div className="p-10 text-center border border-dashed border-zinc-200 dark:border-zinc-800 rounded-xl space-y-2 text-xs text-zinc-500">
             <div>No known IOC records match your current filter.</div>
-            {(dbSearch || typeFilter !== 'all' || verdictFilter !== 'all') && (
+            {(dbSearch || typeFilter !== 'all' || verdictFilter !== 'all' || severityFilter !== 'all' || tagFilter !== 'all') && (
               <button
                 type="button"
                 onClick={() => {
                   setDbSearch('');
                   setTypeFilter('all');
                   setVerdictFilter('all');
+                  setSeverityFilter('all');
+                  setTagFilter('all');
                 }}
                 className="px-3 py-1.5 rounded-lg bg-zinc-100 dark:bg-zinc-800 text-zinc-700 dark:text-zinc-200 font-semibold"
               >
@@ -1204,7 +1636,7 @@ export default function IocDatabaseView({ initialTarget, onPivotTool }: IocDatab
             <table className="w-full text-left text-xs">
               <thead>
                 <tr className="bg-zinc-50 dark:bg-zinc-800/70 border-b border-zinc-200 dark:border-zinc-800 text-[10px] uppercase tracking-wider text-zinc-400">
-                  <th className="p-3 font-semibold">Indicator</th>
+                  <th className="p-3 font-semibold">Indicator &amp; Custom Tags</th>
                   <th className="p-3 font-semibold">Type</th>
                   <th className="p-3 font-semibold">Verdict</th>
                   <th className="p-3 font-semibold">Severity</th>
@@ -1217,22 +1649,56 @@ export default function IocDatabaseView({ initialTarget, onPivotTool }: IocDatab
               <tbody className="divide-y divide-zinc-100 dark:divide-zinc-800/70">
                 {filteredRecords.map((rec) => {
                   const displayVal = defangDisplay ? defangText(rec.indicator, rec.type) : rec.indicator;
+                  const isUpdatingSeverity = updatingRowSeverityId === rec.id;
                   return (
                     <tr
                       key={rec.id}
                       data-testid="ioc-db-row"
                       data-ioc-indicator={rec.indicator}
+                      data-ioc-severity={rec.severity}
                       className="hover:bg-zinc-50 dark:hover:bg-zinc-800/40 transition-colors"
                     >
-                      <td className="p-3 font-mono font-semibold text-zinc-900 dark:text-zinc-100 max-w-[260px]">
+                      <td className="p-3 max-w-[280px] space-y-1">
                         <button
                           type="button"
                           onClick={() => openInspector(rec)}
                           title={displayVal}
-                          className="text-left truncate block max-w-full hover:text-emerald-600 dark:hover:text-emerald-400 hover:underline"
+                          className="font-mono font-semibold text-zinc-900 dark:text-zinc-100 text-left truncate block max-w-full hover:text-emerald-600 dark:hover:text-emerald-400 hover:underline"
                         >
                           {displayVal}
                         </button>
+                        <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[10px] font-mono">
+                          {(rec.tags || []).slice(0, 4).map((tag) => (
+                            <button
+                              key={tag}
+                              type="button"
+                              data-testid={`ioc-row-tag-${rec.id}-${tag}`}
+                              onClick={() => setTagFilter((prev) => (prev === tag ? 'all' : tag))}
+                              title={`Filter by tag #${tag}`}
+                              className={clsx(
+                                'hover:underline transition-colors',
+                                tagFilter === tag
+                                  ? 'text-emerald-600 dark:text-emerald-400 font-semibold'
+                                  : 'text-zinc-500 dark:text-zinc-400 hover:text-zinc-900 dark:hover:text-zinc-200'
+                              )}
+                            >
+                              #{tag}
+                            </button>
+                          ))}
+                          {(rec.tags || []).length > 4 && (
+                            <span className="text-zinc-400 tabular-nums">
+                              +{rec.tags.length - 4}
+                            </span>
+                          )}
+                          <button
+                            type="button"
+                            data-testid={`ioc-row-edit-tags-btn-${rec.id}`}
+                            onClick={() => openInspector(rec)}
+                            className="text-emerald-600/80 dark:text-emerald-400/80 hover:text-emerald-600 dark:hover:text-emerald-300 hover:underline font-sans"
+                          >
+                            {(rec.tags || []).length > 0 ? 'Edit tags' : '+ Add tag'}
+                          </button>
+                        </div>
                       </td>
                       <td className="p-3 font-mono uppercase text-[10px] text-zinc-500 whitespace-nowrap">
                         {rec.type}
@@ -1248,14 +1714,39 @@ export default function IocDatabaseView({ initialTarget, onPivotTool }: IocDatab
                         </span>
                       </td>
                       <td className="p-3 whitespace-nowrap">
-                        <span
+                        <select
+                          aria-label={`Assign severity for ${rec.indicator}`}
+                          data-testid={`ioc-row-severity-select-${rec.id}`}
+                          value={rec.severity}
+                          disabled={isUpdatingSeverity}
+                          onChange={(e) =>
+                            handleInlineSeverityChange(rec, e.target.value as AssignableSeverity)
+                          }
                           className={clsx(
-                            'px-2 py-0.5 rounded-md border text-[10px] font-semibold',
-                            getSeverityBadgeClass(rec.severity)
+                            'px-2 py-0.5 rounded-md border text-[10px] font-semibold cursor-pointer focus:outline-none focus:ring-1 focus:ring-emerald-500 bg-transparent',
+                            getSeverityBadgeClass(rec.severity),
+                            isUpdatingSeverity && 'opacity-50'
                           )}
                         >
-                          {rec.severity}
-                        </span>
+                          {ASSIGNABLE_SEVERITIES.map((sev) => (
+                            <option
+                              key={sev}
+                              value={sev}
+                              className="bg-white dark:bg-zinc-900 text-zinc-900 dark:text-zinc-100"
+                            >
+                              {sev}
+                            </option>
+                          ))}
+                          {rec.severity === 'Info' && (
+                            <option
+                              value="Info"
+                              disabled
+                              className="bg-white dark:bg-zinc-900 text-zinc-500"
+                            >
+                              Info
+                            </option>
+                          )}
+                        </select>
                       </td>
                       <td className="p-3 font-mono tabular-nums text-[11px] text-zinc-600 dark:text-zinc-300 whitespace-nowrap">
                         {rec.confidence}%
@@ -1460,6 +1951,34 @@ export default function IocDatabaseView({ initialTarget, onPivotTool }: IocDatab
               </div>
             )}
 
+            {/* Severity Level Assignment & Custom Tag Management */}
+            <div className="border-t border-zinc-200 dark:border-zinc-800 pt-4 space-y-4">
+              <div className="space-y-1.5">
+                <label className="block font-semibold text-zinc-800 dark:text-zinc-200">
+                  Severity Level Assignment
+                </label>
+                <SeverityLevelSelector
+                  value={severityDraft}
+                  onChange={setSeverityDraft}
+                  testIdPrefix="ioc-detail"
+                  disabled={savingNotes}
+                />
+              </div>
+
+              <div className="space-y-1.5">
+                <label className="block font-semibold text-zinc-800 dark:text-zinc-200">
+                  Custom Tags
+                </label>
+                <IocTagEditor
+                  tags={tagsDraft}
+                  onChange={setTagsDraft}
+                  existingPool={allKnownTags}
+                  testIdPrefix="ioc-detail"
+                  disabled={savingNotes}
+                />
+              </div>
+            </div>
+
             {/* Analyst Notes */}
             <div className="border-t border-zinc-200 dark:border-zinc-800 pt-4 space-y-2">
               <label className="block font-semibold text-zinc-800 dark:text-zinc-200">
@@ -1494,7 +2013,7 @@ export default function IocDatabaseView({ initialTarget, onPivotTool }: IocDatab
                   className="px-4 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 disabled:opacity-45 text-white font-semibold inline-flex items-center gap-1.5"
                 >
                   <Save size={12} />
-                  {savingNotes ? 'Saving...' : 'Save Notes'}
+                  {savingNotes ? 'Saving...' : 'Save Changes'}
                 </button>
               </div>
             </div>

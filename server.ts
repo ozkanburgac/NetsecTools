@@ -30,11 +30,14 @@ import { handleNmapVulnAuditRequest } from "./src/utils/nmapVulnAudit.server.ts"
 import {
   listIocRecords,
   executeIocLookup,
+  executeBatchIocLookup,
   upsertIocRecord,
+  upsertIocRecordsBatch,
   updateIocRecordMeta,
   deleteIocRecord,
   detectIocType,
   refangIndicator,
+  MAX_BATCH_INDICATORS,
 } from "./src/utils/iocDatabaseService.server.ts";
 import express from "express";
 import cors from "cors";
@@ -6677,7 +6680,8 @@ Sent automatically by NetSec Port Monitoring Engine.
       const type = typeof req.query.type === "string" ? req.query.type : undefined;
       const verdict = typeof req.query.verdict === "string" ? req.query.verdict : undefined;
       const severity = typeof req.query.severity === "string" ? req.query.severity : undefined;
-      const records = listIocRecords({ q, type, verdict, severity });
+      const tag = typeof req.query.tag === "string" ? req.query.tag : undefined;
+      const records = listIocRecords({ q, type, verdict, severity, tag });
       res.json({ records, count: records.length });
     } catch (error: any) {
       res.status(500).json({ error: error?.message || "Failed to fetch IOC database records." });
@@ -6707,6 +6711,65 @@ Sent automatically by NetSec Port Monitoring Engine.
     } catch (error: any) {
       const status = typeof error?.statusCode === "number" ? error.statusCode : 500;
       res.status(status).json({ error: error?.message || "IOC lookup failed." });
+    }
+  });
+
+  app.post("/api/ioc/lookup/batch", async (req, res) => {
+    try {
+      const { indicators, modes, saveToDatabase } = req.body || {};
+      if (!Array.isArray(indicators) || indicators.length === 0) {
+        return res.status(400).json({ error: "Provide an array of at least one indicator." });
+      }
+      if (indicators.length > 200) {
+        return res.status(400).json({
+          error: `Batch input exceeds raw limit (200 lines). Up to ${MAX_BATCH_INDICATORS} unique indicators can be queried per batch.`,
+        });
+      }
+      const cleanedIndicators = indicators
+        .filter((item): item is string => typeof item === "string")
+        .map((item) => item.trim())
+        .filter(Boolean);
+
+      if (cleanedIndicators.length === 0) {
+        return res.status(400).json({ error: "No valid indicators found in batch request." });
+      }
+
+      const response = await executeBatchIocLookup({
+        indicators: cleanedIndicators,
+        modes: {
+          internet: modes?.internet !== false,
+          google: modes?.google !== false,
+          ai: modes?.ai !== false,
+        },
+        saveToDatabase: Boolean(saveToDatabase),
+      });
+      res.json(response);
+    } catch (error: any) {
+      const status = typeof error?.statusCode === "number" ? error.statusCode : 500;
+      res.status(status).json({ error: error?.message || "Batch IOC lookup failed." });
+    }
+  });
+
+  app.post("/api/ioc/records/batch", (req, res) => {
+    try {
+      const { records } = req.body || {};
+      if (!Array.isArray(records) || records.length === 0) {
+        return res.status(400).json({ error: "Provide an array of IOC records to save." });
+      }
+      if (records.length > MAX_BATCH_INDICATORS) {
+        return res.status(400).json({ error: `Cannot save more than ${MAX_BATCH_INDICATORS} IOC records at once.` });
+      }
+      const validInputs = records.filter(
+        (rec): rec is Record<string, any> & { indicator: string } =>
+          Boolean(rec) && typeof rec === "object" && typeof rec.indicator === "string" && rec.indicator.trim().length > 0
+      );
+      if (validInputs.length === 0) {
+        return res.status(400).json({ error: "No valid IOC records provided." });
+      }
+      const saved = upsertIocRecordsBatch(validInputs);
+      res.status(201).json({ records: saved, count: saved.length });
+    } catch (error: any) {
+      res.status(400).json({ error: error?.message || "Failed to save batch IOC records." });
     }
   });
 
