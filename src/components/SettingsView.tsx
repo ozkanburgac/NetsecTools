@@ -18,6 +18,8 @@ import {
   RotateCcw,
   BellRing,
   Activity,
+  FileText,
+  Eye,
 } from 'lucide-react';
 import { isValidApiKey, isValidUrl } from '../utils/validation';
 import {
@@ -32,6 +34,7 @@ import {
 } from '../utils/secmonScope';
 import { useSecurityMonitor } from '../context/SecurityMonitorContext';
 import { useToast } from './Toast';
+import UbuntuGuideGoogleDrivePanel from './UbuntuGuideGoogleDrivePanel';
 
 interface SettingsViewProps {
   tabs?: { id: string; name: string; icon: any }[];
@@ -75,6 +78,33 @@ export default function SettingsView({
   const [thresholdDraft, setThresholdDraft] = useState<GlobalAlertThresholds>(alertThresholds);
   const [thresholdErrors, setThresholdErrors] = useState<Record<string, string>>({});
   const [thresholdsSavedBanner, setThresholdsSavedBanner] = useState(false);
+
+  // On-Premise Ubuntu Installation Guide PDF state
+  const [showUbuntuPdfPreview, setShowUbuntuPdfPreview] = useState(false);
+  const [downloadingUbuntuPdf, setDownloadingUbuntuPdf] = useState(false);
+
+  const handleDownloadUbuntuGuidePdf = async () => {
+    if (downloadingUbuntuPdf) return;
+    setDownloadingUbuntuPdf(true);
+    try {
+      const resp = await fetch('/api/docs/ubuntu-installation-guide.pdf');
+      if (!resp.ok) throw new Error('Failed to download installation guide PDF.');
+      const blob = await resp.blob();
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = 'NetSec-Tool-Ubuntu-Installation-Guide.pdf';
+      document.body.appendChild(a);
+      a.click();
+      document.body.removeChild(a);
+      URL.revokeObjectURL(url);
+      showToast('Downloaded NetSec-Tool-Ubuntu-Installation-Guide.pdf', 'success');
+    } catch (err: any) {
+      showToast(err?.message || 'Unable to download installation guide PDF.', 'error');
+    } finally {
+      setDownloadingUbuntuPdf(false);
+    }
+  };
 
   useEffect(() => {
     setThresholdDraft(alertThresholds);
@@ -340,6 +370,58 @@ export default function SettingsView({
 
   return (
     <div className="space-y-6">
+      {/* On-Premise Ubuntu Installation Guide (.PDF) */}
+      <div
+        data-testid="ubuntu-install-guide-pdf-section"
+        className="bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 rounded-2xl p-6 space-y-4"
+      >
+        <div className="flex flex-col md:flex-row md:items-center md:justify-between gap-4">
+          <div>
+            <h3 className="text-lg font-medium flex items-center gap-2 text-zinc-900 dark:text-zinc-100">
+              <FileText size={20} className="text-emerald-600 dark:text-emerald-500" />
+              On-Premise Ubuntu Installation Guide (.PDF)
+            </h3>
+            <p className="text-xs text-zinc-500 dark:text-zinc-400 mt-1 max-w-2xl">
+              Production deployment manual for Ubuntu 22.04 LTS &amp; 24.04 LTS covering system dependencies, non-root systemd service setup, Nginx HTTPS reverse proxy, UFW firewall hardening, SQLite backups, and troubleshooting.
+            </p>
+          </div>
+          <div className="flex flex-wrap items-center gap-2 shrink-0">
+            <button
+              type="button"
+              data-testid="preview-ubuntu-guide-pdf-btn"
+              onClick={() => setShowUbuntuPdfPreview((prev) => !prev)}
+              className="px-3.5 py-2 rounded-xl border border-zinc-200 dark:border-zinc-700 bg-zinc-50 dark:bg-zinc-950 hover:bg-zinc-100 dark:hover:bg-zinc-800 text-xs font-semibold text-zinc-700 dark:text-zinc-200 inline-flex items-center gap-1.5 transition-colors whitespace-nowrap"
+            >
+              <Eye size={14} />
+              {showUbuntuPdfPreview ? 'Hide Preview' : 'Preview PDF'}
+            </button>
+            <button
+              type="button"
+              data-testid="download-ubuntu-guide-pdf-btn"
+              onClick={handleDownloadUbuntuGuidePdf}
+              disabled={downloadingUbuntuPdf}
+              className="px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-white text-xs font-semibold inline-flex items-center gap-1.5 transition-colors whitespace-nowrap"
+            >
+              <Download size={14} />
+              {downloadingUbuntuPdf ? 'Downloading...' : 'Download PDF'}
+            </button>
+          </div>
+        </div>
+
+        <UbuntuGuideGoogleDrivePanel />
+
+        {showUbuntuPdfPreview && (
+          <div className="rounded-xl overflow-hidden border border-zinc-200 dark:border-zinc-800 bg-zinc-100 dark:bg-zinc-950">
+            <iframe
+              data-testid="ubuntu-guide-pdf-iframe"
+              src="/NetSec-Tool-Ubuntu-Installation-Guide.pdf"
+              title="NetSec Tool On-Premise Ubuntu Installation Guide PDF"
+              className="w-full h-[640px]"
+            />
+          </div>
+        )}
+      </div>
+
       {/* Security Monitoring: Global Alert Thresholds */}
       <div
         data-testid="global-alert-thresholds-section"

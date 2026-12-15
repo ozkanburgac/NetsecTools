@@ -6827,6 +6827,23 @@ Sent automatically by NetSec Port Monitoring Engine.
     }
   });
 
+  // Static Deployment Guide PDF Download Endpoint
+  app.get("/api/docs/ubuntu-installation-guide.pdf", (_req, res) => {
+    try {
+      const publicPdf = path.resolve(process.cwd(), "public", "NetSec-Tool-Ubuntu-Installation-Guide.pdf");
+      const distPdf = path.resolve(process.cwd(), "dist", "NetSec-Tool-Ubuntu-Installation-Guide.pdf");
+      const targetPath = fs.existsSync(publicPdf) ? publicPdf : fs.existsSync(distPdf) ? distPdf : null;
+      if (!targetPath) {
+        return res.status(404).json({ error: "Installation guide PDF not found." });
+      }
+      res.setHeader("Content-Type", "application/pdf");
+      res.setHeader("Content-Disposition", 'attachment; filename="NetSec-Tool-Ubuntu-Installation-Guide.pdf"');
+      res.sendFile(targetPath);
+    } catch (error: any) {
+      res.status(500).json({ error: error?.message || "Failed to serve installation guide PDF." });
+    }
+  });
+
   // Threat Intelligence Lookup Endpoint
   app.post("/api/threat-intel/lookup", async (req, res) => {
     try {
