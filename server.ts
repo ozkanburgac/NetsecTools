@@ -39,6 +39,40 @@ import {
   refangIndicator,
   MAX_BATCH_INDICATORS,
 } from "./src/utils/iocDatabaseService.server.ts";
+import {
+  startSyslogCollector,
+  stopSyslogCollector,
+  getSyslogCollectorStatus,
+  querySyslogEvents,
+  clearSyslogEvents,
+  ingestRawSyslog,
+  listSyslogRules,
+  createSyslogRule,
+  updateSyslogRule,
+  deleteSyslogRule,
+  sendSelfTestSyslog,
+  simulateSyslogBurst,
+  simulateCorrelationChain,
+  querySyslogAlerts,
+  updateSyslogAlertStatus,
+  acknowledgeAllSyslogAlerts,
+  clearSyslogAlerts,
+  querySyslogCorrelations,
+  updateSyslogCorrelationStatus,
+  clearSyslogCorrelations,
+  getActiveThresholdTrackers,
+  verifySyslogIngestToken,
+  setSyslogAlertCallback,
+  setSyslogCorrelationCallback,
+  syslogEventBus,
+  type SyslogProtocol,
+  type SyslogEventRecord,
+  type SyslogAlertPayload,
+  type SyslogCorrelationRecord,
+  type ThresholdProgressRecord,
+  type BurstScenarioId,
+  type CorrelationScenarioId,
+} from "./src/utils/syslogSiemService.server.ts";
 import express from "express";
 import cors from "cors";
 import geoip from "geoip-lite";
@@ -988,6 +1022,455 @@ async function startServer() {
     }
     return payload;
   };
+
+  // Escalate triggered SIEM Syslog correlation alerts directly into the SecMon & Threat History SSE stream
+  setSyslogAlertCallback(({ alert, rule, event, matchCountInWindow }: SyslogAlertPayload) => {
+    broadcastSecMonThreat({
+      id: alert.id,
+      port: event.sourcePort || (event.protocol === "HTTP" ? 3000 : 514),
+      service: `SYSLOG/${event.protocol}`,
+      sourceIp: alert.sourceIp,
+      signature: `[SIEM Syslog] ${rule.name}`,
+      details: `${alert.summary} — ${event.message.slice(0, 240)}`,
+      rawLog: event.rawMessage,
+      severity: rule.alertSeverity,
+      category: rule.category || "SIEM Syslog Correlation",
+      actionTaken: "Flagged by Automated SIEM Threshold Trigger & Logged to Threat History",
+      metrics: {
+        facility: event.facilityName,
+        syslogSeverity: event.severityName,
+        protocol: event.protocol,
+        hostname: event.hostname,
+        appName: event.appName,
+        ruleId: rule.id,
+        groupBy: rule.groupBy,
+        groupKey: alert.groupKey,
+        matchCountInWindow,
+        thresholdCount: rule.thresholdCount,
+        windowSeconds: rule.windowSeconds,
+      },
+    });
+  });
+
+  // Escalate multi-stage cross-device SIEM correlation incidents into SecMon & Threat History
+  setSyslogCorrelationCallback((corr: SyslogCorrelationRecord) => {
+    const latestEntry = corr.timeline[corr.timeline.length - 1];
+    broadcastSecMonThreat({
+      id: corr.id,
+      port: latestEntry?.dstPort || 514,
+      service: `SIEM/CORRELATION`,
+      sourceIp: corr.entityKey,
+      signature: `[SIEM Correlation] ${corr.playbookName}`,
+      details: `${corr.stageSummary} (${corr.mitreTactic})`,
+      rawLog: corr.timeline
+        .map((t) => `[${t.stageLabel}] ${t.hostname} (${t.vendor}) ${t.message}`)
+        .join("\n"),
+      severity: corr.severity,
+      category: `Cross-Source Correlation · ${corr.mitreTactic}`,
+      actionTaken: "Correlated Multi-Device Incident Escalated to Threat History",
+      metrics: {
+        playbookId: corr.playbookId,
+        mitreTactic: corr.mitreTactic,
+        distinctHosts: corr.distinctHosts,
+        distinctDeviceTypes: corr.distinctDeviceTypes,
+        distinctPorts: corr.distinctPorts,
+        eventCount: corr.eventCount,
+      },
+    });
+  });
+
+  // =========================================================================
+  // On-Premise Syslog SIEM Collector & Correlation Engine API Endpoints
+  // =========================================================================
+  app.get("/api/siem/syslog/status", (_req, res) => {
+    try {
+      res.json(getSyslogCollectorStatus());
+    } catch (err: any) {
+      res.status(500).json({ error: err?.message || "Failed to read syslog collector status." });
+    }
+  });
+
+  app.post("/api/siem/syslog/listener", async (req, res) => {
+    try {
+      const action = String(req.body?.action || "restart").toLowerCase();
+      if (action === "stop") {
+        const status = await stopSyslogCollector();
+        return res.json(status);
+      }
+      const bindHost = typeof req.body?.bindHost === "string" ? req.body.bindHost.trim() : undefined;
+      const udpPort = req.body?.udpPort !== undefined ? Number(req.body.udpPort) : undefined;
+      const tcpPort = req.body?.tcpPort !== undefined ? Number(req.body.tcpPort) : undefined;
+
+      if (udpPort !== undefined && (!Number.isInteger(udpPort) || udpPort < 1 || udpPort > 65535)) {
+        return res.status(400).json({ error: "Invalid UDP port (must be 1-65535)." });
+      }
+      if (tcpPort !== undefined && (!Number.isInteger(tcpPort) || tcpPort < 1 || tcpPort > 65535)) {
+        return res.status(400).json({ error: "Invalid TCP port (must be 1-65535)." });
+      }
+
+      const status = await startSyslogCollector({ bindHost, udpPort, tcpPort });
+      return res.json(status);
+    } catch (err: any) {
+      return res.status(500).json({ error: err?.message || "Failed to update syslog listener." });
+    }
+  });
+
+  app.get("/api/siem/syslog/events", (req, res) => {
+    try {
+      const limit = req.query.limit !== undefined ? Number(req.query.limit) : 150;
+      const offset = req.query.offset !== undefined ? Number(req.query.offset) : 0;
+      const search = typeof req.query.search === "string" ? req.query.search : undefined;
+      const severity =
+        req.query.severity !== undefined && req.query.severity !== "" && req.query.severity !== "all"
+          ? Number(req.query.severity)
+          : null;
+      const maxSeverity =
+        req.query.maxSeverity !== undefined && req.query.maxSeverity !== "" && req.query.maxSeverity !== "all"
+          ? Number(req.query.maxSeverity)
+          : null;
+      const facility = typeof req.query.facility === "string" ? req.query.facility : undefined;
+      const protocol = typeof req.query.protocol === "string" ? req.query.protocol : undefined;
+      const sourceHost = typeof req.query.sourceHost === "string" ? req.query.sourceHost : undefined;
+      const deviceType = typeof req.query.deviceType === "string" ? req.query.deviceType : undefined;
+      const alertsOnly = req.query.alertsOnly === "true" || req.query.alertsOnly === "1";
+
+      const result = querySyslogEvents({
+        limit,
+        offset,
+        search,
+        severity: severity !== null && Number.isInteger(severity) ? severity : null,
+        maxSeverity: maxSeverity !== null && Number.isInteger(maxSeverity) ? maxSeverity : null,
+        facility,
+        protocol,
+        sourceHost,
+        deviceType,
+        alertsOnly,
+      });
+
+      res.json(result);
+    } catch (err: any) {
+      res.status(500).json({ error: err?.message || "Failed to query syslog events." });
+    }
+  });
+
+  app.delete("/api/siem/syslog/events", (_req, res) => {
+    try {
+      const deleted = clearSyslogEvents();
+      res.json({ deleted, status: getSyslogCollectorStatus() });
+    } catch (err: any) {
+      res.status(500).json({ error: err?.message || "Failed to clear syslog events." });
+    }
+  });
+
+  // HTTP Syslog Batch Ingestion Endpoint (for Fluent Bit, Vector, Logstash, curl, or webhooks)
+  app.post("/api/siem/syslog/ingest", (req, res) => {
+    try {
+      const authHeader = typeof req.headers.authorization === "string" ? req.headers.authorization : undefined;
+      const tokenHeader = typeof req.headers["x-syslog-token"] === "string" ? req.headers["x-syslog-token"] : undefined;
+
+      if (!verifySyslogIngestToken(authHeader, tokenHeader)) {
+        return res.status(401).json({ error: "Unauthorized: invalid or missing syslog ingest token." });
+      }
+
+      const rawItems: Array<{ message: string; sourceIp?: string }> = [];
+      const defaultIp =
+        (typeof req.body?.sourceIp === "string" && req.body.sourceIp.trim()) ||
+        req.socket?.remoteAddress ||
+        "127.0.0.1";
+
+      if (Array.isArray(req.body?.messages)) {
+        for (const item of req.body.messages.slice(0, 500)) {
+          if (typeof item === "string" && item.trim()) {
+            rawItems.push({ message: item, sourceIp: defaultIp });
+          } else if (item && typeof item.message === "string" && item.message.trim()) {
+            rawItems.push({
+              message: item.message,
+              sourceIp: typeof item.sourceIp === "string" && item.sourceIp.trim() ? item.sourceIp.trim() : defaultIp,
+            });
+          }
+        }
+      } else if (typeof req.body?.message === "string" && req.body.message.trim()) {
+        rawItems.push({ message: req.body.message, sourceIp: defaultIp });
+      } else if (typeof req.body?.raw === "string" && req.body.raw.trim()) {
+        for (const line of req.body.raw.split(/\r?\n/).slice(0, 500)) {
+          if (line.trim()) rawItems.push({ message: line, sourceIp: defaultIp });
+        }
+      } else {
+        return res.status(400).json({
+          error: 'Request body must include "message" (string), "raw" (newline-delimited string), or "messages" (array).',
+        });
+      }
+
+      const ingested: SyslogEventRecord[] = [];
+      let alertsTriggered = 0;
+
+      for (const item of rawItems) {
+        const result = ingestRawSyslog(item.message, item.sourceIp || defaultIp, 0, "HTTP");
+        ingested.push(result.event);
+        if (result.alertTriggered) alertsTriggered += 1;
+      }
+
+      return res.status(201).json({
+        ingestedCount: ingested.length,
+        alertsTriggered,
+        events: ingested.slice(0, 25),
+      });
+    } catch (err: any) {
+      return res.status(500).json({ error: err?.message || "Failed to ingest syslog batch." });
+    }
+  });
+
+  // Live Self-Test Packet Transmitter (sends real UDP/TCP/HTTP packet to local collector)
+  app.post("/api/siem/syslog/test", async (req, res) => {
+    try {
+      const protocolRaw = String(req.body?.protocol || "UDP").toUpperCase();
+      const protocol: SyslogProtocol =
+        protocolRaw === "TCP" || protocolRaw === "HTTP" ? (protocolRaw as SyslogProtocol) : "UDP";
+
+      const rawPacket =
+        typeof req.body?.rawPacket === "string" && req.body.rawPacket.trim()
+          ? req.body.rawPacket.trim()
+          : `<34>1 ${new Date().toISOString()} docker-host-01 sudo 4821 ID47 - pam_unix(sudo:auth): user not in sudoers ; TTY=pts/0 ; PWD=/var/app ; USER=root ; COMMAND=/bin/sh`;
+
+      const outcome = await sendSelfTestSyslog({ protocol, rawPacket });
+      return res.json(outcome);
+    } catch (err: any) {
+      return res.status(400).json({ error: err?.message || "Failed to transmit test syslog packet." });
+    }
+  });
+
+  // Automated Brute-Force & Privilege Escalation Burst Verification Endpoint
+  app.post("/api/siem/syslog/simulate-burst", async (req, res) => {
+    try {
+      const rawScenario = String(req.body?.scenario || "ssh-bruteforce").trim();
+      const allowed: BurstScenarioId[] = ["ssh-bruteforce", "sudo-privesc", "sudo-burst", "web-bruteforce"];
+      if (!allowed.includes(rawScenario as BurstScenarioId)) {
+        return res.status(400).json({ error: `Unsupported scenario. Choose one of: ${allowed.join(", ")}` });
+      }
+      const outcome = await simulateSyslogBurst(rawScenario as BurstScenarioId);
+      return res.json(outcome);
+    } catch (err: any) {
+      return res.status(400).json({ error: err?.message || "Failed to run threshold trigger test burst." });
+    }
+  });
+
+  // Cross-Source Firewall/Router/Host Log Correlation Verification & Incident API
+  app.post("/api/siem/syslog/simulate-correlation", async (req, res) => {
+    try {
+      const rawScenario = String(req.body?.scenario || "fw-to-ssh-chain").trim();
+      const allowed: CorrelationScenarioId[] = [
+        "fw-to-ssh-chain",
+        "multi-fw-sweep",
+        "perimeter-to-privesc",
+        "router-config-tamper",
+      ];
+      if (!allowed.includes(rawScenario as CorrelationScenarioId)) {
+        return res.status(400).json({ error: `Unsupported correlation scenario. Choose one of: ${allowed.join(", ")}` });
+      }
+      const outcome = await simulateCorrelationChain(rawScenario as CorrelationScenarioId);
+      return res.json(outcome);
+    } catch (err: any) {
+      return res.status(400).json({ error: err?.message || "Failed to simulate multi-device correlation chain." });
+    }
+  });
+
+  app.get("/api/siem/syslog/correlations", (req, res) => {
+    try {
+      const limit = req.query.limit !== undefined ? Number(req.query.limit) : 100;
+      const status = typeof req.query.status === "string" ? req.query.status : "all";
+      const severity = typeof req.query.severity === "string" ? req.query.severity : "all";
+      const playbookId = typeof req.query.playbookId === "string" ? req.query.playbookId : "all";
+      res.json(querySyslogCorrelations({ limit, status, severity, playbookId }));
+    } catch (err: any) {
+      res.status(500).json({ error: err?.message || "Failed to query SIEM correlations." });
+    }
+  });
+
+  app.patch("/api/siem/syslog/correlations/:id", (req, res) => {
+    try {
+      const nextStatus = String(req.body?.status || "").toLowerCase();
+      if (nextStatus !== "open" && nextStatus !== "investigating" && nextStatus !== "resolved") {
+        return res
+          .status(400)
+          .json({ error: "Invalid correlation status. Expected open, investigating, or resolved." });
+      }
+      const updated = updateSyslogCorrelationStatus(req.params.id, nextStatus);
+      if (!updated) {
+        return res.status(404).json({ error: "Correlated incident not found." });
+      }
+      return res.json({ correlation: updated, status: getSyslogCollectorStatus() });
+    } catch (err: any) {
+      return res.status(400).json({ error: err?.message || "Failed to update correlated incident status." });
+    }
+  });
+
+  app.delete("/api/siem/syslog/correlations", (_req, res) => {
+    try {
+      const deleted = clearSyslogCorrelations();
+      res.json({ deleted, status: getSyslogCollectorStatus() });
+    } catch (err: any) {
+      res.status(500).json({ error: err?.message || "Failed to clear correlated incidents." });
+    }
+  });
+
+  // Automated SIEM Alerts Lifecycle & Live Threshold Trackers
+  app.get("/api/siem/syslog/alerts", (req, res) => {
+    try {
+      const limit = req.query.limit !== undefined ? Number(req.query.limit) : 100;
+      const status = typeof req.query.status === "string" ? req.query.status : "all";
+      const severity = typeof req.query.severity === "string" ? req.query.severity : "all";
+      const category = typeof req.query.category === "string" ? req.query.category : "all";
+      res.json(querySyslogAlerts({ limit, status, severity, category }));
+    } catch (err: any) {
+      res.status(500).json({ error: err?.message || "Failed to query automated SIEM alerts." });
+    }
+  });
+
+  app.post("/api/siem/syslog/alerts/acknowledge-all", (_req, res) => {
+    try {
+      const updated = acknowledgeAllSyslogAlerts();
+      res.json({ updated, status: getSyslogCollectorStatus() });
+    } catch (err: any) {
+      res.status(500).json({ error: err?.message || "Failed to acknowledge open alerts." });
+    }
+  });
+
+  app.patch("/api/siem/syslog/alerts/:id", (req, res) => {
+    try {
+      const nextStatus = String(req.body?.status || "").toLowerCase();
+      if (nextStatus !== "open" && nextStatus !== "acknowledged" && nextStatus !== "resolved") {
+        return res.status(400).json({ error: "Invalid alert status. Expected open, acknowledged, or resolved." });
+      }
+      const updated = updateSyslogAlertStatus(req.params.id, nextStatus);
+      if (!updated) {
+        return res.status(404).json({ error: "Alert record not found." });
+      }
+      return res.json({ alert: updated, status: getSyslogCollectorStatus() });
+    } catch (err: any) {
+      return res.status(400).json({ error: err?.message || "Failed to update alert status." });
+    }
+  });
+
+  app.delete("/api/siem/syslog/alerts", (_req, res) => {
+    try {
+      const deleted = clearSyslogAlerts();
+      res.json({ deleted, status: getSyslogCollectorStatus() });
+    } catch (err: any) {
+      res.status(500).json({ error: err?.message || "Failed to clear automated alerts." });
+    }
+  });
+
+  // SIEM Correlation Rules CRUD
+  app.get("/api/siem/syslog/rules", (_req, res) => {
+    try {
+      res.json({ rules: listSyslogRules(), activeTrackers: getActiveThresholdTrackers() });
+    } catch (err: any) {
+      res.status(500).json({ error: err?.message || "Failed to list SIEM correlation rules." });
+    }
+  });
+
+  app.post("/api/siem/syslog/rules", (req, res) => {
+    try {
+      const created = createSyslogRule({
+        name: req.body?.name,
+        description: req.body?.description,
+        pattern: req.body?.pattern,
+        isRegex: req.body?.isRegex,
+        minSeverity: req.body?.minSeverity,
+        facilityFilter: req.body?.facilityFilter,
+        alertSeverity: req.body?.alertSeverity,
+        category: req.body?.category,
+        thresholdCount: req.body?.thresholdCount,
+        windowSeconds: req.body?.windowSeconds,
+        cooldownSeconds: req.body?.cooldownSeconds,
+        groupBy: req.body?.groupBy,
+        escalateToThreatHistory: req.body?.escalateToThreatHistory,
+        enabled: req.body?.enabled,
+      });
+      res.status(201).json({ rule: created });
+    } catch (err: any) {
+      res.status(400).json({ error: err?.message || "Failed to create correlation rule." });
+    }
+  });
+
+  app.patch("/api/siem/syslog/rules/:id", (req, res) => {
+    try {
+      const updated = updateSyslogRule(req.params.id, req.body || {});
+      if (!updated) {
+        return res.status(404).json({ error: "Correlation rule not found." });
+      }
+      return res.json({ rule: updated });
+    } catch (err: any) {
+      return res.status(400).json({ error: err?.message || "Failed to update correlation rule." });
+    }
+  });
+
+  app.delete("/api/siem/syslog/rules/:id", (req, res) => {
+    try {
+      const deleted = deleteSyslogRule(req.params.id);
+      if (!deleted) {
+        return res.status(404).json({ error: "Correlation rule not found." });
+      }
+      return res.json({ deleted: true, id: req.params.id });
+    } catch (err: any) {
+      return res.status(500).json({ error: err?.message || "Failed to delete correlation rule." });
+    }
+  });
+
+  // Real-Time Server-Sent Events (SSE) Syslog Stream
+  app.get("/api/siem/syslog/stream", (req, res) => {
+    res.setHeader("Content-Type", "text/event-stream");
+    res.setHeader("Cache-Control", "no-cache, no-transform");
+    res.setHeader("Connection", "keep-alive");
+    res.setHeader("X-Accel-Buffering", "no");
+    res.flushHeaders?.();
+
+    res.write(`event: connected\ndata: ${JSON.stringify(getSyslogCollectorStatus())}\n\n`);
+
+    const onEvent = (evt: SyslogEventRecord) => {
+      try {
+        res.write(`event: syslog-event\ndata: ${JSON.stringify(evt)}\n\n`);
+      } catch {}
+    };
+
+    const onAlert = (alert: SyslogAlertPayload) => {
+      try {
+        res.write(`event: syslog-alert\ndata: ${JSON.stringify(alert)}\n\n`);
+      } catch {}
+    };
+
+    const onProgress = (progress: ThresholdProgressRecord) => {
+      try {
+        res.write(`event: threshold-progress\ndata: ${JSON.stringify(progress)}\n\n`);
+      } catch {}
+    };
+
+    const onCorrelation = (correlation: SyslogCorrelationRecord) => {
+      try {
+        res.write(`event: syslog-correlation\ndata: ${JSON.stringify(correlation)}\n\n`);
+      } catch {}
+    };
+
+    syslogEventBus.on("event", onEvent);
+    syslogEventBus.on("alert", onAlert);
+    syslogEventBus.on("threshold-progress", onProgress);
+    syslogEventBus.on("correlation", onCorrelation);
+
+    const heartbeat = setInterval(() => {
+      try {
+        res.write(`event: heartbeat\ndata: ${JSON.stringify({ ts: Date.now() })}\n\n`);
+      } catch {}
+    }, 20000);
+    heartbeat.unref?.();
+
+    req.on("close", () => {
+      clearInterval(heartbeat);
+      syslogEventBus.off("event", onEvent);
+      syslogEventBus.off("alert", onAlert);
+      syslogEventBus.off("threshold-progress", onProgress);
+      syslogEventBus.off("correlation", onCorrelation);
+    });
+  });
 
   app.get("/api/secmon/events/since", (req, res) => {
     const rawSince = Number(req.query.since);
@@ -6995,6 +7478,15 @@ Sent automatically by NetSec Port Monitoring Engine.
   app.listen(PORT, "0.0.0.0", () => {
     console.log(`Server running on http://localhost:${PORT}`);
     startEmailSchedulerDaemon();
+    startSyslogCollector()
+      .then((st) => {
+        console.log(
+          `[Syslog SIEM] Collector ready on ${st.bindHost} — UDP:${st.udpPort} (${st.udpRunning ? "UP" : st.udpError || "DOWN"}) | TCP:${st.tcpPort} (${st.tcpRunning ? "UP" : st.tcpError || "DOWN"})`
+        );
+      })
+      .catch((err) => {
+        console.error("[Syslog SIEM] Failed to auto-start syslog collector:", err);
+      });
   });
 }
 

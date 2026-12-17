@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useMemo } from 'react';
-import { Shield, Activity, Globe, Search, Server, Database, Terminal, Wrench, Calculator, ShieldCheck, Key, LayoutDashboard, ArrowRight, Sun, Moon, Settings as SettingsIcon, Mail, Fingerprint as FingerprintIcon, ShieldAlert, Radar, FileText, Sliders, ArrowUpDown, Check, RotateCcw, GripVertical, MapPin } from 'lucide-react';
+import { Shield, Activity, Globe, Search, Server, Database, Terminal, Wrench, Calculator, ShieldCheck, Key, LayoutDashboard, ArrowRight, Sun, Moon, Settings as SettingsIcon, Mail, Fingerprint as FingerprintIcon, ShieldAlert, Radar, FileText, Sliders, ArrowUpDown, Check, RotateCcw, GripVertical, MapPin, Radio } from 'lucide-react';
 import { clsx } from 'clsx';
 import { twMerge } from 'tailwind-merge';
 
@@ -37,6 +37,7 @@ import LiveThreatFeedWidget from './components/LiveThreatFeedWidget';
 import ThreatHeatmapWidget from './components/ThreatHeatmapWidget';
 import MetasploitWorkspace from './components/MetasploitWorkspace';
 import IocDatabaseView from './components/IocDatabaseView';
+import SyslogSiemView from './components/SyslogSiemView';
 import DashboardQuickActions, {
   QuickActionResultPanel,
   type QuickActionPanelData,
@@ -111,7 +112,12 @@ function AppContent({
             if (!next.includes('iocdb')) next = [...next, 'iocdb'];
             localStorage.setItem('netsec_migrated_iocdb_v1', '1');
           }
-          if (!migratedGeoMap || !migratedMetasploit || !migratedIocDb) {
+          const migratedSyslogSiem = localStorage.getItem('netsec_migrated_syslogsiem_v1');
+          if (!migratedSyslogSiem) {
+            if (!next.includes('syslogsiem')) next = [...next, 'syslogsiem'];
+            localStorage.setItem('netsec_migrated_syslogsiem_v1', '1');
+          }
+          if (!migratedGeoMap || !migratedMetasploit || !migratedIocDb || !migratedSyslogSiem) {
             localStorage.setItem('netsec_enabled_tabs', JSON.stringify(next));
           }
           return next;
@@ -121,8 +127,9 @@ function AppContent({
     localStorage.setItem('netsec_migrated_threatgeomap_v1', '1');
     localStorage.setItem('netsec_migrated_metasploit_v1', '1');
     localStorage.setItem('netsec_migrated_iocdb_v1', '1');
+    localStorage.setItem('netsec_migrated_syslogsiem_v1', '1');
     return [
-      'dashboard', 'metadefender', 'secmon', 'threathistory', 'networkmap', 'reportgen',
+      'dashboard', 'metadefender', 'secmon', 'syslogsiem', 'threathistory', 'networkmap', 'reportgen',
       'iocdb', 'threatgeomap', 'fingerprint', 'dns', 'ping', 'portscan', 'nmap', 'zmap',
       'nettools', 'webanalysis', 'smtp', 'emailtest', 'webshell', 'vulnscan', 'metasploit',
       'threatintel', 'osint', 'pcap', 'ipcalc', 'wpscan', 'cve', 'password', 'settings'
@@ -208,7 +215,7 @@ function AppContent({
 
   const handleResetTabs = () => {
     const defaultTabs = [
-      'dashboard', 'metadefender', 'secmon', 'threathistory', 'networkmap', 'reportgen',
+      'dashboard', 'metadefender', 'secmon', 'syslogsiem', 'threathistory', 'networkmap', 'reportgen',
       'iocdb', 'threatgeomap', 'fingerprint', 'dns', 'ping', 'portscan', 'nmap', 'zmap',
       'nettools', 'webanalysis', 'smtp', 'emailtest', 'webshell', 'vulnscan', 'metasploit',
       'threatintel', 'osint', 'pcap', 'ipcalc', 'wpscan', 'cve', 'password', 'settings'
@@ -311,6 +318,7 @@ function AppContent({
     // Overview & SIEM Monitoring
     { id: 'dashboard', name: 'Dashboard Overview', category: 'Overview & SIEM', icon: LayoutDashboard },
     { id: 'secmon', name: 'Security Monitoring Service', category: 'Overview & SIEM', icon: Activity },
+    { id: 'syslogsiem', name: 'SIEM Syslog Collector', category: 'Overview & SIEM', icon: Radio },
     { id: 'threathistory', name: 'SIEM Threat History', category: 'Overview & SIEM', icon: ShieldAlert },
     { id: 'networkmap', name: 'Network Topology Map', category: 'Overview & SIEM', icon: Globe },
     { id: 'reportgen', name: 'Security Report Generator', category: 'Overview & SIEM', icon: FileText },
@@ -925,6 +933,14 @@ function AppContent({
             {/* Direct Tool / Service Views */}
             {activeTab === 'metadefender' && <MetaDefenderSandbox initialTarget={globalTarget} />}
             {activeTab === 'secmon' && <SecurityMonitoringService />}
+            {activeTab === 'syslogsiem' && (
+              <SyslogSiemView
+                onPivotTool={(tool, target) => {
+                  setGlobalTarget(target);
+                  setActiveTab(tool);
+                }}
+              />
+            )}
             {activeTab === 'threathistory' && <ThreatHistoryView />}
             {activeTab === 'networkmap' && (
               <NetworkMap 

@@ -22,6 +22,7 @@ import {
   Search,
   Shield,
   ShieldAlert,
+  SlidersHorizontal,
   Terminal,
   Trash2,
   Upload,
@@ -84,10 +85,13 @@ interface SimulatedModuleItem {
   category: Exclude<MsfCategoryId, 'msfconsole'>;
   stage: string;
   platform: string;
+  tags: string[];
   summary: string;
   defensiveNote: string;
   defaultOptions: Record<string, string>;
 }
+
+type ModuleBrowserCategoryFilter = 'all' | Exclude<MsfCategoryId, 'msfconsole'>;
 
 interface TerminalLine {
   id: string;
@@ -111,6 +115,7 @@ const SIMULATED_MODULES: SimulatedModuleItem[] = [
     category: 'exploit',
     stage: 'Verification Simulation',
     platform: 'HTTP / Lab',
+    tags: ['web', 'http', 'waf', 'misconfig', 'dry-run'],
     summary:
       'Demonstrates the workflow of selecting a service validation module, setting lab scope options, and verifying patch status before remediation.',
     defensiveNote:
@@ -129,6 +134,7 @@ const SIMULATED_MODULES: SimulatedModuleItem[] = [
     category: 'exploit',
     stage: 'Patch Readiness Check',
     platform: 'Network / Lab',
+    tags: ['legacy', 'smb', 'protocol', 'patch', 'check-only'],
     summary:
       'Simulates checking whether an isolated lab host still advertises deprecated protocol versions that require immediate upgrades.',
     defensiveNote:
@@ -147,6 +153,7 @@ const SIMULATED_MODULES: SimulatedModuleItem[] = [
     category: 'exploit',
     stage: 'Access Control Drill',
     platform: 'App / Lab',
+    tags: ['auth', 'api', 'rbac', 'session', 'https'],
     summary:
       'Models how an analyst configures parameters and reviews defensive telemetry when auditing session and role boundaries in a test environment.',
     defensiveNote:
@@ -158,6 +165,24 @@ const SIMULATED_MODULES: SimulatedModuleItem[] = [
       MODE: 'dry-run',
     },
   },
+  {
+    id: 'exp-container-hardening',
+    path: 'lab/exploit/container_isolation_review',
+    title: 'Container Isolation Baseline Check',
+    category: 'exploit',
+    stage: 'Runtime Hardening Drill',
+    platform: 'Linux / Lab',
+    tags: ['container', 'linux', 'isolation', 'seccomp', 'baseline'],
+    summary:
+      'Simulates verifying container privilege boundaries, read-only root filesystems, and seccomp profile enforcement in a training lab.',
+    defensiveNote:
+      'Run workloads as non-root users, drop unused Linux capabilities, and enforce strict seccomp and AppArmor profiles.',
+    defaultOptions: {
+      TARGET_LAB: '192.0.2.55',
+      PROFILE: 'restricted',
+      MODE: 'check-only',
+    },
+  },
 
   // Payload category (conceptual architecture & telemetry training only)
   {
@@ -167,6 +192,7 @@ const SIMULATED_MODULES: SimulatedModuleItem[] = [
     category: 'payload',
     stage: 'Conceptual Architecture',
     platform: 'Cross-Platform / Lab',
+    tags: ['staged', 'loader', 'edr', 'egress', 'architecture'],
     summary:
       'Explains the structural difference between multi-stage loaders and single-stage artifacts from a blue-team detection perspective.',
     defensiveNote:
@@ -185,6 +211,7 @@ const SIMULATED_MODULES: SimulatedModuleItem[] = [
     category: 'payload',
     stage: 'Telemetry Analysis',
     platform: 'Linux / Lab',
+    tags: ['telemetry', 'tls', 'ndr', 'ids', 'channel'],
     summary:
       'Walks through how interactive post-assessment channels behave in network telemetry so defenders can tune IDS and NDR rules.',
     defensiveNote:
@@ -203,6 +230,7 @@ const SIMULATED_MODULES: SimulatedModuleItem[] = [
     category: 'payload',
     stage: 'Blue-Team Tuning',
     platform: 'Windows / Lab',
+    tags: ['encoding', 'behavioral', 'edr', 'logging', 'signature'],
     summary:
       'Illustrates why defenders rely on behavioral and memory telemetry rather than static byte signatures alone.',
     defensiveNote:
@@ -222,6 +250,7 @@ const SIMULATED_MODULES: SimulatedModuleItem[] = [
     category: 'auxiliary',
     stage: 'Configuration Audit',
     platform: 'HTTP / Lab',
+    tags: ['http', 'headers', 'hsts', 'csp', 'web'],
     summary:
       'Simulates reviewing HSTS, CSP, X-Frame-Options, and server banner disclosures across an isolated lab subnet.',
     defensiveNote:
@@ -239,6 +268,7 @@ const SIMULATED_MODULES: SimulatedModuleItem[] = [
     category: 'auxiliary',
     stage: 'Cryptography Audit',
     platform: 'TLS / Lab',
+    tags: ['tls', 'ssl', 'cipher', 'crypto', 'certificate'],
     summary:
       'Simulates enumerating negotiated TLS protocol versions and certificate validity windows in a training network.',
     defensiveNote:
@@ -256,6 +286,7 @@ const SIMULATED_MODULES: SimulatedModuleItem[] = [
     category: 'auxiliary',
     stage: 'Asset Discovery',
     platform: 'TCP / Lab',
+    tags: ['banner', 'ports', 'inventory', 'tcp', 'discovery'],
     summary:
       'Simulates cataloging active service banners in a lab range to compare exposed ports against an approved asset inventory.',
     defensiveNote:
@@ -266,7 +297,91 @@ const SIMULATED_MODULES: SimulatedModuleItem[] = [
       THREADS: '8',
     },
   },
+  {
+    id: 'aux-ssh-policy',
+    path: 'lab/auxiliary/scanner_ssh_policy',
+    title: 'SSH Algorithm & Key Policy Auditor',
+    category: 'auxiliary',
+    stage: 'Configuration Audit',
+    platform: 'Network / Lab',
+    tags: ['ssh', 'crypto', 'kex', 'hardening', 'port22'],
+    summary:
+      'Simulates reviewing advertised SSH key exchange algorithms, cipher suites, and password-authentication policy flags in a lab.',
+    defensiveNote:
+      'Disable password authentication and legacy CBC/SHA-1 algorithms in sshd_config and restrict port 22 to jump hosts.',
+    defaultOptions: {
+      TARGET_LAB: '192.0.2.10-20',
+      PORT: '22',
+      REQUIRE_KEYS: 'true',
+    },
+  },
 ];
+
+const MODULE_CATEGORY_FILTER_OPTIONS: Array<{
+  id: ModuleBrowserCategoryFilter;
+  label: string;
+}> = [
+  { id: 'all', label: 'All' },
+  { id: 'exploit', label: 'Exploit' },
+  { id: 'auxiliary', label: 'Auxiliary' },
+  { id: 'payload', label: 'Payload' },
+];
+
+function matchesModuleKeywords(mod: SimulatedModuleItem, rawQuery: string): boolean {
+  const tokens = rawQuery
+    .trim()
+    .toLowerCase()
+    .split(/\s+/)
+    .filter(Boolean);
+  if (tokens.length === 0) return true;
+
+  const haystack = [
+    mod.path,
+    mod.title,
+    mod.category,
+    mod.stage,
+    mod.platform,
+    mod.summary,
+    mod.defensiveNote,
+    ...mod.tags,
+  ]
+    .join(' ')
+    .toLowerCase();
+
+  return tokens.every((token) => haystack.includes(token));
+}
+
+function renderHighlightedText(text: string, rawQuery: string): React.ReactNode {
+  const tokens = Array.from(
+    new Set(
+      rawQuery
+        .trim()
+        .toLowerCase()
+        .split(/\s+/)
+        .filter((t) => t.length >= 2)
+    )
+  );
+  if (tokens.length === 0) return text;
+
+  const escaped = tokens.map((t) => t.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'));
+  const regex = new RegExp(`(${escaped.join('|')})`, 'gi');
+  const parts = text.split(regex);
+  if (parts.length <= 1) return text;
+
+  const tokenSet = new Set(tokens);
+  return parts.map((part, idx) =>
+    tokenSet.has(part.toLowerCase()) ? (
+      <mark
+        key={`hl-${idx}`}
+        className="bg-emerald-500/20 text-emerald-800 dark:text-emerald-200 rounded px-0.5"
+      >
+        {part}
+      </mark>
+    ) : (
+      <React.Fragment key={`txt-${idx}`}>{part}</React.Fragment>
+    )
+  );
+}
 
 const CATEGORY_TABS: Array<{
   id: MsfCategoryId;
@@ -1013,6 +1128,9 @@ const MACRO_SCOPE_LABELS: Record<MacroScopeId, string> = {
 
 export default function MetasploitWorkspace() {
   const [activeCategory, setActiveCategory] = useState<MsfCategoryId>('exploit');
+  const [moduleCategoryFilter, setModuleCategoryFilter] =
+    useState<ModuleBrowserCategoryFilter>('exploit');
+  const [modulePlatformFilter, setModulePlatformFilter] = useState<string>('all');
   const [searchQuery, setSearchQuery] = useState('');
   const [commandInput, setCommandInput] = useState('');
   const [historyCursor, setHistoryCursor] = useState<number>(-1);
@@ -1069,21 +1187,49 @@ export default function MetasploitWorkspace() {
 
   const currentTerminal = terminals[activeCategory];
 
+  const availableModulePlatforms = useMemo(() => {
+    const platforms = new Set<string>();
+    SIMULATED_MODULES.forEach((m) => platforms.add(m.platform));
+    return Array.from(platforms).sort((a, b) => a.localeCompare(b));
+  }, []);
+
+  const keywordMatchedModules = useMemo(() => {
+    return SIMULATED_MODULES.filter((m) => {
+      if (modulePlatformFilter !== 'all' && m.platform !== modulePlatformFilter) {
+        return false;
+      }
+      return matchesModuleKeywords(m, searchQuery);
+    });
+  }, [searchQuery, modulePlatformFilter]);
+
+  const moduleCountsByCategory = useMemo(() => {
+    const counts: Record<ModuleBrowserCategoryFilter, number> = {
+      all: keywordMatchedModules.length,
+      exploit: 0,
+      auxiliary: 0,
+      payload: 0,
+    };
+    keywordMatchedModules.forEach((m) => {
+      counts[m.category] += 1;
+    });
+    return counts;
+  }, [keywordMatchedModules]);
+
   const categoryModules = useMemo(() => {
-    const base =
-      activeCategory === 'msfconsole'
-        ? SIMULATED_MODULES
-        : SIMULATED_MODULES.filter((m) => m.category === activeCategory);
-    const q = searchQuery.trim().toLowerCase();
-    if (!q) return base;
-    return base.filter(
-      (m) =>
-        m.path.toLowerCase().includes(q) ||
-        m.title.toLowerCase().includes(q) ||
-        m.platform.toLowerCase().includes(q) ||
-        m.summary.toLowerCase().includes(q)
-    );
-  }, [activeCategory, searchQuery]);
+    if (moduleCategoryFilter === 'all') return keywordMatchedModules;
+    return keywordMatchedModules.filter((m) => m.category === moduleCategoryFilter);
+  }, [keywordMatchedModules, moduleCategoryFilter]);
+
+  const hasActiveModuleFilters =
+    searchQuery.trim().length > 0 ||
+    modulePlatformFilter !== 'all' ||
+    moduleCategoryFilter !== (activeCategory === 'msfconsole' ? 'all' : activeCategory);
+
+  const handleResetModuleFilters = () => {
+    setSearchQuery('');
+    setModulePlatformFilter('all');
+    setModuleCategoryFilter(activeCategory === 'msfconsole' ? 'all' : activeCategory);
+  };
 
   const activeModule = useMemo(
     () => SIMULATED_MODULES.find((m) => m.id === currentTerminal.activeModuleId) || null,
@@ -1922,7 +2068,13 @@ export default function MetasploitWorkspace() {
   };
 
   const handleLoadModuleInCli = (mod: SimulatedModuleItem) => {
-    executeSimulatedCommand(`use ${mod.path}`, activeCategory);
+    const targetCategory: MsfCategoryId =
+      activeCategory === 'msfconsole' ? 'msfconsole' : mod.category;
+    if (targetCategory !== activeCategory) {
+      setActiveCategory(targetCategory);
+      setHistoryCursor(-1);
+    }
+    executeSimulatedCommand(`use ${mod.path}`, targetCategory);
     inputRef.current?.focus();
   };
 
@@ -2023,7 +2175,7 @@ export default function MetasploitWorkspace() {
                 data-testid={`msf-tab-${tab.id}`}
                 onClick={() => {
                   setActiveCategory(tab.id);
-                  setSearchQuery('');
+                  setModuleCategoryFilter(tab.id === 'msfconsole' ? 'all' : tab.id);
                   setHistoryCursor(-1);
                 }}
                 className={clsx(
@@ -2057,37 +2209,173 @@ export default function MetasploitWorkspace() {
       {/* Main Split Workspace: Left Module Catalog + Right Interactive CLI Simulation */}
       <div className="grid grid-cols-1 xl:grid-cols-12 gap-6 items-start">
         {/* Module Reference & Defensive Guidance Panel */}
-        <div className="xl:col-span-5 bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 rounded-2xl p-5 space-y-4">
+        <div
+          data-testid="msf-module-browser"
+          className="xl:col-span-5 bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 rounded-2xl p-5 space-y-4"
+        >
           <div className="flex items-center justify-between gap-2">
             <h3 className="text-sm font-semibold text-zinc-900 dark:text-zinc-100 inline-flex items-center gap-2">
               <BookOpen size={15} className="text-emerald-500" />
-              {currentTabMeta.label} Modules
+              Module Browser
             </h3>
-            <span className="text-xs font-mono tabular-nums text-zinc-500">
-              {categoryModules.length} available
+            <span
+              data-testid="msf-module-result-count"
+              className="text-xs font-mono tabular-nums text-zinc-500"
+            >
+              {categoryModules.length} of {SIMULATED_MODULES.length} shown
             </span>
           </div>
 
-          <div className="relative">
-            <Search size={14} className="absolute left-3 top-1/2 -translate-y-1/2 text-zinc-400" />
-            <input
-              type="text"
-              value={searchQuery}
-              onChange={(e) => setSearchQuery(e.target.value)}
-              placeholder={`Filter ${currentTabMeta.label.toLowerCase()} modules...`}
-              data-testid="msf-module-search"
-              className="w-full pl-9 pr-3 py-2 rounded-xl bg-zinc-50 dark:bg-zinc-950 border border-zinc-200 dark:border-zinc-800 text-xs text-zinc-900 dark:text-zinc-100 focus:outline-none focus:border-emerald-500"
-            />
+          {/* Real-Time Keyword & Category Search Filter Bar */}
+          <div
+            data-testid="msf-module-filter-bar"
+            className="space-y-2.5 p-3 rounded-xl bg-zinc-50 dark:bg-zinc-950/80 border border-zinc-200 dark:border-zinc-800"
+          >
+            {/* Keyword Search Input */}
+            <div className="relative">
+              <Search
+                size={14}
+                className="absolute left-3 top-1/2 -translate-y-1/2 text-zinc-400 pointer-events-none"
+              />
+              <input
+                type="text"
+                value={searchQuery}
+                onChange={(e) => setSearchQuery(e.target.value)}
+                placeholder="Search by keyword, path, tag, or platform (e.g. tls, http, ssh)..."
+                data-testid="msf-module-search"
+                aria-label="Search Metasploit exploit and auxiliary modules"
+                className="w-full pl-9 pr-8 py-2 rounded-xl bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 text-xs text-zinc-900 dark:text-zinc-100 placeholder:text-zinc-400 focus:outline-none focus:border-emerald-500"
+              />
+              {searchQuery && (
+                <button
+                  type="button"
+                  data-testid="msf-module-search-clear"
+                  onClick={() => setSearchQuery('')}
+                  aria-label="Clear keyword search"
+                  className="absolute right-2.5 top-1/2 -translate-y-1/2 p-0.5 rounded text-zinc-400 hover:text-zinc-700 dark:hover:text-zinc-200"
+                >
+                  <X size={13} />
+                </button>
+              )}
+            </div>
+
+            {/* Category Segmented Filter + Platform Filter */}
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div
+                role="group"
+                aria-label="Filter modules by category"
+                data-testid="msf-module-category-filter"
+                className="inline-flex flex-wrap items-center p-0.5 rounded-lg bg-zinc-200/60 dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 text-[11px]"
+              >
+                {MODULE_CATEGORY_FILTER_OPTIONS.map((opt) => {
+                  const isActive = moduleCategoryFilter === opt.id;
+                  const count = moduleCountsByCategory[opt.id];
+                  return (
+                    <button
+                      key={opt.id}
+                      type="button"
+                      data-testid={`msf-module-cat-${opt.id}`}
+                      aria-pressed={isActive}
+                      onClick={() => setModuleCategoryFilter(opt.id)}
+                      className={clsx(
+                        'px-2 py-1 rounded-md font-medium transition-colors inline-flex items-center gap-1 whitespace-nowrap',
+                        isActive
+                          ? 'bg-white dark:bg-zinc-800 text-zinc-900 dark:text-zinc-100 shadow-xs'
+                          : 'text-zinc-600 dark:text-zinc-400 hover:text-zinc-900 dark:hover:text-zinc-200'
+                      )}
+                    >
+                      <span>{opt.label}</span>
+                      <span
+                        className={clsx(
+                          'font-mono tabular-nums text-[10px]',
+                          isActive ? 'text-emerald-600 dark:text-emerald-400' : 'text-zinc-400'
+                        )}
+                      >
+                        {count}
+                      </span>
+                    </button>
+                  );
+                })}
+              </div>
+
+              <div className="flex items-center gap-1.5">
+                <div className="relative inline-flex items-center">
+                  <SlidersHorizontal
+                    size={11}
+                    className="absolute left-2 text-zinc-400 pointer-events-none"
+                  />
+                  <select
+                    aria-label="Filter modules by platform"
+                    data-testid="msf-module-platform-select"
+                    value={modulePlatformFilter}
+                    onChange={(e) => setModulePlatformFilter(e.target.value)}
+                    className="pl-6 pr-2 py-1 rounded-lg bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 text-[11px] font-medium text-zinc-700 dark:text-zinc-300 focus:outline-none focus:border-emerald-500"
+                  >
+                    <option value="all">All Platforms</option>
+                    {availableModulePlatforms.map((plat) => (
+                      <option key={plat} value={plat}>
+                        {plat}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                {hasActiveModuleFilters && (
+                  <button
+                    type="button"
+                    data-testid="msf-module-reset-filters"
+                    onClick={handleResetModuleFilters}
+                    title="Reset module search and filters"
+                    className="px-2 py-1 rounded-lg border border-zinc-200 dark:border-zinc-700 bg-white dark:bg-zinc-900 hover:bg-zinc-100 dark:hover:bg-zinc-800 text-[11px] font-medium text-zinc-600 dark:text-zinc-300 inline-flex items-center gap-1 transition-colors whitespace-nowrap"
+                  >
+                    <RotateCcw size={10} />
+                    Reset
+                  </button>
+                )}
+              </div>
+            </div>
           </div>
 
-          <div className="space-y-2.5 max-h-[460px] overflow-y-auto pr-1">
+          <div className="space-y-2.5 max-h-[440px] overflow-y-auto pr-1">
             {categoryModules.length === 0 ? (
-              <div className="p-6 text-center text-xs text-zinc-500 border border-dashed border-zinc-200 dark:border-zinc-800 rounded-xl">
-                No simulated modules match &ldquo;{searchQuery}&rdquo;.
+              <div
+                data-testid="msf-module-empty-state"
+                className="p-6 text-center text-xs text-zinc-500 border border-dashed border-zinc-200 dark:border-zinc-800 rounded-xl space-y-2.5"
+              >
+                <p>
+                  No simulated modules match
+                  {searchQuery.trim() ? ` “${searchQuery.trim()}”` : ' the selected filters'}.
+                </p>
+                <div className="flex flex-wrap items-center justify-center gap-2">
+                  {moduleCategoryFilter !== 'all' && moduleCountsByCategory.all > 0 && (
+                    <button
+                      type="button"
+                      data-testid="msf-module-search-all-categories-btn"
+                      onClick={() => setModuleCategoryFilter('all')}
+                      className="px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-[11px] font-semibold transition-colors"
+                    >
+                      Search All Categories ({moduleCountsByCategory.all})
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={handleResetModuleFilters}
+                    className="px-3 py-1.5 rounded-lg border border-zinc-200 dark:border-zinc-700 text-[11px] font-medium text-zinc-700 dark:text-zinc-300 hover:bg-zinc-100 dark:hover:bg-zinc-800 transition-colors"
+                  >
+                    Clear Filters
+                  </button>
+                </div>
               </div>
             ) : (
               categoryModules.map((mod) => {
                 const isSelected = currentTerminal.activeModuleId === mod.id;
+                const categoryTone =
+                  mod.category === 'exploit'
+                    ? 'text-amber-700 dark:text-amber-300 bg-amber-500/10 border-amber-500/25'
+                    : mod.category === 'auxiliary'
+                    ? 'text-sky-700 dark:text-sky-300 bg-sky-500/10 border-sky-500/25'
+                    : 'text-violet-700 dark:text-violet-300 bg-violet-500/10 border-violet-500/25';
+
                 return (
                   <div
                     key={mod.id}
@@ -2102,10 +2390,10 @@ export default function MetasploitWorkspace() {
                     <div className="flex items-start justify-between gap-2">
                       <div className="min-w-0">
                         <div className="text-xs font-semibold text-zinc-900 dark:text-zinc-100 truncate">
-                          {mod.title}
+                          {renderHighlightedText(mod.title, searchQuery)}
                         </div>
                         <div className="text-[11px] font-mono text-emerald-700 dark:text-emerald-400 truncate mt-0.5">
-                          {mod.path}
+                          {renderHighlightedText(mod.path, searchQuery)}
                         </div>
                       </div>
                       <button
@@ -2118,14 +2406,22 @@ export default function MetasploitWorkspace() {
                       </button>
                     </div>
 
-                    <div className="text-[11px] text-zinc-500 dark:text-zinc-400">
+                    <div className="flex flex-wrap items-center gap-1.5 text-[11px] text-zinc-500 dark:text-zinc-400">
+                      <span
+                        className={clsx(
+                          'px-1.5 py-0.5 rounded border text-[10px] font-semibold uppercase tracking-wide',
+                          categoryTone
+                        )}
+                      >
+                        {mod.category}
+                      </span>
                       <span>{mod.stage}</span>
-                      <span className="mx-1.5" aria-hidden="true">·</span>
+                      <span aria-hidden="true">·</span>
                       <span>{mod.platform}</span>
                     </div>
 
                     <p className="text-[11px] leading-relaxed text-zinc-600 dark:text-zinc-400">
-                      {mod.summary}
+                      {renderHighlightedText(mod.summary, searchQuery)}
                     </p>
 
                     <div className="pt-2 border-t border-zinc-200/80 dark:border-zinc-800/80 flex items-start gap-1.5 text-[11px] text-zinc-600 dark:text-zinc-400">

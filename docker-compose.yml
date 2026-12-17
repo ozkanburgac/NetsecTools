@@ -1,0 +1,36 @@
+services:
+  netsec-siem:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: netsec-siem
+    restart: unless-stopped
+    ports:
+      # NetSec Dashboard & REST / SSE API
+      - "3000:3000"
+      # Standard On-Premise Syslog (RFC 3164 / RFC 5424) -> non-root container port 1514
+      - "514:1514/udp"
+      - "514:1514/tcp"
+    environment:
+      NODE_ENV: production
+      PORT: "3000"
+      SYSLOG_BIND_HOST: "0.0.0.0"
+      SYSLOG_UDP_PORT: "1514"
+      SYSLOG_TCP_PORT: "1514"
+      # Optional: Require Bearer token on HTTP batch ingestion (/api/siem/syslog/ingest)
+      SYSLOG_INGEST_TOKEN: "${SYSLOG_INGEST_TOKEN:-}"
+      GEMINI_API_KEY: "${GEMINI_API_KEY:-}"
+      VT_API_KEY: "${VT_API_KEY:-}"
+      SHODAN_API_KEY: "${SHODAN_API_KEY:-}"
+    volumes:
+      # Persist SQLite SIEM database (syslog-siem.db) & IOC records across container restarts
+      - netsec_siem_data:/app/data
+    networks:
+      - siem-net
+
+volumes:
+  netsec_siem_data:
+
+networks:
+  siem-net:
+    driver: bridge
