@@ -60,7 +60,16 @@ import {
   querySyslogCorrelations,
   updateSyslogCorrelationStatus,
   clearSyslogCorrelations,
+  listCustomParsers,
+  createCustomParser,
+  updateCustomParser,
+  deleteCustomParser,
+  testCustomParserDraft,
+  GROK_PATTERNS,
+  CUSTOM_PARSER_TEMPLATES,
   getActiveThresholdTrackers,
+  isHttpIngestAuthEnabled,
+  setHttpIngestAuthEnabled,
   verifySyslogIngestToken,
   setSyslogAlertCallback,
   setSyslogCorrelationCallback,
@@ -1162,6 +1171,19 @@ async function startServer() {
     }
   });
 
+  // Enable or disable HTTP Syslog Ingest authentication (persisted in SQLite)
+  app.patch("/api/siem/syslog/ingest-auth", (req, res) => {
+    try {
+      if (typeof req.body?.enabled !== "boolean") {
+        return res.status(400).json({ error: 'Request body must include a boolean "enabled" field.' });
+      }
+      setHttpIngestAuthEnabled(req.body.enabled);
+      return res.json(getSyslogCollectorStatus());
+    } catch (err: any) {
+      return res.status(500).json({ error: err?.message || "Failed to update HTTP ingest auth setting." });
+    }
+  });
+
   // HTTP Syslog Batch Ingestion Endpoint (for Fluent Bit, Vector, Logstash, curl, or webhooks)
   app.post("/api/siem/syslog/ingest", (req, res) => {
     try {
@@ -1169,7 +1191,12 @@ async function startServer() {
       const tokenHeader = typeof req.headers["x-syslog-token"] === "string" ? req.headers["x-syslog-token"] : undefined;
 
       if (!verifySyslogIngestToken(authHeader, tokenHeader)) {
-        return res.status(401).json({ error: "Unauthorized: invalid or missing syslog ingest token." });
+        const tokenConfigured = Boolean(process.env.SYSLOG_INGEST_TOKEN?.trim());
+        const message =
+          isHttpIngestAuthEnabled() && !tokenConfigured
+            ? "Unauthorized: HTTP ingest authentication is enabled, but SYSLOG_INGEST_TOKEN is not configured on the server."
+            : "Unauthorized: invalid or missing syslog ingest token.";
+        return res.status(401).json({ error: message });
       }
 
       const rawItems: Array<{ message: string; sourceIp?: string }> = [];
@@ -1414,6 +1441,83 @@ async function startServer() {
       return res.json({ deleted: true, id: req.params.id });
     } catch (err: any) {
       return res.status(500).json({ error: err?.message || "Failed to delete correlation rule." });
+    }
+  });
+
+  // Custom Regex / Grok Pattern Parsers CRUD & Live Sandbox Tester
+  app.get("/api/siem/syslog/parsers", (_req, res) => {
+    try {
+      res.json({
+        parsers: listCustomParsers(),
+        grokPatterns: GROK_PATTERNS,
+        templates: CUSTOM_PARSER_TEMPLATES,
+      });
+    } catch (err: any) {
+      res.status(500).json({ error: err?.message || "Failed to list custom syslog parsers." });
+    }
+  });
+
+  app.post("/api/siem/syslog/parsers/test", (req, res) => {
+    try {
+      const result = testCustomParserDraft({
+        syntax: req.body?.syntax,
+        pattern: typeof req.body?.pattern === "string" ? req.body.pattern : "",
+        matchFilter: typeof req.body?.matchFilter === "string" ? req.body.matchFilter : "",
+        vendor: typeof req.body?.vendor === "string" ? req.body.vendor : "Custom Appliance",
+        deviceType: req.body?.deviceType,
+        defaultAction: req.body?.defaultAction,
+        fieldMappings: req.body?.fieldMappings,
+        sampleLog: typeof req.body?.sampleLog === "string" ? req.body.sampleLog : "",
+      });
+      return res.json(result);
+    } catch (err: any) {
+      return res.status(400).json({ error: err?.message || "Failed to test custom parser pattern." });
+    }
+  });
+
+  app.post("/api/siem/syslog/parsers", (req, res) => {
+    try {
+      const created = createCustomParser({
+        name: req.body?.name,
+        description: req.body?.description,
+        vendor: req.body?.vendor,
+        deviceType: req.body?.deviceType,
+        syntax: req.body?.syntax,
+        pattern: req.body?.pattern,
+        matchFilter: req.body?.matchFilter,
+        defaultAction: req.body?.defaultAction,
+        fieldMappings: req.body?.fieldMappings,
+        sampleLog: req.body?.sampleLog,
+        priority: req.body?.priority,
+        enabled: req.body?.enabled,
+      });
+      return res.status(201).json({ parser: created, status: getSyslogCollectorStatus() });
+    } catch (err: any) {
+      return res.status(400).json({ error: err?.message || "Failed to create custom parser." });
+    }
+  });
+
+  app.patch("/api/siem/syslog/parsers/:id", (req, res) => {
+    try {
+      const updated = updateCustomParser(req.params.id, req.body || {});
+      if (!updated) {
+        return res.status(404).json({ error: "Custom parser not found." });
+      }
+      return res.json({ parser: updated, status: getSyslogCollectorStatus() });
+    } catch (err: any) {
+      return res.status(400).json({ error: err?.message || "Failed to update custom parser." });
+    }
+  });
+
+  app.delete("/api/siem/syslog/parsers/:id", (req, res) => {
+    try {
+      const deleted = deleteCustomParser(req.params.id);
+      if (!deleted) {
+        return res.status(404).json({ error: "Custom parser not found." });
+      }
+      return res.json({ deleted: true, id: req.params.id, status: getSyslogCollectorStatus() });
+    } catch (err: any) {
+      return res.status(500).json({ error: err?.message || "Failed to delete custom parser." });
     }
   });
 

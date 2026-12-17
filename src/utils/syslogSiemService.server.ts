@@ -15,15 +15,44 @@ import {
   type CorrelationTimelineEntry,
   type SyslogCorrelationRecord,
 } from "./syslogCorrelationEngine.server.ts";
+import {
+  GROK_PATTERNS,
+  DEFAULT_CUSTOM_PARSERS,
+  CUSTOM_PARSER_TEMPLATES,
+  VALID_DEVICE_TYPES,
+  VALID_ACTIONS,
+  compileParserPattern,
+  compileCustomParserList,
+  evaluateCustomParsers,
+  testCustomParserPattern,
+  sanitizeFieldMappings,
+  type CustomParserSyntax,
+  type CustomParserFieldMappings,
+  type SyslogCustomParser,
+  type CustomParserDraftInput,
+  type CustomParserTestResult,
+  type CompiledCustomParser,
+  type GrokTokenDefinition,
+  type CustomParserTemplate,
+} from "./syslogCustomParser.server.ts";
 
 export {
   CORRELATION_PLAYBOOKS,
+  GROK_PATTERNS,
+  CUSTOM_PARSER_TEMPLATES,
   type SyslogDeviceType,
   type NormalizedSecurityAction,
   type NormalizedDeviceTelemetry,
   type CorrelationPlaybookDef,
   type CorrelationTimelineEntry,
   type SyslogCorrelationRecord,
+  type CustomParserSyntax,
+  type CustomParserFieldMappings,
+  type SyslogCustomParser,
+  type CustomParserDraftInput,
+  type CustomParserTestResult,
+  type GrokTokenDefinition,
+  type CustomParserTemplate,
 };
 
 export type SyslogProtocol = "UDP" | "TCP" | "HTTP";
@@ -61,6 +90,9 @@ export interface SyslogEventRecord {
   srcPort: number | null;
   dstPort: number | null;
   netProto: string | null;
+  matchedParserId: string | null;
+  matchedParserName: string | null;
+  parsedFields: Record<string, string>;
   matchedRuleId: string | null;
   matchedRuleName: string | null;
   alertSeverity: SiemAlertSeverity | null;
@@ -144,12 +176,15 @@ export interface SyslogCollectorStatus {
   startedAt: string | null;
   activeTcpClients: number;
   ingestTokenConfigured: boolean;
+  httpIngestAuthEnabled: boolean;
   totalStoredEvents: number;
   totalAlertsTriggered: number;
   openAlertsCount: number;
   openCorrelationsCount: number;
   totalCorrelationsCount: number;
   activeRulesCount: number;
+  activeParsersCount: number;
+  totalParsersCount: number;
   activeThresholdTrackersCount: number;
   eventsLastMinute: number;
   eventsPerSecond: number;
@@ -267,6 +302,8 @@ const ruleWindowMap = new Map<string, SlidingWindowBucket>();
 const ruleCooldownMap = new Map<string, number>();
 const correlationCooldownMap = new Map<string, number>();
 const MAX_STORED_CORRELATIONS = 3000;
+const MAX_CUSTOM_PARSERS = 100;
+let compiledCustomParsersCache: CompiledCustomParser[] | null = null;
 const recentIngestTimestamps: number[] = [];
 
 type AlertCallback = (alert: SyslogAlertPayload) => void;
@@ -623,6 +660,33 @@ function getDb(): InstanceType<typeof Database> {
     CREATE INDEX IF NOT EXISTS idx_syslog_corr_created_ms ON syslog_correlations(created_at_ms DESC);
     CREATE INDEX IF NOT EXISTS idx_syslog_corr_status ON syslog_correlations(status);
     CREATE INDEX IF NOT EXISTS idx_syslog_corr_playbook ON syslog_correlations(playbook_id);
+
+    CREATE TABLE IF NOT EXISTS syslog_custom_parsers (
+      id TEXT PRIMARY KEY,
+      name TEXT NOT NULL,
+      description TEXT NOT NULL,
+      vendor TEXT NOT NULL,
+      device_type TEXT NOT NULL DEFAULT 'firewall',
+      syntax TEXT NOT NULL DEFAULT 'grok',
+      pattern TEXT NOT NULL,
+      match_filter TEXT NOT NULL DEFAULT '',
+      default_action TEXT NOT NULL DEFAULT 'deny',
+      field_mappings_json TEXT NOT NULL DEFAULT '{}',
+      sample_log TEXT NOT NULL DEFAULT '',
+      priority INTEGER NOT NULL DEFAULT 100,
+      enabled INTEGER NOT NULL DEFAULT 1,
+      match_count INTEGER NOT NULL DEFAULT 0,
+      last_matched_at TEXT,
+      created_at TEXT NOT NULL
+    );
+
+    CREATE INDEX IF NOT EXISTS idx_syslog_parsers_priority ON syslog_custom_parsers(priority ASC);
+
+    CREATE TABLE IF NOT EXISTS syslog_collector_settings (
+      key TEXT PRIMARY KEY,
+      value TEXT NOT NULL,
+      updated_at TEXT NOT NULL
+    );
   `);
 
   const existingRuleCols = (db.prepare("PRAGMA table_info(syslog_rules)").all() as Array<{ name: string }>).map(
@@ -661,6 +725,15 @@ function getDb(): InstanceType<typeof Database> {
   }
   if (!existingEventCols.includes("net_proto")) {
     db.exec("ALTER TABLE syslog_events ADD COLUMN net_proto TEXT");
+  }
+  if (!existingEventCols.includes("matched_parser_id")) {
+    db.exec("ALTER TABLE syslog_events ADD COLUMN matched_parser_id TEXT");
+  }
+  if (!existingEventCols.includes("matched_parser_name")) {
+    db.exec("ALTER TABLE syslog_events ADD COLUMN matched_parser_name TEXT");
+  }
+  if (!existingEventCols.includes("parsed_fields_json")) {
+    db.exec("ALTER TABLE syslog_events ADD COLUMN parsed_fields_json TEXT NOT NULL DEFAULT '{}'");
   }
 
   db.exec(`
@@ -701,7 +774,37 @@ function getDb(): InstanceType<typeof Database> {
   });
   tx();
 
+  const insertParser = db.prepare(`
+    INSERT OR IGNORE INTO syslog_custom_parsers (
+      id, name, description, vendor, device_type, syntax, pattern, match_filter,
+      default_action, field_mappings_json, sample_log, priority, enabled,
+      match_count, last_matched_at, created_at
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, NULL, ?)
+  `);
+  const seedParsersTx = db.transaction(() => {
+    for (const p of DEFAULT_CUSTOM_PARSERS) {
+      insertParser.run(
+        p.id,
+        p.name,
+        p.description,
+        p.vendor,
+        p.deviceType,
+        p.syntax,
+        p.pattern,
+        p.matchFilter,
+        p.defaultAction,
+        JSON.stringify(p.fieldMappings),
+        p.sampleLog,
+        p.priority,
+        p.enabled ? 1 : 0,
+        now
+      );
+    }
+  });
+  seedParsersTx();
+
   dbInstance = db;
+  compiledCustomParsersCache = null;
   return db;
 }
 
@@ -711,6 +814,15 @@ function mapRowToEvent(row: any): SyslogEventRecord {
     extractedIps = JSON.parse(row.extracted_ips || "[]");
   } catch {
     extractedIps = [];
+  }
+  let parsedFields: Record<string, string> = {};
+  try {
+    const parsed = JSON.parse(row.parsed_fields_json || "{}");
+    if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+      parsedFields = parsed;
+    }
+  } catch {
+    parsedFields = {};
   }
   return {
     id: row.id,
@@ -741,10 +853,53 @@ function mapRowToEvent(row: any): SyslogEventRecord {
     srcPort: typeof row.src_port === "number" ? row.src_port : null,
     dstPort: typeof row.dst_port === "number" ? row.dst_port : null,
     netProto: row.net_proto ?? null,
+    matchedParserId: row.matched_parser_id ?? null,
+    matchedParserName: row.matched_parser_name ?? null,
+    parsedFields,
     matchedRuleId: row.matched_rule_id ?? null,
     matchedRuleName: row.matched_rule_name ?? null,
     alertSeverity: (row.alert_severity as SiemAlertSeverity) ?? null,
   };
+}
+
+function mapRowToCustomParser(row: any): SyslogCustomParser {
+  let fieldMappings: CustomParserFieldMappings = {};
+  try {
+    fieldMappings = sanitizeFieldMappings(JSON.parse(row.field_mappings_json || "{}"));
+  } catch {
+    fieldMappings = {};
+  }
+  return {
+    id: String(row.id),
+    name: String(row.name),
+    description: String(row.description || ""),
+    vendor: String(row.vendor || "Custom Appliance"),
+    deviceType: VALID_DEVICE_TYPES.includes(row.device_type) ? (row.device_type as SyslogDeviceType) : "firewall",
+    syntax: row.syntax === "regex" ? "regex" : "grok",
+    pattern: String(row.pattern || ""),
+    matchFilter: String(row.match_filter || ""),
+    defaultAction: VALID_ACTIONS.includes(row.default_action)
+      ? (row.default_action as NormalizedSecurityAction)
+      : "deny",
+    fieldMappings,
+    sampleLog: String(row.sample_log || ""),
+    priority: Number.isFinite(Number(row.priority)) ? Number(row.priority) : 100,
+    enabled: Boolean(row.enabled),
+    matchCount: Number(row.match_count) || 0,
+    lastMatchedAt: row.last_matched_at ?? null,
+    createdAt: String(row.created_at || new Date().toISOString()),
+  };
+}
+
+function getCompiledCustomParsers(): CompiledCustomParser[] {
+  if (compiledCustomParsersCache) return compiledCustomParsersCache;
+  const parsers = listCustomParsers();
+  compiledCustomParsersCache = compileCustomParserList(parsers);
+  return compiledCustomParsersCache;
+}
+
+function invalidateCustomParsersCache(): void {
+  compiledCustomParsersCache = null;
 }
 
 function mapRowToCorrelation(row: any): SyslogCorrelationRecord {
@@ -927,14 +1082,55 @@ export function parseSyslogMessage(
   const facilityName = SYSLOG_FACILITIES[facility] ?? `facility${facility}`;
   const severityName = SYSLOG_SEVERITIES[severity] ?? "Informational";
   const finalMessage = message || cleanedRaw;
-  const extractedIps = extractIpv4Addresses(`${finalMessage} ${hostname} ${cleanSourceIp}`);
-  const normalized = normalizeDeviceTelemetry({
-    hostname: hostname.slice(0, 128),
-    appName: appName.slice(0, 96),
-    message: finalMessage,
-    rawMessage: cleanedRaw,
-    extractedIps,
-  });
+  let extractedIps = extractIpv4Addresses(`${finalMessage} ${hostname} ${cleanSourceIp}`);
+
+  const customMatch = evaluateCustomParsers(getCompiledCustomParsers(), finalMessage, cleanedRaw);
+  let finalHostname = hostname.slice(0, 128);
+  let finalAppName = appName.slice(0, 96);
+  let normalized: NormalizedDeviceTelemetry;
+  let matchedParserId: string | null = null;
+  let matchedParserName: string | null = null;
+  let parsedFields: Record<string, string> = {};
+
+  if (customMatch) {
+    matchedParserId = customMatch.parserId;
+    matchedParserName = customMatch.parserName;
+    parsedFields = customMatch.parsedFields;
+    if (customMatch.hostnameOverride) finalHostname = customMatch.hostnameOverride;
+    if (customMatch.appNameOverride) finalAppName = customMatch.appNameOverride;
+
+    const builtinFallback = normalizeDeviceTelemetry({
+      hostname: finalHostname,
+      appName: finalAppName,
+      message: finalMessage,
+      rawMessage: cleanedRaw,
+      extractedIps,
+    });
+
+    normalized = {
+      deviceType: customMatch.telemetry.deviceType,
+      vendor: customMatch.telemetry.vendor,
+      action: customMatch.telemetry.action,
+      srcIp: customMatch.telemetry.srcIp ?? builtinFallback.srcIp,
+      dstIp: customMatch.telemetry.dstIp ?? builtinFallback.dstIp,
+      srcPort: customMatch.telemetry.srcPort ?? builtinFallback.srcPort,
+      dstPort: customMatch.telemetry.dstPort ?? builtinFallback.dstPort,
+      netProto: customMatch.telemetry.netProto ?? builtinFallback.netProto,
+    };
+
+    const ipSet = new Set(extractedIps);
+    if (normalized.srcIp) ipSet.add(normalized.srcIp);
+    if (normalized.dstIp) ipSet.add(normalized.dstIp);
+    extractedIps = Array.from(ipSet).slice(0, 10);
+  } else {
+    normalized = normalizeDeviceTelemetry({
+      hostname: finalHostname,
+      appName: finalAppName,
+      message: finalMessage,
+      rawMessage: cleanedRaw,
+      extractedIps,
+    });
+  }
 
   return {
     receivedAt,
@@ -948,8 +1144,8 @@ export function parseSyslogMessage(
     facilityName,
     severity,
     severityName,
-    hostname: hostname.slice(0, 128),
-    appName: appName.slice(0, 96),
+    hostname: finalHostname,
+    appName: finalAppName,
     procId: procId.slice(0, 32),
     msgId: msgId.slice(0, 64),
     structuredData: structuredData.slice(0, 512),
@@ -964,6 +1160,9 @@ export function parseSyslogMessage(
     srcPort: normalized.srcPort,
     dstPort: normalized.dstPort,
     netProto: normalized.netProto,
+    matchedParserId,
+    matchedParserName,
+    parsedFields,
   };
 }
 
@@ -1511,8 +1710,9 @@ export function ingestRawSyslog(
       rfc_version, facility, facility_name, severity, severity_name, hostname,
       app_name, proc_id, msg_id, structured_data, message, raw_message,
       extracted_ips, device_type, vendor, action, src_ip, dst_ip, src_port, dst_port, net_proto,
+      matched_parser_id, matched_parser_name, parsed_fields_json,
       matched_rule_id, matched_rule_name, alert_severity
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, NULL, NULL)
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, NULL, NULL)
   `);
 
   const info = insertEventStmt.run(
@@ -1542,8 +1742,19 @@ export function ingestRawSyslog(
     parsed.dstIp,
     parsed.srcPort,
     parsed.dstPort,
-    parsed.netProto
+    parsed.netProto,
+    parsed.matchedParserId,
+    parsed.matchedParserName,
+    JSON.stringify(parsed.parsedFields || {})
   );
+
+  if (parsed.matchedParserId) {
+    db.prepare(`
+      UPDATE syslog_custom_parsers
+      SET match_count = match_count + 1, last_matched_at = ?
+      WHERE id = ?
+    `).run(parsed.receivedAt, parsed.matchedParserId);
+  }
 
   const record: SyslogEventRecord = {
     id: Number(info.lastInsertRowid),
@@ -1936,6 +2147,12 @@ export function getSyslogCollectorStatus(): SyslogCollectorStatus {
   const activeRulesCount = (
     db.prepare("SELECT COUNT(*) as c FROM syslog_rules WHERE enabled = 1").get() as { c: number }
   ).c;
+  const activeParsersCount = (
+    db.prepare("SELECT COUNT(*) as c FROM syslog_custom_parsers WHERE enabled = 1").get() as { c: number }
+  ).c;
+  const totalParsersCount = (
+    db.prepare("SELECT COUNT(*) as c FROM syslog_custom_parsers").get() as { c: number }
+  ).c;
   const uniqueSourcesCount = (
     db.prepare("SELECT COUNT(DISTINCT hostname || '|' || source_ip) as c FROM syslog_events").get() as { c: number }
   ).c;
@@ -1959,12 +2176,15 @@ export function getSyslogCollectorStatus(): SyslogCollectorStatus {
     startedAt,
     activeTcpClients: tcpClients.size,
     ingestTokenConfigured: Boolean(process.env.SYSLOG_INGEST_TOKEN?.trim()),
+    httpIngestAuthEnabled: isHttpIngestAuthEnabled(),
     totalStoredEvents,
     totalAlertsTriggered,
     openAlertsCount,
     openCorrelationsCount,
     totalCorrelationsCount,
     activeRulesCount,
+    activeParsersCount,
+    totalParsersCount,
     activeThresholdTrackersCount: ruleWindowMap.size,
     eventsLastMinute,
     eventsPerSecond,
@@ -2464,9 +2684,242 @@ export function deleteSyslogRule(id: string): boolean {
   return res.changes > 0;
 }
 
+export function listCustomParsers(): SyslogCustomParser[] {
+  const db = getDb();
+  const rows = db
+    .prepare("SELECT * FROM syslog_custom_parsers ORDER BY priority ASC, name ASC")
+    .all();
+  return rows.map(mapRowToCustomParser);
+}
+
+export function createCustomParser(input: CustomParserDraftInput): SyslogCustomParser {
+  const db = getDb();
+  const countRow = db.prepare("SELECT COUNT(*) as c FROM syslog_custom_parsers").get() as { c: number };
+  if (countRow.c >= MAX_CUSTOM_PARSERS) {
+    throw new Error(`Maximum of ${MAX_CUSTOM_PARSERS} custom parsers reached. Delete unused parsers first.`);
+  }
+
+  const name = (input.name || "").trim();
+  if (!name || name.length > 120) {
+    throw new Error("Parser name is required and must be under 120 characters.");
+  }
+
+  const vendor = (input.vendor || "").trim();
+  if (!vendor || vendor.length > 80) {
+    throw new Error("Vendor name is required and must be under 80 characters.");
+  }
+
+  const syntax: CustomParserSyntax = input.syntax === "regex" ? "regex" : "grok";
+  const pattern = (input.pattern || "").trim();
+  const compileCheck = compileParserPattern(pattern, syntax);
+  if (!compileCheck.valid) {
+    throw new Error(compileCheck.error || "Invalid parser pattern.");
+  }
+
+  const deviceType: SyslogDeviceType = VALID_DEVICE_TYPES.includes(input.deviceType as SyslogDeviceType)
+    ? (input.deviceType as SyslogDeviceType)
+    : "firewall";
+  const defaultAction: NormalizedSecurityAction = VALID_ACTIONS.includes(
+    input.defaultAction as NormalizedSecurityAction
+  )
+    ? (input.defaultAction as NormalizedSecurityAction)
+    : "deny";
+  const priority = Math.min(Math.max(Math.floor(Number(input.priority ?? 100)), 1), 1000);
+  const fieldMappings = sanitizeFieldMappings(input.fieldMappings);
+  const matchFilter = (input.matchFilter || "").trim().slice(0, 120);
+  const sampleLog = sanitizeControlChars(input.sampleLog || "", 2048);
+  const description = (input.description || "").trim().slice(0, 300);
+
+  const id = `parser-${crypto.randomBytes(6).toString("hex")}`;
+  const now = new Date().toISOString();
+
+  db.prepare(`
+    INSERT INTO syslog_custom_parsers (
+      id, name, description, vendor, device_type, syntax, pattern, match_filter,
+      default_action, field_mappings_json, sample_log, priority, enabled,
+      match_count, last_matched_at, created_at
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, NULL, ?)
+  `).run(
+    id,
+    name,
+    description,
+    vendor,
+    deviceType,
+    syntax,
+    pattern,
+    matchFilter,
+    defaultAction,
+    JSON.stringify(fieldMappings),
+    sampleLog,
+    priority,
+    input.enabled !== false ? 1 : 0,
+    now
+  );
+
+  invalidateCustomParsersCache();
+  const row = db.prepare("SELECT * FROM syslog_custom_parsers WHERE id = ?").get(id);
+  return mapRowToCustomParser(row);
+}
+
+export function updateCustomParser(
+  id: string,
+  patch: Partial<CustomParserDraftInput>
+): SyslogCustomParser | null {
+  const db = getDb();
+  const existing = db.prepare("SELECT * FROM syslog_custom_parsers WHERE id = ?").get(id);
+  if (!existing) return null;
+
+  const current = mapRowToCustomParser(existing);
+  const nextName = patch.name !== undefined ? patch.name.trim() : current.name;
+  if (!nextName || nextName.length > 120) {
+    throw new Error("Parser name is required and must be under 120 characters.");
+  }
+
+  const nextVendor = patch.vendor !== undefined ? patch.vendor.trim() : current.vendor;
+  if (!nextVendor || nextVendor.length > 80) {
+    throw new Error("Vendor name is required and must be under 80 characters.");
+  }
+
+  const nextSyntax: CustomParserSyntax =
+    patch.syntax !== undefined ? (patch.syntax === "regex" ? "regex" : "grok") : current.syntax;
+  const nextPattern = patch.pattern !== undefined ? patch.pattern.trim() : current.pattern;
+
+  const compileCheck = compileParserPattern(nextPattern, nextSyntax);
+  if (!compileCheck.valid) {
+    throw new Error(compileCheck.error || "Invalid parser pattern.");
+  }
+
+  const nextDeviceType: SyslogDeviceType =
+    patch.deviceType !== undefined && VALID_DEVICE_TYPES.includes(patch.deviceType)
+      ? patch.deviceType
+      : current.deviceType;
+  const nextDefaultAction: NormalizedSecurityAction =
+    patch.defaultAction !== undefined && VALID_ACTIONS.includes(patch.defaultAction)
+      ? patch.defaultAction
+      : current.defaultAction;
+  const nextPriority =
+    patch.priority !== undefined
+      ? Math.min(Math.max(Math.floor(Number(patch.priority)), 1), 1000)
+      : current.priority;
+  const nextFieldMappings =
+    patch.fieldMappings !== undefined ? sanitizeFieldMappings(patch.fieldMappings) : current.fieldMappings;
+  const nextMatchFilter =
+    patch.matchFilter !== undefined ? patch.matchFilter.trim().slice(0, 120) : current.matchFilter;
+  const nextSampleLog =
+    patch.sampleLog !== undefined ? sanitizeControlChars(patch.sampleLog, 2048) : current.sampleLog;
+  const nextDescription =
+    patch.description !== undefined ? patch.description.trim().slice(0, 300) : current.description;
+  const nextEnabled = patch.enabled !== undefined ? (patch.enabled ? 1 : 0) : current.enabled ? 1 : 0;
+
+  db.prepare(`
+    UPDATE syslog_custom_parsers SET
+      name = ?,
+      description = ?,
+      vendor = ?,
+      device_type = ?,
+      syntax = ?,
+      pattern = ?,
+      match_filter = ?,
+      default_action = ?,
+      field_mappings_json = ?,
+      sample_log = ?,
+      priority = ?,
+      enabled = ?
+    WHERE id = ?
+  `).run(
+    nextName,
+    nextDescription,
+    nextVendor,
+    nextDeviceType,
+    nextSyntax,
+    nextPattern,
+    nextMatchFilter,
+    nextDefaultAction,
+    JSON.stringify(nextFieldMappings),
+    nextSampleLog,
+    nextPriority,
+    nextEnabled,
+    id
+  );
+
+  invalidateCustomParsersCache();
+  const updated = db.prepare("SELECT * FROM syslog_custom_parsers WHERE id = ?").get(id);
+  return updated ? mapRowToCustomParser(updated) : null;
+}
+
+export function deleteCustomParser(id: string): boolean {
+  const db = getDb();
+  const res = db.prepare("DELETE FROM syslog_custom_parsers WHERE id = ?").run(id);
+  if (res.changes > 0) {
+    invalidateCustomParsersCache();
+    return true;
+  }
+  return false;
+}
+
+export function testCustomParserDraft(params: {
+  syntax?: CustomParserSyntax;
+  pattern: string;
+  matchFilter?: string;
+  vendor?: string;
+  deviceType?: SyslogDeviceType;
+  defaultAction?: NormalizedSecurityAction;
+  fieldMappings?: CustomParserFieldMappings;
+  sampleLog: string;
+}): CustomParserTestResult {
+  return testCustomParserPattern({
+    syntax: params.syntax === "regex" ? "regex" : "grok",
+    pattern: params.pattern || "",
+    matchFilter: params.matchFilter,
+    vendor: params.vendor,
+    deviceType: params.deviceType,
+    defaultAction: params.defaultAction,
+    fieldMappings: params.fieldMappings,
+    sampleLog: params.sampleLog || "",
+  });
+}
+
+const HTTP_INGEST_AUTH_SETTING_KEY = "http_ingest_auth_enabled";
+
+export function isHttpIngestAuthEnabled(): boolean {
+  const db = getDb();
+  const row = db
+    .prepare("SELECT value FROM syslog_collector_settings WHERE key = ?")
+    .get(HTTP_INGEST_AUTH_SETTING_KEY) as { value: string } | undefined;
+
+  if (row) {
+    return row.value === "1" || row.value.toLowerCase() === "true";
+  }
+
+  const envFlag = process.env.SYSLOG_HTTP_AUTH_ENABLED?.trim().toLowerCase();
+  if (envFlag === "false" || envFlag === "0") return false;
+  if (envFlag === "true" || envFlag === "1") return true;
+
+  return Boolean(process.env.SYSLOG_INGEST_TOKEN?.trim());
+}
+
+export function setHttpIngestAuthEnabled(enabled: boolean): boolean {
+  const db = getDb();
+  const normalized = enabled ? "1" : "0";
+  const nowIso = new Date().toISOString();
+  db.prepare(
+    `INSERT INTO syslog_collector_settings (key, value, updated_at)
+     VALUES (?, ?, ?)
+     ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at`
+  ).run(HTTP_INGEST_AUTH_SETTING_KEY, normalized, nowIso);
+  return enabled;
+}
+
 export function verifySyslogIngestToken(authHeader?: string, tokenHeader?: string): boolean {
+  if (!isHttpIngestAuthEnabled()) {
+    return true;
+  }
+
   const expected = process.env.SYSLOG_INGEST_TOKEN?.trim();
-  if (!expected) return true;
+  if (!expected) {
+    // Fail closed when HTTP ingest auth is explicitly enabled without a server-side token configured
+    return false;
+  }
 
   let provided = "";
   if (tokenHeader && tokenHeader.trim()) {

@@ -34,8 +34,16 @@ import {
   GitBranch,
   Shield,
   Network,
+  Braces,
+  Lock,
+  LockOpen,
 } from 'lucide-react';
 import { useToast } from './Toast';
+import SyslogCustomParsersPanel, {
+  type SyslogCustomParser,
+  type GrokTokenDefinition,
+  type CustomParserTemplate,
+} from './SyslogCustomParsersPanel';
 
 type SyslogRuleGroupBy = 'extracted_ip' | 'source_ip' | 'hostname' | 'global';
 type SyslogAlertStatus = 'open' | 'acknowledged' | 'resolved';
@@ -130,6 +138,9 @@ interface SyslogEventRecord {
   srcPort?: number | null;
   dstPort?: number | null;
   netProto?: string | null;
+  matchedParserId?: string | null;
+  matchedParserName?: string | null;
+  parsedFields?: Record<string, string>;
   matchedRuleId: string | null;
   matchedRuleName: string | null;
   alertSeverity: SiemAlertSeverity | null;
@@ -206,12 +217,15 @@ interface SyslogCollectorStatus {
   startedAt: string | null;
   activeTcpClients: number;
   ingestTokenConfigured: boolean;
+  httpIngestAuthEnabled?: boolean;
   totalStoredEvents: number;
   totalAlertsTriggered: number;
   openAlertsCount: number;
   openCorrelationsCount?: number;
   totalCorrelationsCount?: number;
   activeRulesCount: number;
+  activeParsersCount?: number;
+  totalParsersCount?: number;
   activeThresholdTrackersCount: number;
   eventsLastMinute: number;
   eventsPerSecond: number;
@@ -240,7 +254,7 @@ interface SyslogSiemViewProps {
   onPivotTool?: (tool: string, target: string) => void;
 }
 
-type ActiveSubTab = 'logs' | 'correlations' | 'alerts' | 'rules' | 'sources' | 'setup';
+type ActiveSubTab = 'logs' | 'correlations' | 'alerts' | 'rules' | 'parsers' | 'sources' | 'setup';
 
 const DEVICE_TYPE_META: Record<string, { label: string; badgeClass: string }> = {
   firewall: { label: 'Firewall', badgeClass: 'bg-orange-500/15 text-orange-300 border-orange-500/35' },
@@ -458,6 +472,7 @@ export default function SyslogSiemView({ onPivotTool }: SyslogSiemViewProps) {
   const [udpPortInput, setUdpPortInput] = useState('1514');
   const [tcpPortInput, setTcpPortInput] = useState('1514');
   const [listenerBusy, setListenerBusy] = useState(false);
+  const [authToggleBusy, setAuthToggleBusy] = useState(false);
 
   const [events, setEvents] = useState<SyslogEventRecord[]>([]);
   const [totalEvents, setTotalEvents] = useState(0);
@@ -509,6 +524,11 @@ export default function SyslogSiemView({ onPivotTool }: SyslogSiemViewProps) {
 
   const [rules, setRules] = useState<SyslogDetectionRule[]>([]);
   const [loadingRules, setLoadingRules] = useState(false);
+  const [customParsers, setCustomParsers] = useState<SyslogCustomParser[]>([]);
+  const [grokPatterns, setGrokPatterns] = useState<GrokTokenDefinition[]>([]);
+  const [parserTemplates, setParserTemplates] = useState<CustomParserTemplate[]>([]);
+  const [loadingParsers, setLoadingParsers] = useState(false);
+  const [parserSandboxSampleLog, setParserSandboxSampleLog] = useState<string | null>(null);
   const [showNewRuleForm, setShowNewRuleForm] = useState(false);
   const [editingRuleId, setEditingRuleId] = useState<string | null>(null);
   const [editDraft, setEditDraft] = useState<{
@@ -682,10 +702,26 @@ export default function SyslogSiemView({ onPivotTool }: SyslogSiemViewProps) {
     }
   }, []);
 
+  const fetchParsers = useCallback(async () => {
+    setLoadingParsers(true);
+    try {
+      const res = await fetch('/api/siem/syslog/parsers');
+      if (!res.ok) return;
+      const data = await res.json();
+      setCustomParsers(Array.isArray(data.parsers) ? data.parsers : []);
+      if (Array.isArray(data.grokPatterns)) setGrokPatterns(data.grokPatterns);
+      if (Array.isArray(data.templates)) setParserTemplates(data.templates);
+    } catch {
+    } finally {
+      setLoadingParsers(false);
+    }
+  }, []);
+
   useEffect(() => {
     fetchStatus();
     fetchRules();
-  }, [fetchStatus, fetchRules]);
+    fetchParsers();
+  }, [fetchStatus, fetchRules, fetchParsers]);
 
   useEffect(() => {
     fetchEvents();
@@ -890,6 +926,37 @@ export default function SyslogSiemView({ onPivotTool }: SyslogSiemViewProps) {
       addToast('Network error while updating syslog collector.', 'error');
     } finally {
       setListenerBusy(false);
+    }
+  };
+
+  const handleToggleHttpIngestAuth = async (nextEnabled: boolean) => {
+    setAuthToggleBusy(true);
+    try {
+      const res = await fetch('/api/siem/syslog/ingest-auth', {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ enabled: nextEnabled }),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        addToast(data.error || 'Failed to update HTTP ingest authentication setting.', 'error');
+        return;
+      }
+      setStatus(data);
+      if (nextEnabled) {
+        addToast(
+          data.ingestTokenConfigured
+            ? 'HTTP Ingest Auth enabled: Bearer token is now required.'
+            : 'HTTP Ingest Auth enabled. Set SYSLOG_INGEST_TOKEN in server environment to accept authenticated requests.',
+          data.ingestTokenConfigured ? 'success' : 'info'
+        );
+      } else {
+        addToast('HTTP Ingest Auth disabled: any device can forward syslog data without authentication.', 'success');
+      }
+    } catch {
+      addToast('Network error while updating HTTP ingest authentication setting.', 'error');
+    } finally {
+      setAuthToggleBusy(false);
     }
   };
 
@@ -1363,10 +1430,21 @@ log {
   source(s_src);
   destination(d_netsec_siem);
 };`,
-      httpCurl: `# Forward logs via HTTP/JSON (Fluent Bit, Vector, Logstash, or cron scripts):
+      httpCurl: status?.httpIngestAuthEnabled
+        ? `# Forward logs via HTTP/JSON (Auth Enabled — Bearer token required):
 curl -X POST "${activeHostOrigin}/api/siem/syslog/ingest" \\
   -H "Content-Type: application/json" \\
   -H "Authorization: Bearer \${SYSLOG_INGEST_TOKEN}" \\
+  -d '{
+    "sourceIp": "10.20.1.44",
+    "messages": [
+      "<81>1 2026-12-17T18:00:00Z db-prod-01 sudo 2104 - - user not in sudoers ; USER=root",
+      "<38>Dec 17 18:00:02 edge-gw-01 sshd[902]: Failed password for root from 198.51.100.12 port 44120 ssh2"
+    ]
+  }'`
+        : `# Forward logs via HTTP/JSON (Auth Disabled — Open ingest for any on-premise device):
+curl -X POST "${activeHostOrigin}/api/siem/syslog/ingest" \\
+  -H "Content-Type: application/json" \\
   -d '{
     "sourceIp": "10.20.1.44",
     "messages": [
@@ -1423,7 +1501,7 @@ add name=netsec-siem target=remote remote=<SIEM_HOST_IP> remote-port=514 bsd-sys
 add topics=firewall,info action=netsec-siem
 add topics=system,error,critical,account action=netsec-siem`,
     }),
-    [activeHostOrigin, collectorTcpPort, collectorUdpPort]
+    [activeHostOrigin, collectorTcpPort, collectorUdpPort, status?.httpIngestAuthEnabled]
   );
 
   const maxSeverityCount = useMemo(
@@ -1593,14 +1671,57 @@ add topics=system,error,critical,account action=netsec-siem`,
             </button>
           </div>
 
-          <div className="flex items-center gap-3 text-xs text-slate-400">
-            <span>
-              HTTP Ingest Auth:{' '}
-              <strong className={status?.ingestTokenConfigured ? 'text-emerald-400' : 'text-amber-300'}>
-                {status?.ingestTokenConfigured ? 'Bearer Token Enforced' : 'Open (Set SYSLOG_INGEST_TOKEN)'}
-              </strong>
-            </span>
-            <span className="text-slate-700">|</span>
+          <div className="flex flex-wrap items-center gap-3 text-xs text-slate-400">
+            <div className="flex items-center gap-2">
+              <span>
+                HTTP Ingest Auth:{' '}
+                <strong
+                  data-testid="syslog-http-auth-status"
+                  className={
+                    status?.httpIngestAuthEnabled
+                      ? status.ingestTokenConfigured
+                        ? 'text-emerald-400'
+                        : 'text-amber-300'
+                      : 'text-sky-300'
+                  }
+                >
+                  {status?.httpIngestAuthEnabled
+                    ? status.ingestTokenConfigured
+                      ? 'Enabled (Token Required)'
+                      : 'Enabled (Set SYSLOG_INGEST_TOKEN)'
+                    : 'Disabled (Open Ingest)'}
+                </strong>
+              </span>
+              <button
+                type="button"
+                data-testid="syslog-http-auth-toggle"
+                disabled={authToggleBusy}
+                onClick={() => handleToggleHttpIngestAuth(!status?.httpIngestAuthEnabled)}
+                title={
+                  status?.httpIngestAuthEnabled
+                    ? 'Disable HTTP ingest authentication so any device can forward logs without a token'
+                    : 'Enable HTTP ingest authentication to require SYSLOG_INGEST_TOKEN'
+                }
+                className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border font-medium transition-colors disabled:opacity-50 ${
+                  status?.httpIngestAuthEnabled
+                    ? 'bg-emerald-500/15 hover:bg-emerald-500/25 border-emerald-500/40 text-emerald-300'
+                    : 'bg-slate-900 hover:bg-slate-800 border-slate-700 text-slate-200'
+                }`}
+              >
+                {status?.httpIngestAuthEnabled ? (
+                  <>
+                    <Lock className="w-3 h-3" />
+                    Disable
+                  </>
+                ) : (
+                  <>
+                    <LockOpen className="w-3 h-3" />
+                    Enable
+                  </>
+                )}
+              </button>
+            </div>
+            <span className="text-slate-700 hidden sm:inline">|</span>
             <span>
               Active TCP Clients: <strong className="text-slate-200 font-mono">{status?.activeTcpClients ?? 0}</strong>
             </span>
@@ -1785,6 +1906,13 @@ add topics=system,error,critical,account action=netsec-siem`,
               highlight: openAlertsCount > 0,
             },
             { id: 'rules', label: 'Alerting Rules & Thresholds', icon: ShieldAlert, badge: rules.length, highlight: false },
+            {
+              id: 'parsers',
+              label: 'Custom Parsers (Grok/Regex)',
+              icon: Braces,
+              badge: status?.activeParsersCount ?? customParsers.filter((p) => p.enabled).length,
+              highlight: false,
+            },
             { id: 'sources', label: 'Sources & Analytics', icon: Layers, badge: analytics.topSources.length, highlight: false },
             { id: 'setup', label: 'On-Premise Docker & Forwarders', icon: Server, badge: null, highlight: false },
           ] as const
@@ -2094,6 +2222,12 @@ add topics=system,error,critical,account action=netsec-siem`,
                                     {evt.netProto ? ` (${evt.netProto})` : ''}
                                   </span>
                                 )}
+                                {evt.matchedParserName && (
+                                  <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-indigo-500/15 border border-indigo-500/35 text-indigo-300 font-mono text-[10px]">
+                                    <Braces className="w-2.5 h-2.5" />
+                                    {evt.matchedParserName}
+                                  </span>
+                                )}
                               </div>
                               <div className="font-mono text-slate-200 break-words line-clamp-2">{evt.message}</div>
                             </td>
@@ -2159,9 +2293,50 @@ add topics=system,error,critical,account action=netsec-siem`,
                                   </div>
                                 </div>
 
+                                {evt.parsedFields && Object.keys(evt.parsedFields).length > 0 && (
+                                  <div className="bg-slate-900 border border-indigo-500/30 rounded-lg p-3 space-y-2">
+                                    <div className="flex items-center justify-between gap-2">
+                                      <div className="text-[10px] uppercase tracking-wider text-indigo-300 font-semibold flex items-center gap-1.5">
+                                        <Braces className="w-3 h-3" />
+                                        Custom Parser Extracted Fields ({evt.matchedParserName || 'Custom Parser'})
+                                      </div>
+                                      <span className="text-[10px] font-mono text-slate-500">
+                                        {Object.keys(evt.parsedFields).length} fields
+                                      </span>
+                                    </div>
+                                    <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-1.5">
+                                      {Object.entries(evt.parsedFields).map(([fieldKey, fieldVal]) => (
+                                        <div
+                                          key={fieldKey}
+                                          className="flex items-center justify-between gap-2 px-2 py-1 rounded bg-slate-950 border border-slate-800 text-[11px] font-mono"
+                                        >
+                                          <span className="text-indigo-300 truncate">{fieldKey}</span>
+                                          <span className="text-slate-100 truncate" title={fieldVal}>
+                                            {fieldVal}
+                                          </span>
+                                        </div>
+                                      ))}
+                                    </div>
+                                  </div>
+                                )}
+
                                 <div>
-                                  <div className="text-[10px] uppercase tracking-wider text-slate-500 mb-1">
-                                    Raw Syslog Wire Frame
+                                  <div className="flex items-center justify-between gap-2 mb-1">
+                                    <div className="text-[10px] uppercase tracking-wider text-slate-500">
+                                      Raw Syslog Wire Frame
+                                    </div>
+                                    <button
+                                      type="button"
+                                      onClick={(e) => {
+                                        e.stopPropagation();
+                                        setParserSandboxSampleLog(evt.rawMessage);
+                                        setSubTab('parsers');
+                                      }}
+                                      className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-indigo-500/15 hover:bg-indigo-500/25 border border-indigo-500/35 text-indigo-300 text-[10px] font-semibold transition-colors"
+                                    >
+                                      <Braces className="w-3 h-3" />
+                                      Create Custom Parser from Log
+                                    </button>
                                   </div>
                                   <pre className="p-3 rounded-lg bg-slate-900 border border-slate-800 font-mono text-xs text-emerald-300 whitespace-pre-wrap break-all">
                                     {evt.rawMessage}
@@ -3458,7 +3633,9 @@ add topics=system,error,critical,account action=netsec-siem`,
               {
                 key: 'httpCurl',
                 title: '9. HTTP Batch Ingestion API (Fluent Bit / Vector / Logstash / Scripts)',
-                subtitle: 'Set SYSLOG_INGEST_TOKEN in .env to require Bearer authentication on this endpoint.',
+                subtitle: status?.httpIngestAuthEnabled
+                  ? 'HTTP Ingest Auth is currently Enabled — include SYSLOG_INGEST_TOKEN as a Bearer token, or click Disable above for open device forwarding.'
+                  : 'HTTP Ingest Auth is currently Disabled — any on-premise device can POST syslog payloads without a token. Click Enable above to enforce SYSLOG_INGEST_TOKEN.',
                 code: dockerSnippets.httpCurl,
               },
             ] as const
@@ -3493,6 +3670,42 @@ add topics=system,error,critical,account action=netsec-siem`,
             </div>
           ))}
         </div>
+      )}
+
+      {/* TAB: CUSTOM REGEX / GROK PARSERS */}
+      {subTab === 'parsers' && (
+        <SyslogCustomParsersPanel
+          parsers={customParsers}
+          grokPatterns={grokPatterns}
+          templates={parserTemplates}
+          loading={loadingParsers}
+          initialSampleLog={parserSandboxSampleLog}
+          onClearInitialSampleLog={() => setParserSandboxSampleLog(null)}
+          onParsersChanged={() => {
+            fetchParsers();
+            fetchStatus();
+          }}
+          onSendSampleToLiveSiem={async (rawLog) => {
+            const res = await fetch('/api/siem/syslog/test', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ protocol: 'HTTP', rawPacket: rawLog }),
+            });
+            const data = await res.json();
+            if (!res.ok) {
+              addToast(data.error || 'Failed to ingest sample syslog line.', 'error');
+              return;
+            }
+            addToast('Ingested sample log into live SIEM pipeline — check Live Log Explorer & match counters.', 'success');
+            setTimeout(() => {
+              fetchEvents(true);
+              fetchCorrelations(true);
+              fetchAlerts(true);
+              fetchParsers();
+              fetchStatus();
+            }, 250);
+          }}
+        />
       )}
     </div>
   );

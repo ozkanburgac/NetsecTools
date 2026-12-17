@@ -22,6 +22,7 @@ export interface ToastMessage {
 
 interface ToastContextType {
   showToast: (message: string, type?: ToastType, options?: ToastOptions) => void;
+  addToast: (message: string, type?: ToastType, options?: ToastOptions) => void;
 }
 
 const ToastContext = createContext<ToastContextType | undefined>(undefined);
@@ -58,7 +59,7 @@ export function ToastProvider({ children }: { children: React.ReactNode }) {
   );
 
   return (
-    <ToastContext.Provider value={{ showToast }}>
+    <ToastContext.Provider value={{ showToast, addToast: showToast }}>
       {children}
       <div
         role="region"
