@@ -276,7 +276,32 @@ let udpServer: dgram.Socket | null = null;
 let tcpServer: net.Server | null = null;
 const tcpClients = new Set<net.Socket>();
 
-let currentBindHost = process.env.SYSLOG_BIND_HOST?.trim() || "0.0.0.0";
+function sanitizeEnvValue(raw: string | undefined): string {
+  if (!raw) return "";
+  let val = raw.trim();
+  while (
+    val.length >= 2 &&
+    ((val.startsWith('"') && val.endsWith('"')) || (val.startsWith("'") && val.endsWith("'")))
+  ) {
+    val = val.slice(1, -1).trim();
+  }
+  return val;
+}
+
+function sanitizeBindHost(raw: string | undefined, fallback = "0.0.0.0"): string {
+  const cleaned = sanitizeEnvValue(raw).replace(/^["']+|["']+$/g, "").trim();
+  if (!cleaned) return fallback;
+  if (net.isIP(cleaned) || /^[a-zA-Z0-9._-]+$/.test(cleaned)) {
+    return cleaned;
+  }
+  return fallback;
+}
+
+export function getConfiguredSyslogIngestToken(): string {
+  return sanitizeEnvValue(process.env.SYSLOG_INGEST_TOKEN);
+}
+
+let currentBindHost = sanitizeBindHost(process.env.SYSLOG_BIND_HOST, "0.0.0.0");
 let currentUdpPort = parseValidPort(process.env.SYSLOG_UDP_PORT, 1514);
 let currentTcpPort = parseValidPort(process.env.SYSLOG_TCP_PORT, 1514);
 let udpRunning = false;
@@ -321,7 +346,9 @@ export function setSyslogCorrelationCallback(cb: CorrelationCallback | null): vo
 }
 
 function parseValidPort(raw: string | undefined, fallback: number): number {
-  const n = Number(raw);
+  const cleaned = sanitizeEnvValue(raw);
+  if (!cleaned) return fallback;
+  const n = Number(cleaned);
   if (Number.isInteger(n) && n >= 1 && n <= 65535) return n;
   return fallback;
 }
@@ -1959,7 +1986,9 @@ export async function startSyslogCollector(options?: {
   getDb();
 
   if (options?.bindHost && options.bindHost.trim()) {
-    currentBindHost = options.bindHost.trim();
+    currentBindHost = sanitizeBindHost(options.bindHost, currentBindHost);
+  } else {
+    currentBindHost = sanitizeBindHost(currentBindHost, "0.0.0.0");
   }
   if (options?.udpPort !== undefined) {
     currentUdpPort = parseValidPort(String(options.udpPort), currentUdpPort);
@@ -2175,7 +2204,7 @@ export function getSyslogCollectorStatus(): SyslogCollectorStatus {
     tcpError,
     startedAt,
     activeTcpClients: tcpClients.size,
-    ingestTokenConfigured: Boolean(process.env.SYSLOG_INGEST_TOKEN?.trim()),
+    ingestTokenConfigured: Boolean(getConfiguredSyslogIngestToken()),
     httpIngestAuthEnabled: isHttpIngestAuthEnabled(),
     totalStoredEvents,
     totalAlertsTriggered,
@@ -2891,11 +2920,11 @@ export function isHttpIngestAuthEnabled(): boolean {
     return row.value === "1" || row.value.toLowerCase() === "true";
   }
 
-  const envFlag = process.env.SYSLOG_HTTP_AUTH_ENABLED?.trim().toLowerCase();
+  const envFlag = sanitizeEnvValue(process.env.SYSLOG_HTTP_AUTH_ENABLED).toLowerCase();
   if (envFlag === "false" || envFlag === "0") return false;
   if (envFlag === "true" || envFlag === "1") return true;
 
-  return Boolean(process.env.SYSLOG_INGEST_TOKEN?.trim());
+  return Boolean(getConfiguredSyslogIngestToken());
 }
 
 export function setHttpIngestAuthEnabled(enabled: boolean): boolean {
@@ -2915,7 +2944,7 @@ export function verifySyslogIngestToken(authHeader?: string, tokenHeader?: strin
     return true;
   }
 
-  const expected = process.env.SYSLOG_INGEST_TOKEN?.trim();
+  const expected = getConfiguredSyslogIngestToken();
   if (!expected) {
     // Fail closed when HTTP ingest auth is explicitly enabled without a server-side token configured
     return false;

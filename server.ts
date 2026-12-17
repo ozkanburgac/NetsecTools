@@ -68,6 +68,7 @@ import {
   GROK_PATTERNS,
   CUSTOM_PARSER_TEMPLATES,
   getActiveThresholdTrackers,
+  getConfiguredSyslogIngestToken,
   isHttpIngestAuthEnabled,
   setHttpIngestAuthEnabled,
   verifySyslogIngestToken,
@@ -1191,7 +1192,7 @@ async function startServer() {
       const tokenHeader = typeof req.headers["x-syslog-token"] === "string" ? req.headers["x-syslog-token"] : undefined;
 
       if (!verifySyslogIngestToken(authHeader, tokenHeader)) {
-        const tokenConfigured = Boolean(process.env.SYSLOG_INGEST_TOKEN?.trim());
+        const tokenConfigured = Boolean(getConfiguredSyslogIngestToken());
         const message =
           isHttpIngestAuthEnabled() && !tokenConfigured
             ? "Unauthorized: HTTP ingest authentication is enabled, but SYSLOG_INGEST_TOKEN is not configured on the server."
