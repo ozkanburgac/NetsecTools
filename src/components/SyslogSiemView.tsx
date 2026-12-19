@@ -37,13 +37,22 @@ import {
   Braces,
   Lock,
   LockOpen,
+  ShieldBan,
+  Bookmark,
+  Bell,
+  Briefcase,
+  FileDown,
 } from 'lucide-react';
 import { useToast } from './Toast';
+import { useSocAuth } from '../context/SocAuthContext';
+import { exportSiemExecutiveDigestPdf, type PdfExecutiveSummaryPayload } from '../utils/siemPdfReports';
 import SyslogCustomParsersPanel, {
   type SyslogCustomParser,
   type GrokTokenDefinition,
   type CustomParserTemplate,
 } from './SyslogCustomParsersPanel';
+import SyslogResponsePanel from './SyslogResponsePanel';
+import FirewallBlockModal from './FirewallBlockModal';
 
 type SyslogRuleGroupBy = 'extracted_ip' | 'source_ip' | 'hostname' | 'global';
 type SyslogAlertStatus = 'open' | 'acknowledged' | 'resolved';
@@ -144,6 +153,33 @@ interface SyslogEventRecord {
   matchedRuleId: string | null;
   matchedRuleName: string | null;
   alertSeverity: SiemAlertSeverity | null;
+  iocMatch?: {
+    indicator: string;
+    recordId: string;
+    verdict: 'Malicious' | 'Suspicious' | 'Benign' | 'Unknown';
+    severity: string;
+    confidence: number;
+    malwareFamily: string;
+    threatActor: string;
+    tags: string[];
+  } | null;
+}
+
+interface SavedLogQueryRecord {
+  id: string;
+  name: string;
+  description: string;
+  filters: {
+    search?: string;
+    severity?: string;
+    facility?: string;
+    protocol?: string;
+    deviceType?: string;
+    host?: string;
+    alertsOnly?: boolean;
+    iocOnly?: boolean;
+  };
+  createdAt: string;
 }
 
 interface SyslogDetectionRule {
@@ -230,6 +266,12 @@ interface SyslogCollectorStatus {
   eventsLastMinute: number;
   eventsPerSecond: number;
   uniqueSourcesCount: number;
+  activeWebhookChannelsCount?: number;
+  totalWebhookChannelsCount?: number;
+  silentDevicesCount?: number;
+  monitoredDevicesCount?: number;
+  iocMatchesCount?: number;
+  savedQueriesCount?: number;
   dbPath: string;
 }
 
@@ -254,7 +296,7 @@ interface SyslogSiemViewProps {
   onPivotTool?: (tool: string, target: string) => void;
 }
 
-type ActiveSubTab = 'logs' | 'correlations' | 'alerts' | 'rules' | 'parsers' | 'sources' | 'setup';
+type ActiveSubTab = 'logs' | 'correlations' | 'alerts' | 'rules' | 'parsers' | 'response' | 'sources' | 'setup';
 
 const DEVICE_TYPE_META: Record<string, { label: string; badgeClass: string }> = {
   firewall: { label: 'Firewall', badgeClass: 'bg-orange-500/15 text-orange-300 border-orange-500/35' },
@@ -466,7 +508,10 @@ function escapeCsvCell(value: unknown): string {
 
 export default function SyslogSiemView({ onPivotTool }: SyslogSiemViewProps) {
   const { addToast } = useToast();
+  const { authFetch } = useSocAuth();
   const [subTab, setSubTab] = useState<ActiveSubTab>('logs');
+  const [exportingExecPdf, setExportingExecPdf] = useState(false);
+  const [promotingCaseId, setPromotingCaseId] = useState<string | null>(null);
 
   const [status, setStatus] = useState<SyslogCollectorStatus | null>(null);
   const [udpPortInput, setUdpPortInput] = useState('1514');
@@ -512,6 +557,12 @@ export default function SyslogSiemView({ onPivotTool }: SyslogSiemViewProps) {
   const [deviceTypeFilter, setDeviceTypeFilter] = useState<string>('all');
   const [hostFilter, setHostFilter] = useState<string>('');
   const [alertsOnly, setAlertsOnly] = useState(false);
+  const [iocOnly, setIocOnly] = useState(false);
+
+  const [savedQueries, setSavedQueries] = useState<SavedLogQueryRecord[]>([]);
+  const [showSaveQueryBox, setShowSaveQueryBox] = useState(false);
+  const [saveQueryName, setSaveQueryName] = useState('');
+  const [blockTarget, setBlockTarget] = useState<{ ip: string; reason?: string } | null>(null);
 
   const [liveStreamEnabled, setLiveStreamEnabled] = useState(true);
   const [sseConnected, setSseConnected] = useState(false);
@@ -577,6 +628,7 @@ export default function SyslogSiemView({ onPivotTool }: SyslogSiemViewProps) {
     deviceTypeFilter,
     hostFilter,
     alertsOnly,
+    iocOnly,
     liveStreamEnabled,
   });
 
@@ -589,6 +641,7 @@ export default function SyslogSiemView({ onPivotTool }: SyslogSiemViewProps) {
       deviceTypeFilter,
       hostFilter,
       alertsOnly,
+      iocOnly,
       liveStreamEnabled,
     };
   }, [
@@ -599,6 +652,7 @@ export default function SyslogSiemView({ onPivotTool }: SyslogSiemViewProps) {
     deviceTypeFilter,
     hostFilter,
     alertsOnly,
+    iocOnly,
     liveStreamEnabled,
   ]);
 
@@ -633,6 +687,7 @@ export default function SyslogSiemView({ onPivotTool }: SyslogSiemViewProps) {
       if (deviceTypeFilter !== 'all') qs.set('deviceType', deviceTypeFilter);
       if (hostFilter.trim()) qs.set('sourceHost', hostFilter.trim());
       if (alertsOnly) qs.set('alertsOnly', 'true');
+      if (iocOnly) qs.set('iocOnly', 'true');
 
       const res = await fetch(`/api/siem/syslog/events?${qs.toString()}`);
       if (!res.ok) return;
@@ -644,7 +699,7 @@ export default function SyslogSiemView({ onPivotTool }: SyslogSiemViewProps) {
     } finally {
       if (!silent) setLoadingEvents(false);
     }
-  }, [searchQuery, severityFilter, facilityFilter, protocolFilter, deviceTypeFilter, hostFilter, alertsOnly]);
+  }, [searchQuery, severityFilter, facilityFilter, protocolFilter, deviceTypeFilter, hostFilter, alertsOnly, iocOnly]);
 
   const fetchCorrelations = useCallback(async (silent = false) => {
     if (!silent) setLoadingCorrelations(true);
@@ -717,11 +772,83 @@ export default function SyslogSiemView({ onPivotTool }: SyslogSiemViewProps) {
     }
   }, []);
 
+  const fetchSavedQueries = useCallback(async () => {
+    try {
+      const res = await fetch('/api/siem/syslog/queries');
+      if (!res.ok) return;
+      const data = await res.json();
+      if (Array.isArray(data.queries)) setSavedQueries(data.queries);
+    } catch {}
+  }, []);
+
+  const handleApplySavedQuery = (q: SavedLogQueryRecord) => {
+    setSearchQuery(q.filters.search || '');
+    setSeverityFilter(q.filters.severity || 'all');
+    setFacilityFilter(q.filters.facility || 'all');
+    setProtocolFilter(q.filters.protocol || 'all');
+    setDeviceTypeFilter(q.filters.deviceType || 'all');
+    setHostFilter(q.filters.host || '');
+    setAlertsOnly(Boolean(q.filters.alertsOnly));
+    setIocOnly(Boolean(q.filters.iocOnly));
+    addToast(`Applied saved query "${q.name}".`, 'info');
+  };
+
+  const handleSaveCurrentQuery = async () => {
+    if (!saveQueryName.trim()) {
+      addToast('Enter a name for the saved query.', 'error');
+      return;
+    }
+    try {
+      const res = await fetch('/api/siem/syslog/queries', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          name: saveQueryName.trim(),
+          filters: {
+            search: searchQuery,
+            severity: severityFilter,
+            facility: facilityFilter,
+            protocol: protocolFilter,
+            deviceType: deviceTypeFilter,
+            host: hostFilter,
+            alertsOnly,
+            iocOnly,
+          },
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        addToast(data.error || 'Failed to save query.', 'error');
+        return;
+      }
+      if (Array.isArray(data.queries)) setSavedQueries(data.queries);
+      setSaveQueryName('');
+      setShowSaveQueryBox(false);
+      addToast(`Saved query "${data.query.name}".`, 'success');
+    } catch {
+      addToast('Network error saving log query.', 'error');
+    }
+  };
+
+  const handleDeleteSavedQuery = async (id: string, name: string) => {
+    try {
+      const res = await fetch(`/api/siem/syslog/queries/${encodeURIComponent(id)}`, { method: 'DELETE' });
+      const data = await res.json();
+      if (res.ok && Array.isArray(data.queries)) {
+        setSavedQueries(data.queries);
+        addToast(`Deleted saved query "${name}".`, 'info');
+      }
+    } catch {
+      addToast('Failed to delete saved query.', 'error');
+    }
+  };
+
   useEffect(() => {
     fetchStatus();
     fetchRules();
     fetchParsers();
-  }, [fetchStatus, fetchRules, fetchParsers]);
+    fetchSavedQueries();
+  }, [fetchStatus, fetchRules, fetchParsers, fetchSavedQueries]);
 
   useEffect(() => {
     fetchEvents();
@@ -753,6 +880,7 @@ export default function SyslogSiemView({ onPivotTool }: SyslogSiemViewProps) {
         const record: SyslogEventRecord = JSON.parse((evt as MessageEvent).data);
 
         if (f.alertsOnly && !record.alertSeverity) return;
+        if (f.iocOnly && !record.iocMatch) return;
         if (f.protocolFilter !== 'all' && record.protocol !== f.protocolFilter) return;
         if (f.facilityFilter !== 'all' && record.facilityName !== f.facilityFilter) return;
         if (f.deviceTypeFilter !== 'all' && (record.deviceType || 'unknown') !== f.deviceTypeFilter) return;
@@ -932,7 +1060,7 @@ export default function SyslogSiemView({ onPivotTool }: SyslogSiemViewProps) {
   const handleToggleHttpIngestAuth = async (nextEnabled: boolean) => {
     setAuthToggleBusy(true);
     try {
-      const res = await fetch('/api/siem/syslog/ingest-auth', {
+      const res = await authFetch('/api/siem/syslog/ingest-auth', {
         method: 'PATCH',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ enabled: nextEnabled }),
@@ -1164,7 +1292,7 @@ export default function SyslogSiemView({ onPivotTool }: SyslogSiemViewProps) {
     }
     setConfirmClear(false);
     try {
-      const res = await fetch('/api/siem/syslog/events', { method: 'DELETE' });
+      const res = await authFetch('/api/siem/syslog/events', { method: 'DELETE' });
       const data = await res.json();
       if (!res.ok) {
         addToast(data.error || 'Failed to clear syslog events.', 'error');
@@ -1178,6 +1306,92 @@ export default function SyslogSiemView({ onPivotTool }: SyslogSiemViewProps) {
       addToast(`Cleared ${data.deleted} stored syslog events.`, 'success');
     } catch {
       addToast('Error clearing syslog events.', 'error');
+    }
+  };
+
+  const handleExportExecutivePdf = async () => {
+    if (exportingExecPdf) return;
+    setExportingExecPdf(true);
+    try {
+      const res = await authFetch('/api/siem/syslog/executive-summary');
+      const data = (await res.json()) as PdfExecutiveSummaryPayload;
+      if (!res.ok) {
+        addToast((data as any)?.error || 'Failed to export SIEM Executive PDF.', 'error');
+        return;
+      }
+      exportSiemExecutiveDigestPdf(data);
+      addToast('Downloaded SIEM Executive Security Digest PDF.', 'success');
+    } catch {
+      addToast('Error generating SIEM Executive PDF.', 'error');
+    } finally {
+      setExportingExecPdf(false);
+    }
+  };
+
+  const handlePromoteAlertToCase = async (al: SyslogAlertRecord) => {
+    if (promotingCaseId) return;
+    setPromotingCaseId(al.id);
+    try {
+      const res = await authFetch('/api/soc/cases', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          title: `[SIEM Alert] ${al.ruleName} on ${al.hostname}`,
+          description: `${al.summary}\n\nSample Log:\n${al.sampleMessage}\n\nMatched ${al.matchCount} event(s) inside ${al.windowSeconds}s window.`,
+          severity: al.alertSeverity,
+          mitreTactic: al.category,
+          sourceType: 'alert',
+          sourceId: al.id,
+          sourceIps: al.sourceIp ? [al.sourceIp] : [],
+          affectedHosts: al.hostname ? [al.hostname] : [],
+          tags: ['siem-alert', al.category.toLowerCase().replace(/\s+/g, '-')],
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        addToast(data?.error || 'Failed to open incident case.', 'error');
+        return;
+      }
+      addToast(`Promoted alert to case ${data.caseRecord?.caseNumber}. Opening SOC Cases...`, 'success');
+      if (onPivotTool) onPivotTool('soccases', '');
+    } catch {
+      addToast('Network error creating incident case.', 'error');
+    } finally {
+      setPromotingCaseId(null);
+    }
+  };
+
+  const handlePromoteCorrelationToCase = async (corr: SyslogCorrelationRecord) => {
+    if (promotingCaseId) return;
+    setPromotingCaseId(corr.id);
+    try {
+      const isIp = /^(\d{1,3}\.){3}\d{1,3}$|^[0-9a-fA-F:]+:[0-9a-fA-F:]+$/.test(corr.entityKey);
+      const res = await authFetch('/api/soc/cases', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          title: `[Correlated Attack] ${corr.playbookName} — ${corr.entityKey}`,
+          description: `${corr.stageSummary}\n\nMITRE ATT&CK: ${corr.mitreTactic}\nCorrelated Events: ${corr.eventCount}\nDistinct Hosts: ${corr.distinctHosts.join(', ') || 'None'}\nDistinct Ports: ${corr.distinctPorts.join(', ') || 'None'}`,
+          severity: corr.severity,
+          mitreTactic: corr.mitreTactic,
+          sourceType: 'correlation',
+          sourceId: corr.id,
+          sourceIps: isIp ? [corr.entityKey] : [],
+          affectedHosts: corr.distinctHosts || [],
+          tags: ['siem-correlation', corr.playbookId],
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        addToast(data?.error || 'Failed to promote correlated incident.', 'error');
+        return;
+      }
+      addToast(`Created incident case ${data.caseRecord?.caseNumber} from correlated attack.`, 'success');
+      if (onPivotTool) onPivotTool('soccases', '');
+    } catch {
+      addToast('Network error creating incident case.', 'error');
+    } finally {
+      setPromotingCaseId(null);
     }
   };
 
@@ -1616,6 +1830,17 @@ add topics=system,error,critical,account action=netsec-siem`,
 
             <button
               type="button"
+              onClick={handleExportExecutivePdf}
+              disabled={exportingExecPdf}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-200 text-xs font-semibold transition-colors disabled:opacity-50"
+              title="Download SIEM Executive Security Digest PDF"
+            >
+              <FileDown className="w-3.5 h-3.5 text-emerald-400" />
+              {exportingExecPdf ? 'Exporting PDF...' : 'Executive PDF'}
+            </button>
+
+            <button
+              type="button"
               onClick={() => setShowTestSender((v) => !v)}
               className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-semibold transition-colors"
             >
@@ -1913,6 +2138,16 @@ add topics=system,error,critical,account action=netsec-siem`,
               badge: status?.activeParsersCount ?? customParsers.filter((p) => p.enabled).length,
               highlight: false,
             },
+            {
+              id: 'response',
+              label: 'Response & Ops',
+              icon: Bell,
+              badge:
+                (status?.silentDevicesCount || 0) > 0
+                  ? `${status?.silentDevicesCount} silent`
+                  : (status?.activeWebhookChannelsCount ?? 0),
+              highlight: (status?.silentDevicesCount || 0) > 0,
+            },
             { id: 'sources', label: 'Sources & Analytics', icon: Layers, badge: analytics.topSources.length, highlight: false },
             { id: 'setup', label: 'On-Premise Docker & Forwarders', icon: Server, badge: null, highlight: false },
           ] as const
@@ -2035,7 +2270,114 @@ add topics=system,error,critical,account action=netsec-siem`,
                   <Filter className="w-3.5 h-3.5" />
                   Alerts Only
                 </button>
+
+                <button
+                  type="button"
+                  data-testid="syslog-ioc-only-filter"
+                  onClick={() => setIocOnly((v) => !v)}
+                  className={`inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border text-xs font-semibold transition-colors ${
+                    iocOnly
+                      ? 'bg-amber-500/20 border-amber-500/40 text-amber-200'
+                      : 'bg-slate-950 border-slate-800 text-slate-300 hover:border-slate-700'
+                  }`}
+                >
+                  <Database className="w-3.5 h-3.5" />
+                  IOC Hits{status?.iocMatchesCount ? ` (${status.iocMatchesCount})` : ''}
+                </button>
               </div>
+            </div>
+
+            {/* Saved Log Queries Bar */}
+            <div className="flex flex-wrap items-center gap-2 pt-2 border-t border-slate-800/80 text-xs">
+              <span className="inline-flex items-center gap-1 text-slate-500 font-semibold">
+                <Bookmark className="w-3.5 h-3.5 text-emerald-400" />
+                Saved Queries:
+              </span>
+              {savedQueries.map((q) => (
+                <div
+                  key={q.id}
+                  className="inline-flex items-center rounded-lg bg-slate-950 border border-slate-800 overflow-hidden"
+                >
+                  <button
+                    type="button"
+                    data-testid={`saved-query-${q.id}`}
+                    onClick={() => handleApplySavedQuery(q)}
+                    title={q.description || 'Apply saved filter preset'}
+                    className="px-2.5 py-1 text-slate-300 hover:text-emerald-300 hover:bg-slate-900 transition-colors"
+                  >
+                    {q.name}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => handleDeleteSavedQuery(q.id, q.name)}
+                    aria-label={`Delete saved query ${q.name}`}
+                    className="px-1.5 py-1 text-slate-500 hover:text-rose-400 hover:bg-slate-900 border-l border-slate-800"
+                  >
+                    ×
+                  </button>
+                </div>
+              ))}
+              {showSaveQueryBox ? (
+                <div className="inline-flex items-center gap-1.5">
+                  <input
+                    type="text"
+                    data-testid="save-query-name-input"
+                    value={saveQueryName}
+                    onChange={(e) => setSaveQueryName(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter') {
+                        e.preventDefault();
+                        handleSaveCurrentQuery();
+                      }
+                    }}
+                    placeholder="Query name..."
+                    className="px-2.5 py-1 rounded-lg bg-slate-950 border border-emerald-500/40 text-xs text-slate-100 focus:outline-none w-40"
+                  />
+                  <button
+                    type="button"
+                    data-testid="confirm-save-query-btn"
+                    onClick={handleSaveCurrentQuery}
+                    className="px-2.5 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white font-semibold"
+                  >
+                    Save
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setShowSaveQueryBox(false)}
+                    className="px-2 py-1 rounded-lg bg-slate-800 text-slate-400 hover:text-slate-200"
+                  >
+                    Cancel
+                  </button>
+                </div>
+              ) : (
+                <button
+                  type="button"
+                  data-testid="open-save-query-btn"
+                  onClick={() => setShowSaveQueryBox(true)}
+                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-slate-950 hover:bg-slate-800 border border-dashed border-slate-700 text-slate-300 transition-colors"
+                >
+                  <Plus className="w-3 h-3 text-emerald-400" />
+                  Save Current Filter
+                </button>
+              )}
+              {(searchQuery || severityFilter !== 'all' || facilityFilter !== 'all' || protocolFilter !== 'all' || deviceTypeFilter !== 'all' || hostFilter || alertsOnly || iocOnly) && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setSearchQuery('');
+                    setSeverityFilter('all');
+                    setFacilityFilter('all');
+                    setProtocolFilter('all');
+                    setDeviceTypeFilter('all');
+                    setHostFilter('');
+                    setAlertsOnly(false);
+                    setIocOnly(false);
+                  }}
+                  className="ml-auto text-slate-400 hover:text-slate-200 underline"
+                >
+                  Reset Filters
+                </button>
+              )}
             </div>
 
             <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-slate-800/80 text-xs">
@@ -2222,6 +2564,16 @@ add topics=system,error,critical,account action=netsec-siem`,
                                     {evt.netProto ? ` (${evt.netProto})` : ''}
                                   </span>
                                 )}
+                                {evt.iocMatch && (
+                                  <span
+                                    data-testid="syslog-ioc-match-badge"
+                                    title={`${evt.iocMatch.verdict} IOC (${evt.iocMatch.confidence}%): ${evt.iocMatch.malwareFamily || evt.iocMatch.threatActor || evt.iocMatch.indicator}`}
+                                    className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-amber-500/20 border border-amber-500/45 text-amber-200 font-mono text-[10px] font-bold"
+                                  >
+                                    <Database className="w-3 h-3" />
+                                    IOC {evt.iocMatch.verdict.toUpperCase()}: {evt.iocMatch.indicator}
+                                  </span>
+                                )}
                                 {evt.matchedParserName && (
                                   <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-indigo-500/15 border border-indigo-500/35 text-indigo-300 font-mono text-[10px]">
                                     <Braces className="w-2.5 h-2.5" />
@@ -2270,21 +2622,40 @@ add topics=system,error,critical,account action=netsec-siem`,
                                     {evt.extractedIps.length > 0 ? (
                                       <div className="flex flex-wrap gap-1.5">
                                         {evt.extractedIps.map((ip) => (
-                                          <button
-                                            key={ip}
-                                            type="button"
-                                            onClick={(e) => {
-                                              e.stopPropagation();
-                                              if (onPivotTool) {
-                                                onPivotTool('iocdb', ip);
-                                              }
-                                            }}
-                                            title="Investigate IP in IOC Database"
-                                            className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-emerald-500/10 hover:bg-emerald-500/20 border border-emerald-500/30 text-emerald-300 font-mono text-[11px]"
-                                          >
-                                            {ip}
-                                            {onPivotTool && <ExternalLink className="w-2.5 h-2.5" />}
-                                          </button>
+                                          <div key={ip} className="inline-flex items-center rounded bg-emerald-500/10 border border-emerald-500/30 overflow-hidden">
+                                            <button
+                                              type="button"
+                                              onClick={(e) => {
+                                                e.stopPropagation();
+                                                if (onPivotTool) {
+                                                  onPivotTool('iocdb', ip);
+                                                }
+                                              }}
+                                              title="Investigate IP in IOC Database"
+                                              className="inline-flex items-center gap-1 px-2 py-0.5 hover:bg-emerald-500/20 text-emerald-300 font-mono text-[11px]"
+                                            >
+                                              {ip}
+                                              {onPivotTool && <ExternalLink className="w-2.5 h-2.5" />}
+                                            </button>
+                                            <button
+                                              type="button"
+                                              data-testid={`event-block-ip-${ip}`}
+                                              onClick={(e) => {
+                                                e.stopPropagation();
+                                                setBlockTarget({
+                                                  ip,
+                                                  reason: evt.iocMatch
+                                                    ? `IOC ${evt.iocMatch.verdict}: ${evt.iocMatch.malwareFamily || ip}`
+                                                    : `Syslog event on ${evt.hostname} (${evt.appName})`,
+                                                });
+                                              }}
+                                              title={`Generate firewall block command for ${ip}`}
+                                              className="px-1.5 py-0.5 bg-rose-500/15 hover:bg-rose-500/30 text-rose-300 border-l border-emerald-500/30 text-[10px] font-semibold inline-flex items-center gap-0.5"
+                                            >
+                                              <ShieldBan className="w-2.5 h-2.5" />
+                                              Block
+                                            </button>
+                                          </div>
                                         ))}
                                       </div>
                                     ) : (
@@ -2292,6 +2663,35 @@ add topics=system,error,critical,account action=netsec-siem`,
                                     )}
                                   </div>
                                 </div>
+
+                                {evt.iocMatch && (
+                                  <div className="bg-amber-500/10 border border-amber-500/35 rounded-lg p-3 flex flex-wrap items-center justify-between gap-3 text-xs">
+                                    <div className="space-y-0.5">
+                                      <div className="font-bold text-amber-200 flex items-center gap-1.5">
+                                        <Database className="w-3.5 h-3.5" />
+                                        IOC Database Hit: {evt.iocMatch.indicator} ({evt.iocMatch.verdict} · {evt.iocMatch.severity} · {evt.iocMatch.confidence}% confidence)
+                                      </div>
+                                      <div className="text-amber-200/80">
+                                        {evt.iocMatch.malwareFamily || evt.iocMatch.threatActor || 'Matched local Threat IOC indicator'}
+                                        {evt.iocMatch.tags.length > 0 ? ` · Tags: ${evt.iocMatch.tags.join(', ')}` : ''}
+                                      </div>
+                                    </div>
+                                    <button
+                                      type="button"
+                                      onClick={(e) => {
+                                        e.stopPropagation();
+                                        setBlockTarget({
+                                          ip: evt.iocMatch!.indicator,
+                                          reason: `IOC Match (${evt.iocMatch!.verdict}): ${evt.iocMatch!.malwareFamily || evt.iocMatch!.indicator}`,
+                                        });
+                                      }}
+                                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-rose-600 hover:bg-rose-500 text-white text-xs font-semibold shrink-0"
+                                    >
+                                      <ShieldBan className="w-3.5 h-3.5" />
+                                      Block {evt.iocMatch.indicator}
+                                    </button>
+                                  </div>
+                                )}
 
                                 {evt.parsedFields && Object.keys(evt.parsedFields).length > 0 && (
                                   <div className="bg-slate-900 border border-indigo-500/30 rounded-lg p-3 space-y-2">
@@ -2598,6 +2998,30 @@ add topics=system,error,critical,account action=netsec-siem`,
                             {isExpanded ? <ChevronDown className="w-3.5 h-3.5" /> : <ChevronRight className="w-3.5 h-3.5" />}
                             Timeline ({corr.timeline.length})
                           </button>
+                          <button
+                            type="button"
+                            disabled={promotingCaseId === corr.id}
+                            onClick={() => handlePromoteCorrelationToCase(corr)}
+                            className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-indigo-500/15 hover:bg-indigo-500/25 border border-indigo-500/35 text-indigo-300 text-xs font-semibold disabled:opacity-50"
+                          >
+                            <Briefcase className="w-3.5 h-3.5" />
+                            Create Case
+                          </button>
+                          {/^(\d{1,3}\.){3}\d{1,3}$|^[0-9a-fA-F:]+:[0-9a-fA-F:]+$/.test(corr.entityKey) && (
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setBlockTarget({
+                                  ip: corr.entityKey,
+                                  reason: `${corr.playbookName} (${corr.mitreTactic})`,
+                                })
+                              }
+                              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-rose-500/15 hover:bg-rose-500/25 border border-rose-500/35 text-rose-300 text-xs font-semibold"
+                            >
+                              <ShieldBan className="w-3.5 h-3.5" />
+                              Block IP
+                            </button>
+                          )}
                           {corr.status === 'open' && (
                             <button
                               type="button"
@@ -2942,6 +3366,31 @@ add topics=system,error,critical,account action=netsec-siem`,
                         >
                           IOC Lookup {al.sourceIp}
                           <ExternalLink className="w-3 h-3" />
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        disabled={promotingCaseId === al.id}
+                        onClick={() => handlePromoteAlertToCase(al)}
+                        className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-indigo-500/15 hover:bg-indigo-500/25 border border-indigo-500/35 text-indigo-300 text-[11px] font-semibold disabled:opacity-50"
+                      >
+                        <Briefcase className="w-3 h-3" />
+                        Create Case
+                      </button>
+                      {al.sourceIp && /^(\d{1,3}\.){3}\d{1,3}$|^[0-9a-fA-F:]+:[0-9a-fA-F:]+$/.test(al.sourceIp) && al.sourceIp !== '127.0.0.1' && (
+                        <button
+                          type="button"
+                          data-testid={`alert-block-ip-${al.id}`}
+                          onClick={() =>
+                            setBlockTarget({
+                              ip: al.sourceIp,
+                              reason: `${al.ruleName} on ${al.hostname}`,
+                            })
+                          }
+                          className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-rose-500/15 hover:bg-rose-500/25 border border-rose-500/35 text-rose-300 text-[11px] font-semibold"
+                        >
+                          <ShieldBan className="w-3 h-3" />
+                          Block {al.sourceIp}
                         </button>
                       )}
                       <div className="flex items-center gap-1.5">
@@ -3707,6 +4156,24 @@ add topics=system,error,critical,account action=netsec-siem`,
           }}
         />
       )}
+      {/* TAB: RESPONSE & OPS (Webhooks, Heartbeats, Retention, Block Generator) */}
+      {subTab === 'response' && (
+        <SyslogResponsePanel
+          onStatusUpdated={() => {
+            fetchStatus();
+            fetchAlerts(true);
+            fetchEvents(true);
+          }}
+          onOpenBlockModal={(ip, reason) => setBlockTarget({ ip, reason })}
+        />
+      )}
+
+      {/* One-Click Firewall Block Command Modal */}
+      <FirewallBlockModal
+        ip={blockTarget?.ip || null}
+        reason={blockTarget?.reason}
+        onClose={() => setBlockTarget(null)}
+      />
     </div>
   );
 }

@@ -35,6 +35,7 @@ import IocTagEditor, {
   SeverityLevelSelector,
   type AssignableSeverity,
 } from './IocTagEditor';
+import IocThreatFeedSyncCard from './IocThreatFeedSyncCard';
 
 export type IocType = 'ip' | 'domain' | 'url' | 'hash' | 'cve' | 'email';
 export type IocVerdict = 'Malicious' | 'Suspicious' | 'Benign' | 'Unknown';
@@ -697,6 +698,9 @@ export default function IocDatabaseView({ initialTarget, onPivotTool }: IocDatab
 
   return (
     <div data-testid="ioc-database-view" className="space-y-6">
+      {/* Live Public Threat Feed Auto-Sync */}
+      <IocThreatFeedSyncCard onSynced={() => fetchRecords()} />
+
       {/* Multi-Engine IOC Query Console */}
       <div className="bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 rounded-2xl p-6 space-y-5">
         <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4 border-b border-zinc-200 dark:border-zinc-800 pb-4">

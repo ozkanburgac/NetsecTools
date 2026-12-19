@@ -35,7 +35,7 @@ import {
 import { fetchApiJson } from '../utils/api';
 import { useToast } from './Toast';
 
-type OriginSourceType = 'Live Alert' | 'SIEM History' | 'Scope Scan' | 'Managed Intel' | 'Custom Lookup';
+type OriginSourceType = 'Live Alert' | 'SIEM Syslog' | 'SIEM History' | 'Scope Scan' | 'Managed Intel' | 'Custom Lookup';
 type OriginSeverity = 'Critical' | 'High' | 'Medium' | 'Low' | 'Info';
 type MapProjectionMode = 'naturalEarth' | 'mercator' | 'orthographic';
 
@@ -217,7 +217,7 @@ export default function GlobalThreatOriginMap({
   const [showLabels, setShowLabels] = useState<boolean>(true);
   const [isLegendExpanded, setIsLegendExpanded] = useState<boolean>(true);
 
-  const [sourceFilter, setSourceFilter] = useState<'All' | 'Threats' | 'Scanned' | 'Intel'>('All');
+  const [sourceFilter, setSourceFilter] = useState<'All' | 'Threats' | 'SIEM Syslog' | 'Scanned' | 'Intel'>('All');
   const [severityFilter, setSeverityFilter] = useState<'All' | OriginSeverity>('All');
   const [selectedCountryCode, setSelectedCountryCode] = useState<string | null>(null);
   const [selectedOrigin, setSelectedOrigin] = useState<PlottedOrigin | null>(null);
@@ -238,6 +238,7 @@ export default function GlobalThreatOriginMap({
   });
 
   const [idbSeeds, setIdbSeeds] = useState<RawOriginSeed[]>([]);
+  const [siemSyslogSeeds, setSiemSyslogSeeds] = useState<RawOriginSeed[]>([]);
   const [geoCache, setGeoCache] = useState<Record<string, GeoBatchItem>>({});
   const [isResolvingGeo, setIsResolvingGeo] = useState<boolean>(false);
   const [isExportingImage, setIsExportingImage] = useState<boolean>(false);
@@ -349,9 +350,64 @@ export default function GlobalThreatOriginMap({
     }
   }, []);
 
+  // Load live SIEM Syslog attacker GeoIP points directly from the on-premise SQLite SIEM collector
+  const loadSiemAttackerGeos = useCallback(async () => {
+    try {
+      const resp = await fetch('/api/siem/syslog/attacker-geo?limit=60');
+      if (!resp.ok) return;
+      const data = await resp.json();
+      const points = Array.isArray(data?.points) ? data.points : [];
+      if (points.length === 0) {
+        setSiemSyslogSeeds([]);
+        return;
+      }
+
+      const nextSeeds: RawOriginSeed[] = [];
+      const preResolvedGeo: Record<string, GeoBatchItem> = {};
+
+      for (const pt of points) {
+        if (!pt?.ip || typeof pt.lat !== 'number' || typeof pt.lon !== 'number') continue;
+        preResolvedGeo[pt.ip] = {
+          input: pt.ip,
+          ip: pt.ip,
+          resolved: true,
+          isPrivate: false,
+          isDocumentation: false,
+          country: pt.country || 'Unknown',
+          countryCode: pt.countryCode || '',
+          city: pt.city || 'Regional Hub',
+          region: pt.region || '',
+          lat: pt.lat,
+          lon: pt.lon,
+          timezone: pt.timezone || 'UTC',
+          provider: 'SIEM Offline GeoIP',
+        };
+        const label =
+          pt.iocLabel ||
+          (Array.isArray(pt.signatures) && pt.signatures.length > 0
+            ? pt.signatures[0]
+            : `SIEM Syslog Attacker (${pt.eventCount || 1} events)`);
+        nextSeeds.push({
+          ip: pt.ip,
+          source: 'SIEM Syslog',
+          severity: normalizeSeverity(pt.severity),
+          label,
+          port: Array.isArray(pt.targetPorts) && pt.targetPorts.length > 0 ? pt.targetPorts[0] : undefined,
+          timestamp: pt.lastSeen || new Date().toISOString(),
+        });
+      }
+
+      setGeoCache((prev) => ({ ...prev, ...preResolvedGeo }));
+      setSiemSyslogSeeds(nextSeeds);
+    } catch {
+      // ignore network failure
+    }
+  }, []);
+
   useEffect(() => {
     loadIndexedDbSeeds();
-  }, [loadIndexedDbSeeds]);
+    loadSiemAttackerGeos();
+  }, [loadIndexedDbSeeds, loadSiemAttackerGeos]);
 
   // Combine all live threats, scope scans, configured CIDRs, IndexedDB records, and custom targets
   const allSeeds = useMemo<RawOriginSeed[]>(() => {
@@ -409,6 +465,10 @@ export default function GlobalThreatOriginMap({
       });
     }
 
+    for (const seed of siemSyslogSeeds) {
+      list.push(seed);
+    }
+
     for (const seed of idbSeeds) {
       list.push(seed);
     }
@@ -424,7 +484,7 @@ export default function GlobalThreatOriginMap({
     }
 
     return list;
-  }, [alerts, latestScanReport, scanHistory, monitoredCidrs, idbSeeds, customTargets]);
+  }, [alerts, latestScanReport, scanHistory, monitoredCidrs, siemSyslogSeeds, idbSeeds, customTargets]);
 
   const uniqueTargetList = useMemo(() => {
     return Array.from(new Set(allSeeds.map((s) => s.ip))).slice(0, 60);
@@ -538,10 +598,13 @@ export default function GlobalThreatOriginMap({
       if (sourceFilter === 'Threats') {
         const isThreat =
           o.sources.includes('Live Alert') ||
+          o.sources.includes('SIEM Syslog') ||
           o.sources.includes('SIEM History') ||
           o.severity === 'Critical' ||
           o.severity === 'High';
         if (!isThreat) return false;
+      } else if (sourceFilter === 'SIEM Syslog') {
+        if (!o.sources.includes('SIEM Syslog')) return false;
       } else if (sourceFilter === 'Scanned') {
         if (!o.sources.includes('Scope Scan')) return false;
       } else if (sourceFilter === 'Intel') {
@@ -575,10 +638,13 @@ export default function GlobalThreatOriginMap({
       if (sourceFilter === 'Threats') {
         const isThreat =
           o.sources.includes('Live Alert') ||
+          o.sources.includes('SIEM Syslog') ||
           o.sources.includes('SIEM History') ||
           o.severity === 'Critical' ||
           o.severity === 'High';
         if (!isThreat) continue;
+      } else if (sourceFilter === 'SIEM Syslog') {
+        if (!o.sources.includes('SIEM Syslog')) continue;
       } else if (sourceFilter === 'Scanned') {
         if (!o.sources.includes('Scope Scan')) continue;
       } else if (sourceFilter === 'Intel') {
@@ -1315,11 +1381,11 @@ export default function GlobalThreatOriginMap({
         {/* Filter & Projection Toolbar */}
         <div className="flex flex-col xl:flex-row xl:items-center justify-between gap-3 pb-3 border-b border-zinc-200 dark:border-zinc-800">
           <div className="flex flex-wrap items-center gap-1.5">
-            {(['All', 'Threats', 'Scanned', 'Intel'] as const).map((src) => (
+            {(['All', 'Threats', 'SIEM Syslog', 'Scanned', 'Intel'] as const).map((src) => (
               <button
                 key={src}
                 type="button"
-                data-testid={`geomap-filter-${src.toLowerCase()}`}
+                data-testid={`geomap-filter-${src.toLowerCase().replace(/\s+/g, '-')}`}
                 onClick={() => setSourceFilter(src)}
                 className={`px-3 py-1.5 rounded-xl text-xs font-semibold border transition-colors ${
                   sourceFilter === src
@@ -1331,6 +1397,8 @@ export default function GlobalThreatOriginMap({
                   ? 'All Origins'
                   : src === 'Threats'
                   ? 'Detected Threats'
+                  : src === 'SIEM Syslog'
+                  ? `SIEM Syslog (${siemSyslogSeeds.length})`
                   : src === 'Scanned'
                   ? 'Scanned & Scope'
                   : 'Intel & Custom'}

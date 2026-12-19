@@ -35,11 +35,76 @@ import {
   type GrokTokenDefinition,
   type CustomParserTemplate,
 } from "./syslogCustomParser.server.ts";
+import {
+  initSyslogResponseAutomation,
+  matchIpsAgainstIocDatabase,
+  invalidateIocMatchCache,
+  recordDeviceHeartbeat,
+  listMonitoredDevices,
+  updateMonitoredDevice,
+  deleteMonitoredDevice,
+  checkSilentDevices,
+  listWebhookChannels,
+  createWebhookChannel,
+  updateWebhookChannel,
+  deleteWebhookChannel,
+  listWebhookDeliveries,
+  sendTestWebhookChannel,
+  dispatchSiemNotification,
+  getSmtpConfigStatus,
+  listSavedLogQueries,
+  createSavedLogQuery,
+  deleteSavedLogQuery,
+  getRetentionPolicy,
+  updateRetentionPolicy,
+  runRetentionCleanup,
+  generateFirewallBlockCommands,
+  getAutomationSummaryCounts,
+  type IocMatchSummary,
+  type WebhookChannelType,
+  type WebhookChannelRecord,
+  type WebhookDeliveryLog,
+  type MonitoredDeviceRecord,
+  type SavedLogQueryFilters,
+  type SavedLogQueryRecord,
+  type RetentionPolicyConfig,
+  type FirewallBlockVendorCommand,
+  type FirewallBlockBundle,
+} from "./syslogResponseAutomation.server.ts";
 
 export {
   CORRELATION_PLAYBOOKS,
   GROK_PATTERNS,
   CUSTOM_PARSER_TEMPLATES,
+  invalidateIocMatchCache,
+  listMonitoredDevices,
+  updateMonitoredDevice,
+  deleteMonitoredDevice,
+  checkSilentDevices,
+  listWebhookChannels,
+  createWebhookChannel,
+  updateWebhookChannel,
+  deleteWebhookChannel,
+  listWebhookDeliveries,
+  sendTestWebhookChannel,
+  getSmtpConfigStatus,
+  listSavedLogQueries,
+  createSavedLogQuery,
+  deleteSavedLogQuery,
+  getRetentionPolicy,
+  updateRetentionPolicy,
+  runRetentionCleanup,
+  generateFirewallBlockCommands,
+  type IocMatchSummary,
+  type WebhookChannelType,
+  type WebhookChannelRecord,
+  type WebhookDeliveryLog,
+  type MonitoredDeviceRecord,
+  type SavedLogQueryFilters,
+  type SavedLogQueryRecord,
+  type RetentionPolicyConfig,
+  type FirewallBlockVendorCommand,
+  type FirewallBlockBundle,
   type SyslogDeviceType,
   type NormalizedSecurityAction,
   type NormalizedDeviceTelemetry,
@@ -96,6 +161,7 @@ export interface SyslogEventRecord {
   matchedRuleId: string | null;
   matchedRuleName: string | null;
   alertSeverity: SiemAlertSeverity | null;
+  iocMatch: IocMatchSummary | null;
 }
 
 export interface SyslogDetectionRule {
@@ -189,6 +255,12 @@ export interface SyslogCollectorStatus {
   eventsLastMinute: number;
   eventsPerSecond: number;
   uniqueSourcesCount: number;
+  activeWebhookChannelsCount: number;
+  totalWebhookChannelsCount: number;
+  silentDevicesCount: number;
+  monitoredDevicesCount: number;
+  iocMatchesCount: number;
+  savedQueriesCount: number;
   dbPath: string;
 }
 
@@ -203,6 +275,7 @@ export interface SyslogQueryParams {
   sourceHost?: string;
   deviceType?: string;
   alertsOnly?: boolean;
+  iocOnly?: boolean;
 }
 
 export interface SyslogAlertQueryParams {
@@ -762,6 +835,9 @@ function getDb(): InstanceType<typeof Database> {
   if (!existingEventCols.includes("parsed_fields_json")) {
     db.exec("ALTER TABLE syslog_events ADD COLUMN parsed_fields_json TEXT NOT NULL DEFAULT '{}'");
   }
+  if (!existingEventCols.includes("ioc_match_json")) {
+    db.exec("ALTER TABLE syslog_events ADD COLUMN ioc_match_json TEXT");
+  }
 
   db.exec(`
     CREATE INDEX IF NOT EXISTS idx_syslog_device_type ON syslog_events(device_type);
@@ -832,6 +908,125 @@ function getDb(): InstanceType<typeof Database> {
 
   dbInstance = db;
   compiledCustomParsersCache = null;
+
+  initSyslogResponseAutomation(db, {
+    onSilentDeviceDetected: (device) => {
+      const nowIso = new Date().toISOString();
+      const nowMs = Date.now();
+      const alertId = `alert-silent-${nowMs}-${crypto.randomBytes(4).toString("hex")}`;
+      const summary = `Monitored ${device.vendor} (${device.deviceType}) "${device.hostname}" (${device.sourceIp}) has stopped sending syslog telemetry for ${Math.max(1, Math.floor(device.silentForSeconds / 60))}m (threshold: ${device.expectedIntervalMinutes}m).`;
+      const alertRecord: SyslogAlertRecord = {
+        id: alertId,
+        createdAt: nowIso,
+        createdAtMs: nowMs,
+        ruleId: "auto-silent-device",
+        ruleName: "Silent Syslog Source Watchdog",
+        category: "Silent Device",
+        alertSeverity: "High",
+        groupBy: "hostname",
+        groupKey: device.hostname,
+        sourceIp: device.sourceIp,
+        hostname: device.hostname,
+        appName: "heartbeat-watchdog",
+        matchCount: 1,
+        thresholdCount: 1,
+        windowSeconds: device.expectedIntervalMinutes * 60,
+        status: "open",
+        acknowledgedAt: null,
+        summary,
+        sampleMessage: `Last syslog telemetry received at ${device.lastSeenAt} via ${device.protocol}`,
+        eventIds: [],
+      };
+      db.prepare(`
+        INSERT INTO syslog_alerts (
+          id, created_at, created_at_ms, rule_id, rule_name, category, alert_severity,
+          group_by, group_key, source_ip, hostname, app_name, match_count, threshold_count,
+          window_seconds, status, acknowledged_at, summary, sample_message, event_ids
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'open', NULL, ?, ?, ?)
+      `).run(
+        alertRecord.id,
+        alertRecord.createdAt,
+        alertRecord.createdAtMs,
+        alertRecord.ruleId,
+        alertRecord.ruleName,
+        alertRecord.category,
+        alertRecord.alertSeverity,
+        alertRecord.groupBy,
+        alertRecord.groupKey,
+        alertRecord.sourceIp,
+        alertRecord.hostname,
+        alertRecord.appName,
+        alertRecord.matchCount,
+        alertRecord.thresholdCount,
+        alertRecord.windowSeconds,
+        alertRecord.summary,
+        alertRecord.sampleMessage,
+        JSON.stringify(alertRecord.eventIds)
+      );
+      syslogEventBus.emit("alert", {
+        alert: alertRecord,
+        rule: {
+          id: "auto-silent-device",
+          name: "Silent Syslog Source Watchdog",
+          description: "Detects when a monitored firewall, router, or server stops sending syslog logs.",
+          pattern: "",
+          isRegex: false,
+          minSeverity: 7,
+          facilityFilter: "all",
+          alertSeverity: "High",
+          category: "Silent Device",
+          thresholdCount: 1,
+          windowSeconds: device.expectedIntervalMinutes * 60,
+          cooldownSeconds: 1800,
+          groupBy: "hostname",
+          escalateToThreatHistory: true,
+          enabled: true,
+          hitCount: 1,
+          lastTriggeredAt: nowIso,
+          createdAt: nowIso,
+        },
+        event: {
+          id: 0,
+          receivedAt: nowIso,
+          receivedAtMs: nowMs,
+          timestamp: nowIso,
+          sourceIp: device.sourceIp,
+          sourcePort: 0,
+          protocol: (device.protocol as SyslogProtocol) || "UDP",
+          rfcVersion: "RAW",
+          facility: 5,
+          facilityName: "syslog",
+          severity: 3,
+          severityName: "Error",
+          hostname: device.hostname,
+          appName: "heartbeat-watchdog",
+          procId: "-",
+          msgId: "-",
+          structuredData: "-",
+          message: summary,
+          rawMessage: summary,
+          extractedIps: [device.sourceIp],
+          deviceType: (device.deviceType as SyslogDeviceType) || "unknown",
+          vendor: device.vendor,
+          action: "alert",
+          srcIp: device.sourceIp,
+          dstIp: null,
+          srcPort: null,
+          dstPort: null,
+          netProto: null,
+          matchedParserId: null,
+          matchedParserName: null,
+          parsedFields: {},
+          matchedRuleId: "auto-silent-device",
+          matchedRuleName: "Silent Syslog Source Watchdog",
+          alertSeverity: "High",
+          iocMatch: null,
+        },
+        matchCountInWindow: 1,
+      });
+    },
+  });
+
   return db;
 }
 
@@ -850,6 +1045,17 @@ function mapRowToEvent(row: any): SyslogEventRecord {
     }
   } catch {
     parsedFields = {};
+  }
+  let iocMatch: IocMatchSummary | null = null;
+  if (row.ioc_match_json) {
+    try {
+      const parsedIoc = JSON.parse(row.ioc_match_json);
+      if (parsedIoc && typeof parsedIoc === "object" && typeof parsedIoc.indicator === "string") {
+        iocMatch = parsedIoc as IocMatchSummary;
+      }
+    } catch {
+      iocMatch = null;
+    }
   }
   return {
     id: row.id,
@@ -886,6 +1092,7 @@ function mapRowToEvent(row: any): SyslogEventRecord {
     matchedRuleId: row.matched_rule_id ?? null,
     matchedRuleName: row.matched_rule_name ?? null,
     alertSeverity: (row.alert_severity as SiemAlertSeverity) ?? null,
+    iocMatch,
   };
 }
 
@@ -1017,7 +1224,7 @@ export function parseSyslogMessage(
   sourceIp: string,
   sourcePort: number,
   protocol: SyslogProtocol
-): Omit<SyslogEventRecord, "id" | "matchedRuleId" | "matchedRuleName" | "alertSeverity"> {
+): Omit<SyslogEventRecord, "id" | "matchedRuleId" | "matchedRuleName" | "alertSeverity" | "iocMatch"> {
   const nowMs = Date.now();
   const receivedAt = new Date(nowMs).toISOString();
   const cleanSourceIp = normalizeRemoteIp(sourceIp);
@@ -1731,15 +1938,17 @@ export function ingestRawSyslog(
   const parsed = parseSyslogMessage(trimmed || "<14>empty-syslog-packet", sourceIp, sourcePort, protocol);
 
   const db = getDb();
+  const iocMatch = matchIpsAgainstIocDatabase([parsed.srcIp, parsed.dstIp, parsed.sourceIp, ...parsed.extractedIps]);
+
   const insertEventStmt = db.prepare(`
     INSERT INTO syslog_events (
       received_at, received_at_ms, timestamp, source_ip, source_port, protocol,
       rfc_version, facility, facility_name, severity, severity_name, hostname,
       app_name, proc_id, msg_id, structured_data, message, raw_message,
       extracted_ips, device_type, vendor, action, src_ip, dst_ip, src_port, dst_port, net_proto,
-      matched_parser_id, matched_parser_name, parsed_fields_json,
+      matched_parser_id, matched_parser_name, parsed_fields_json, ioc_match_json,
       matched_rule_id, matched_rule_name, alert_severity
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, NULL, NULL)
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, NULL, NULL)
   `);
 
   const info = insertEventStmt.run(
@@ -1772,8 +1981,19 @@ export function ingestRawSyslog(
     parsed.netProto,
     parsed.matchedParserId,
     parsed.matchedParserName,
-    JSON.stringify(parsed.parsedFields || {})
+    JSON.stringify(parsed.parsedFields || {}),
+    iocMatch ? JSON.stringify(iocMatch) : null
   );
+
+  recordDeviceHeartbeat({
+    hostname: parsed.hostname,
+    sourceIp: parsed.sourceIp,
+    vendor: parsed.vendor,
+    deviceType: parsed.deviceType,
+    protocol: parsed.protocol,
+    receivedAt: parsed.receivedAt,
+    receivedAtMs: parsed.receivedAtMs,
+  });
 
   if (parsed.matchedParserId) {
     db.prepare(`
@@ -1789,6 +2009,7 @@ export function ingestRawSyslog(
     matchedRuleId: null,
     matchedRuleName: null,
     alertSeverity: null,
+    iocMatch,
   };
 
   const { triggered, progressUpdates } = evaluateRulesForEvent(record);
@@ -1890,6 +2111,22 @@ export function ingestRawSyslog(
 
       syslogEventBus.emit("alert", alertPayload);
 
+      void dispatchSiemNotification({
+        eventType: "alert",
+        severity: alertRecord.alertSeverity,
+        title: `${alertRecord.ruleName} (${alertRecord.groupKey})`,
+        summary: alertRecord.summary,
+        sourceHost: alertRecord.hostname,
+        sourceIp: alertRecord.sourceIp,
+        category: alertRecord.category,
+        details: {
+          Host: alertRecord.hostname,
+          "Source IP": alertRecord.sourceIp,
+          Category: alertRecord.category,
+          Count: `${alertRecord.matchCount}/${alertRecord.thresholdCount}`,
+        },
+      });
+
       if (match.rule.escalateToThreatHistory && alertCallback) {
         try {
           alertCallback(alertPayload);
@@ -1900,11 +2137,149 @@ export function ingestRawSyslog(
     }
   }
 
+  // Auto-raise SIEM alert & outbound notification on IOC Database IP hit
+  if (iocMatch) {
+    const iocAlertSev: SiemAlertSeverity =
+      iocMatch.severity === "Critical"
+        ? "Critical"
+        : iocMatch.severity === "High" || iocMatch.verdict === "Malicious"
+          ? "High"
+          : "Medium";
+
+    const iocCooldownKey = `ioc|${iocMatch.indicator}|${record.hostname}`;
+    const lastIocAlertMs = ruleCooldownMap.get(iocCooldownKey) || 0;
+    if (record.receivedAtMs - lastIocAlertMs >= 30_000) {
+      ruleCooldownMap.set(iocCooldownKey, record.receivedAtMs);
+      const iocAlertId = `alert-ioc-${Date.now()}-${crypto.randomBytes(4).toString("hex")}`;
+      const iocSummary = `Known ${iocMatch.verdict} IOC IP ${iocMatch.indicator} (${iocMatch.malwareFamily || iocMatch.threatActor || "Threat IOC"}, ${iocMatch.confidence}% confidence) observed on ${record.hostname} (${record.appName}).`;
+      const iocAlert: SyslogAlertRecord = {
+        id: iocAlertId,
+        createdAt: record.receivedAt,
+        createdAtMs: record.receivedAtMs,
+        ruleId: "auto-ioc-match",
+        ruleName: `IOC Database Match (${iocMatch.verdict})`,
+        category: "IOC Match",
+        alertSeverity: iocAlertSev,
+        groupBy: "extracted_ip",
+        groupKey: iocMatch.indicator,
+        sourceIp: iocMatch.indicator,
+        hostname: record.hostname,
+        appName: record.appName,
+        matchCount: 1,
+        thresholdCount: 1,
+        windowSeconds: 60,
+        status: "open",
+        acknowledgedAt: null,
+        summary: iocSummary,
+        sampleMessage: record.message.slice(0, 500),
+        eventIds: [record.id],
+      };
+
+      db.prepare(`
+        INSERT INTO syslog_alerts (
+          id, created_at, created_at_ms, rule_id, rule_name, category, alert_severity,
+          group_by, group_key, source_ip, hostname, app_name, match_count, threshold_count,
+          window_seconds, status, acknowledged_at, summary, sample_message, event_ids
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'open', NULL, ?, ?, ?)
+      `).run(
+        iocAlert.id,
+        iocAlert.createdAt,
+        iocAlert.createdAtMs,
+        iocAlert.ruleId,
+        iocAlert.ruleName,
+        iocAlert.category,
+        iocAlert.alertSeverity,
+        iocAlert.groupBy,
+        iocAlert.groupKey,
+        iocAlert.sourceIp,
+        iocAlert.hostname,
+        iocAlert.appName,
+        iocAlert.matchCount,
+        iocAlert.thresholdCount,
+        iocAlert.windowSeconds,
+        iocAlert.summary,
+        iocAlert.sampleMessage,
+        JSON.stringify(iocAlert.eventIds)
+      );
+
+      if (!record.alertSeverity) {
+        record.matchedRuleId = "auto-ioc-match";
+        record.matchedRuleName = iocAlert.ruleName;
+        record.alertSeverity = iocAlertSev;
+        db.prepare(`
+          UPDATE syslog_events
+          SET matched_rule_id = ?, matched_rule_name = ?, alert_severity = ?
+          WHERE id = ?
+        `).run(record.matchedRuleId, record.matchedRuleName, record.alertSeverity, record.id);
+      }
+
+      triggeredAlerts.push(iocAlert);
+      syslogEventBus.emit("alert", {
+        alert: iocAlert,
+        rule: {
+          id: "auto-ioc-match",
+          name: iocAlert.ruleName,
+          description: "Automatic IOC Database IP match during live syslog ingestion.",
+          pattern: iocMatch.indicator,
+          isRegex: false,
+          minSeverity: 7,
+          facilityFilter: "all",
+          alertSeverity: iocAlertSev,
+          category: "IOC Match",
+          thresholdCount: 1,
+          windowSeconds: 60,
+          cooldownSeconds: 30,
+          groupBy: "extracted_ip",
+          escalateToThreatHistory: true,
+          enabled: true,
+          hitCount: 1,
+          lastTriggeredAt: record.receivedAt,
+          createdAt: record.receivedAt,
+        },
+        event: record,
+        matchCountInWindow: 1,
+      });
+
+      void dispatchSiemNotification({
+        eventType: "ioc_match",
+        severity: iocAlertSev,
+        title: `IOC Match: ${iocMatch.indicator} on ${record.hostname}`,
+        summary: iocSummary,
+        sourceHost: record.hostname,
+        sourceIp: iocMatch.indicator,
+        category: "IOC Match",
+        details: {
+          Indicator: iocMatch.indicator,
+          Verdict: `${iocMatch.verdict} (${iocMatch.confidence}%)`,
+          Threat: iocMatch.malwareFamily || iocMatch.threatActor || "Flagged IP",
+          Host: record.hostname,
+        },
+      });
+    }
+  }
+
   for (const progress of progressUpdates) {
     syslogEventBus.emit("threshold-progress", progress);
   }
 
   const triggeredCorrelations = evaluateCrossSourceCorrelations(record);
+  for (const corr of triggeredCorrelations) {
+    void dispatchSiemNotification({
+      eventType: "correlation",
+      severity: corr.severity,
+      title: `Correlated Attack: ${corr.playbookName} (${corr.entityKey})`,
+      summary: corr.stageSummary,
+      sourceHost: corr.distinctHosts.join(", "),
+      sourceIp: corr.entityKey,
+      category: corr.mitreTactic,
+      details: {
+        Playbook: corr.playbookName,
+        "MITRE Tactic": corr.mitreTactic,
+        Entity: corr.entityKey,
+        Hosts: corr.distinctHosts.join(", "),
+      },
+    });
+  }
 
   const nowMs = Date.now();
   recentIngestTimestamps.push(nowMs);
@@ -1914,10 +2289,11 @@ export function ingestRawSyslog(
 
   ingestInsertCounter += 1;
   if (ingestInsertCounter % 250 === 0) {
+    const retentionCap = getRetentionPolicy().maxEvents || MAX_STORED_EVENTS;
     db.prepare(`
       DELETE FROM syslog_events
       WHERE id NOT IN (SELECT id FROM syslog_events ORDER BY id DESC LIMIT ?)
-    `).run(MAX_STORED_EVENTS);
+    `).run(retentionCap);
     db.prepare(`
       DELETE FROM syslog_alerts
       WHERE id NOT IN (SELECT id FROM syslog_alerts ORDER BY created_at_ms DESC LIMIT ?)
@@ -2194,6 +2570,7 @@ export function getSyslogCollectorStatus(): SyslogCollectorStatus {
   const eventsLastMinute = recentIngestTimestamps.length;
   const eventsPerSecond = Number((eventsLastMinute / 60).toFixed(2));
 
+  const autoSummary = getAutomationSummaryCounts();
   return {
     bindHost: currentBindHost,
     udpPort: currentUdpPort,
@@ -2218,6 +2595,12 @@ export function getSyslogCollectorStatus(): SyslogCollectorStatus {
     eventsLastMinute,
     eventsPerSecond,
     uniqueSourcesCount,
+    activeWebhookChannelsCount: autoSummary.activeWebhookChannelsCount,
+    totalWebhookChannelsCount: autoSummary.totalWebhookChannelsCount,
+    silentDevicesCount: autoSummary.silentDevicesCount,
+    monitoredDevicesCount: autoSummary.monitoredDevicesCount,
+    iocMatchesCount: autoSummary.iocMatchesCount,
+    savedQueriesCount: autoSummary.savedQueriesCount,
     dbPath: DB_PATH,
   };
 }
@@ -2284,6 +2667,10 @@ export function querySyslogEvents(params: SyslogQueryParams = {}): {
 
   if (params.alertsOnly) {
     whereClauses.push("alert_severity IS NOT NULL");
+  }
+
+  if (params.iocOnly) {
+    whereClauses.push("ioc_match_json IS NOT NULL AND ioc_match_json != ''");
   }
 
   const whereSql = whereClauses.length > 0 ? `WHERE ${whereClauses.join(" AND ")}` : "";

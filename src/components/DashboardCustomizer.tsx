@@ -17,6 +17,7 @@ export interface DashboardWidgetOption {
 }
 
 export const ALL_DASHBOARD_WIDGETS: DashboardWidgetOption[] = [
+  { id: 'siemops', name: 'SIEM Operations & Response', description: 'Live on-premise Syslog Collector health, open alerts, correlated attacks, IOC hits, silent devices, and active webhook channels.', category: 'SIEM Analytics' },
   { id: 'livethreatfeed', name: 'Live Threat Feed', description: 'Latest global security headlines, zero-day alerts, and threat advisories grounded in real-time Google Search.', category: 'Threat Intelligence' },
   { id: 'netlatency', name: 'Network Latency', description: 'Real-time ping response times (ms) to configured monitoring targets visualized with a Recharts line chart.', category: 'Telemetry & Health' },
   { id: 'threatmap', name: 'Global Threat Heatmap', description: 'Real-time D3 world map heatmap with Malware, Phishing, Botnet, Brute-Force, Web Exploit, and Scanner category filters from Abuse.ch Feodo, OpenPhish, Emerging Threats, IPsum, Blocklist.de, and CINS Army feeds.', category: 'Visualization' },

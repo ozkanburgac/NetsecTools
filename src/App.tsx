@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useMemo } from 'react';
-import { Shield, Activity, Globe, Search, Server, Database, Terminal, Wrench, Calculator, ShieldCheck, Key, LayoutDashboard, ArrowRight, Sun, Moon, Settings as SettingsIcon, Mail, Fingerprint as FingerprintIcon, ShieldAlert, Radar, FileText, Sliders, ArrowUpDown, Check, RotateCcw, GripVertical, MapPin, Radio } from 'lucide-react';
+import { Shield, Activity, Globe, Search, Server, Database, Terminal, Wrench, Calculator, ShieldCheck, Key, LayoutDashboard, ArrowRight, Sun, Moon, Settings as SettingsIcon, Mail, Fingerprint as FingerprintIcon, ShieldAlert, Radar, FileText, Sliders, ArrowUpDown, Check, RotateCcw, GripVertical, MapPin, Radio, Briefcase, Lock, Unlock } from 'lucide-react';
 import { clsx } from 'clsx';
 import { twMerge } from 'tailwind-merge';
 
@@ -38,6 +38,8 @@ import ThreatHeatmapWidget from './components/ThreatHeatmapWidget';
 import MetasploitWorkspace from './components/MetasploitWorkspace';
 import IocDatabaseView from './components/IocDatabaseView';
 import SyslogSiemView from './components/SyslogSiemView';
+import SocCasesGovernanceView from './components/SocCasesGovernanceView';
+import SiemOpsDashboardWidget from './components/SiemOpsDashboardWidget';
 import DashboardQuickActions, {
   QuickActionResultPanel,
   type QuickActionPanelData,
@@ -45,6 +47,7 @@ import DashboardQuickActions, {
 import DashboardCustomizer, { ALL_DASHBOARD_WIDGETS } from './components/DashboardCustomizer';
 import DashboardWidgetFrame, { reorderIdList } from './components/DashboardWidgetFrame';
 import { SecurityMonitorProvider, useSecurityMonitor } from './context/SecurityMonitorContext';
+import { SocAuthProvider, useSocAuth } from './context/SocAuthContext';
 import type { NetSecConfigBackup } from './utils/configBackup';
 
 export function cn(...inputs: (string | undefined | null | false)[]) {
@@ -56,9 +59,11 @@ export default function App() {
 
   return (
     <ToastProvider>
-      <SecurityMonitorProvider onNavigateToSecmon={() => setActiveTab('secmon')}>
-        <AppContent activeTab={activeTab} setActiveTab={setActiveTab} />
-      </SecurityMonitorProvider>
+      <SocAuthProvider>
+        <SecurityMonitorProvider onNavigateToSecmon={() => setActiveTab('secmon')}>
+          <AppContent activeTab={activeTab} setActiveTab={setActiveTab} />
+        </SecurityMonitorProvider>
+      </SocAuthProvider>
     </ToastProvider>
   );
 }
@@ -81,6 +86,7 @@ function AppContent({
     highestNewEventSeverity,
     markDashboardEventsSeen,
   } = useSecurityMonitor();
+  const { status: socAuthStatus, user: socUser, openAuthModal } = useSocAuth();
   const [globalTarget, setGlobalTarget] = useState<string | null>(null);
   const [isDark, setIsDark] = useState(true);
   const [tabOrder, setTabOrder] = useState<string[]>([]);
@@ -117,7 +123,12 @@ function AppContent({
             if (!next.includes('syslogsiem')) next = [...next, 'syslogsiem'];
             localStorage.setItem('netsec_migrated_syslogsiem_v1', '1');
           }
-          if (!migratedGeoMap || !migratedMetasploit || !migratedIocDb || !migratedSyslogSiem) {
+          const migratedSocCases = localStorage.getItem('netsec_migrated_soccases_v1');
+          if (!migratedSocCases) {
+            if (!next.includes('soccases')) next = [...next, 'soccases'];
+            localStorage.setItem('netsec_migrated_soccases_v1', '1');
+          }
+          if (!migratedGeoMap || !migratedMetasploit || !migratedIocDb || !migratedSyslogSiem || !migratedSocCases) {
             localStorage.setItem('netsec_enabled_tabs', JSON.stringify(next));
           }
           return next;
@@ -128,8 +139,9 @@ function AppContent({
     localStorage.setItem('netsec_migrated_metasploit_v1', '1');
     localStorage.setItem('netsec_migrated_iocdb_v1', '1');
     localStorage.setItem('netsec_migrated_syslogsiem_v1', '1');
+    localStorage.setItem('netsec_migrated_soccases_v1', '1');
     return [
-      'dashboard', 'metadefender', 'secmon', 'syslogsiem', 'threathistory', 'networkmap', 'reportgen',
+      'dashboard', 'metadefender', 'secmon', 'syslogsiem', 'soccases', 'threathistory', 'networkmap', 'reportgen',
       'iocdb', 'threatgeomap', 'fingerprint', 'dns', 'ping', 'portscan', 'nmap', 'zmap',
       'nettools', 'webanalysis', 'smtp', 'emailtest', 'webshell', 'vulnscan', 'metasploit',
       'threatintel', 'osint', 'pcap', 'ipcalc', 'wpscan', 'cve', 'password', 'settings'
@@ -159,7 +171,12 @@ function AppContent({
             if (!next.includes('threatmap')) next = ['threatmap', ...next];
             localStorage.setItem('netsec_migrated_threatheatmap_v1', '1');
           }
-          if (!migratedNetLatency || !migratedLiveThreat || !migratedThreatHeatmap) {
+          const migratedSiemOps = localStorage.getItem('netsec_migrated_siemops_v1');
+          if (!migratedSiemOps) {
+            if (!next.includes('siemops')) next = ['siemops', ...next];
+            localStorage.setItem('netsec_migrated_siemops_v1', '1');
+          }
+          if (!migratedNetLatency || !migratedLiveThreat || !migratedThreatHeatmap || !migratedSiemOps) {
             localStorage.setItem('netsec_enabled_widgets', JSON.stringify(next));
           }
           return next;
@@ -169,6 +186,7 @@ function AppContent({
     localStorage.setItem('netsec_migrated_netlatency_v1', '1');
     localStorage.setItem('netsec_migrated_livethreatfeed_v1', '1');
     localStorage.setItem('netsec_migrated_threatheatmap_v1', '1');
+    localStorage.setItem('netsec_migrated_siemops_v1', '1');
     return ALL_DASHBOARD_WIDGETS.map(w => w.id);
   });
 
@@ -215,7 +233,7 @@ function AppContent({
 
   const handleResetTabs = () => {
     const defaultTabs = [
-      'dashboard', 'metadefender', 'secmon', 'syslogsiem', 'threathistory', 'networkmap', 'reportgen',
+      'dashboard', 'metadefender', 'secmon', 'syslogsiem', 'soccases', 'threathistory', 'networkmap', 'reportgen',
       'iocdb', 'threatgeomap', 'fingerprint', 'dns', 'ping', 'portscan', 'nmap', 'zmap',
       'nettools', 'webanalysis', 'smtp', 'emailtest', 'webshell', 'vulnscan', 'metasploit',
       'threatintel', 'osint', 'pcap', 'ipcalc', 'wpscan', 'cve', 'password', 'settings'
@@ -319,6 +337,7 @@ function AppContent({
     { id: 'dashboard', name: 'Dashboard Overview', category: 'Overview & SIEM', icon: LayoutDashboard },
     { id: 'secmon', name: 'Security Monitoring Service', category: 'Overview & SIEM', icon: Activity },
     { id: 'syslogsiem', name: 'SIEM Syslog Collector', category: 'Overview & SIEM', icon: Radio },
+    { id: 'soccases', name: 'SOC Cases & Governance', category: 'Overview & SIEM', icon: Briefcase },
     { id: 'threathistory', name: 'SIEM Threat History', category: 'Overview & SIEM', icon: ShieldAlert },
     { id: 'networkmap', name: 'Network Topology Map', category: 'Overview & SIEM', icon: Globe },
     { id: 'reportgen', name: 'Security Report Generator', category: 'Overview & SIEM', icon: FileText },
@@ -492,6 +511,8 @@ function AppContent({
 
   const renderDashboardWidgetContent = (widgetId: string) => {
     switch (widgetId) {
+      case 'siemops':
+        return <SiemOpsDashboardWidget onNavigateTab={setActiveTab} />;
       case 'livethreatfeed':
         return (
           <LiveThreatFeedWidget
@@ -765,13 +786,36 @@ function AppContent({
             }}
           />
 
-          <button
-            onClick={toggleTheme}
-            className="p-2 text-zinc-500 hover:text-zinc-900 dark:text-zinc-400 dark:hover:text-zinc-100 hover:bg-zinc-100 dark:hover:bg-zinc-800 rounded-lg transition-colors shrink-0"
-            title={isDark ? "Switch to Light Mode" : "Switch to Dark Mode"}
-          >
-            {isDark ? <Sun size={20} /> : <Moon size={20} />}
-          </button>
+          <div className="flex items-center gap-2 shrink-0">
+            <button
+              type="button"
+              onClick={() => (socUser ? setActiveTab('soccases') : openAuthModal())}
+              className={cn(
+                'px-3 py-1.5 rounded-xl border text-xs font-semibold inline-flex items-center gap-1.5 transition-colors',
+                socUser
+                  ? 'bg-emerald-500/12 border-emerald-500/35 text-emerald-700 dark:text-emerald-300'
+                  : !socAuthStatus.initialized
+                  ? 'bg-amber-500/12 border-amber-500/35 text-amber-700 dark:text-amber-300'
+                  : 'bg-zinc-100 dark:bg-zinc-800 border-zinc-200 dark:border-zinc-700 text-zinc-700 dark:text-zinc-200'
+              )}
+              title="SOC Operator Authentication & Access Control"
+            >
+              {socAuthStatus.protectionEnabled ? <Lock size={13} /> : <Unlock size={13} />}
+              {socUser
+                ? `${socUser.username} (${socUser.role})`
+                : !socAuthStatus.initialized
+                ? 'Claim Admin'
+                : 'SOC Sign In'}
+            </button>
+
+            <button
+              onClick={toggleTheme}
+              className="p-2 text-zinc-500 hover:text-zinc-900 dark:text-zinc-400 dark:hover:text-zinc-100 hover:bg-zinc-100 dark:hover:bg-zinc-800 rounded-lg transition-colors shrink-0"
+              title={isDark ? "Switch to Light Mode" : "Switch to Dark Mode"}
+            >
+              {isDark ? <Sun size={20} /> : <Moon size={20} />}
+            </button>
+          </div>
         </header>
         
         <main className="flex-1 overflow-y-auto p-8">
@@ -936,11 +980,12 @@ function AppContent({
             {activeTab === 'syslogsiem' && (
               <SyslogSiemView
                 onPivotTool={(tool, target) => {
-                  setGlobalTarget(target);
+                  if (target) setGlobalTarget(target);
                   setActiveTab(tool);
                 }}
               />
             )}
+            {activeTab === 'soccases' && <SocCasesGovernanceView />}
             {activeTab === 'threathistory' && <ThreatHistoryView />}
             {activeTab === 'networkmap' && (
               <NetworkMap 

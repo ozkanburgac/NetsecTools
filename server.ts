@@ -75,6 +75,24 @@ import {
   setSyslogAlertCallback,
   setSyslogCorrelationCallback,
   syslogEventBus,
+  listMonitoredDevices,
+  updateMonitoredDevice,
+  deleteMonitoredDevice,
+  checkSilentDevices,
+  listWebhookChannels,
+  createWebhookChannel,
+  updateWebhookChannel,
+  deleteWebhookChannel,
+  listWebhookDeliveries,
+  sendTestWebhookChannel,
+  getSmtpConfigStatus,
+  listSavedLogQueries,
+  createSavedLogQuery,
+  deleteSavedLogQuery,
+  getRetentionPolicy,
+  updateRetentionPolicy,
+  runRetentionCleanup,
+  generateFirewallBlockCommands,
   type SyslogProtocol,
   type SyslogEventRecord,
   type SyslogAlertPayload,
@@ -83,6 +101,34 @@ import {
   type BurstScenarioId,
   type CorrelationScenarioId,
 } from "./src/utils/syslogSiemService.server.ts";
+import {
+  getSiemAttackerGeoPoints,
+  getSiemExecutiveSummary,
+  invalidateIocMatchCache,
+} from "./src/utils/syslogResponseAutomation.server.ts";
+import {
+  getSocAuthStatus,
+  bootstrapFirstAdmin,
+  loginSocUser,
+  logoutSocToken,
+  listSocUsers,
+  createSocUser,
+  updateSocUserRole,
+  deleteSocUser,
+  checkSocAccess,
+  recordAuditEvent,
+  listAuditLogs,
+  listSocCases,
+  getSocCaseById,
+  createSocCase,
+  updateSocCase,
+  addSocCaseNote,
+  deleteSocCase,
+  getThreatFeedSyncStatus,
+  updateFeedSyncConfig,
+  runThreatFeedSync,
+  type SocRole,
+} from "./src/utils/socGovernanceService.server.ts";
 import express from "express";
 import cors from "cors";
 import geoip from "geoip-lite";
@@ -1143,6 +1189,7 @@ async function startServer() {
       const sourceHost = typeof req.query.sourceHost === "string" ? req.query.sourceHost : undefined;
       const deviceType = typeof req.query.deviceType === "string" ? req.query.deviceType : undefined;
       const alertsOnly = req.query.alertsOnly === "true" || req.query.alertsOnly === "1";
+      const iocOnly = req.query.iocOnly === "true" || req.query.iocOnly === "1";
 
       const result = querySyslogEvents({
         limit,
@@ -1155,6 +1202,7 @@ async function startServer() {
         sourceHost,
         deviceType,
         alertsOnly,
+        iocOnly,
       });
 
       res.json(result);
@@ -1163,9 +1211,37 @@ async function startServer() {
     }
   });
 
-  app.delete("/api/siem/syslog/events", (_req, res) => {
+  const getReqClientIp = (req: express.Request): string => {
+    const fwd = typeof req.headers["x-forwarded-for"] === "string" ? req.headers["x-forwarded-for"].split(",")[0].trim() : "";
+    return fwd || req.socket.remoteAddress || "127.0.0.1";
+  };
+
+  const requireSocRole = (req: express.Request, res: express.Response, minRole: SocRole) => {
+    const authHeader = typeof req.headers.authorization === "string" ? req.headers.authorization : undefined;
+    const access = checkSocAccess(authHeader, minRole);
+    if (!access.allowed) {
+      res.status(access.statusCode || 401).json({
+        error: access.error || "Authentication required.",
+        authRequired: access.statusCode === 401,
+      });
+      return null;
+    }
+    return access;
+  };
+
+  app.delete("/api/siem/syslog/events", (req, res) => {
+    const access = requireSocRole(req, res, "admin");
+    if (!access) return;
     try {
       const deleted = clearSyslogEvents();
+      recordAuditEvent({
+        actor: access.actor,
+        actorRole: access.actorRole,
+        action: "siem.events.clear",
+        resource: "syslog_events",
+        details: { deleted },
+        ipAddress: getReqClientIp(req),
+      });
       res.json({ deleted, status: getSyslogCollectorStatus() });
     } catch (err: any) {
       res.status(500).json({ error: err?.message || "Failed to clear syslog events." });
@@ -1174,11 +1250,21 @@ async function startServer() {
 
   // Enable or disable HTTP Syslog Ingest authentication (persisted in SQLite)
   app.patch("/api/siem/syslog/ingest-auth", (req, res) => {
+    const access = requireSocRole(req, res, "admin");
+    if (!access) return;
     try {
       if (typeof req.body?.enabled !== "boolean") {
         return res.status(400).json({ error: 'Request body must include a boolean "enabled" field.' });
       }
       setHttpIngestAuthEnabled(req.body.enabled);
+      recordAuditEvent({
+        actor: access.actor,
+        actorRole: access.actorRole,
+        action: "siem.ingest_auth.update",
+        resource: "syslog_http_ingest",
+        details: { enabled: req.body.enabled },
+        ipAddress: getReqClientIp(req),
+      });
       return res.json(getSyslogCollectorStatus());
     } catch (err: any) {
       return res.status(500).json({ error: err?.message || "Failed to update HTTP ingest auth setting." });
@@ -1519,6 +1605,630 @@ async function startServer() {
       return res.json({ deleted: true, id: req.params.id, status: getSyslogCollectorStatus() });
     } catch (err: any) {
       return res.status(500).json({ error: err?.message || "Failed to delete custom parser." });
+    }
+  });
+
+  // Outbound SIEM Alert Delivery Channels (Slack, Teams, Discord, Webhook, SMTP Email)
+  app.get("/api/siem/syslog/webhooks", (_req, res) => {
+    try {
+      res.json({
+        channels: listWebhookChannels(),
+        deliveries: listWebhookDeliveries(60),
+        smtp: getSmtpConfigStatus(),
+      });
+    } catch (err: any) {
+      res.status(500).json({ error: err?.message || "Failed to load notification channels." });
+    }
+  });
+
+  app.post("/api/siem/syslog/webhooks", (req, res) => {
+    const access = requireSocRole(req, res, "admin");
+    if (!access) return;
+    try {
+      const channel = createWebhookChannel(req.body || {});
+      recordAuditEvent({
+        actor: access.actor,
+        actorRole: access.actorRole,
+        action: "siem.webhook.create",
+        resource: channel.name,
+        details: { id: channel.id, type: channel.type, minSeverity: channel.minSeverity },
+        ipAddress: getReqClientIp(req),
+      });
+      return res.status(201).json({ channel, status: getSyslogCollectorStatus() });
+    } catch (err: any) {
+      return res.status(400).json({ error: err?.message || "Failed to create notification channel." });
+    }
+  });
+
+  app.patch("/api/siem/syslog/webhooks/:id", (req, res) => {
+    const access = requireSocRole(req, res, "admin");
+    if (!access) return;
+    try {
+      const updated = updateWebhookChannel(req.params.id, req.body || {});
+      if (!updated) {
+        return res.status(404).json({ error: "Notification channel not found." });
+      }
+      recordAuditEvent({
+        actor: access.actor,
+        actorRole: access.actorRole,
+        action: "siem.webhook.update",
+        resource: updated.name,
+        details: { id: updated.id, enabled: updated.enabled },
+        ipAddress: getReqClientIp(req),
+      });
+      return res.json({ channel: updated, status: getSyslogCollectorStatus() });
+    } catch (err: any) {
+      return res.status(400).json({ error: err?.message || "Failed to update notification channel." });
+    }
+  });
+
+  app.delete("/api/siem/syslog/webhooks/:id", (req, res) => {
+    const access = requireSocRole(req, res, "admin");
+    if (!access) return;
+    try {
+      const deleted = deleteWebhookChannel(req.params.id);
+      if (!deleted) {
+        return res.status(404).json({ error: "Notification channel not found." });
+      }
+      recordAuditEvent({
+        actor: access.actor,
+        actorRole: access.actorRole,
+        action: "siem.webhook.delete",
+        resource: req.params.id,
+        details: { id: req.params.id },
+        ipAddress: getReqClientIp(req),
+      });
+      return res.json({ deleted: true, id: req.params.id, status: getSyslogCollectorStatus() });
+    } catch (err: any) {
+      return res.status(500).json({ error: err?.message || "Failed to delete notification channel." });
+    }
+  });
+
+  app.post("/api/siem/syslog/webhooks/:id/test", async (req, res) => {
+    try {
+      const delivery = await sendTestWebhookChannel(req.params.id);
+      return res.json({ delivery, channels: listWebhookChannels() });
+    } catch (err: any) {
+      return res.status(400).json({ error: err?.message || "Failed to send test notification." });
+    }
+  });
+
+  // Monitored Device Inventory & Silent-Source Heartbeat Watchdog
+  app.get("/api/siem/syslog/devices", (_req, res) => {
+    try {
+      res.json(listMonitoredDevices());
+    } catch (err: any) {
+      res.status(500).json({ error: err?.message || "Failed to list monitored syslog devices." });
+    }
+  });
+
+  app.patch("/api/siem/syslog/devices/:id", (req, res) => {
+    try {
+      const updated = updateMonitoredDevice(req.params.id, req.body || {});
+      if (!updated) {
+        return res.status(404).json({ error: "Monitored device not found." });
+      }
+      return res.json({ device: updated, ...listMonitoredDevices(), status: getSyslogCollectorStatus() });
+    } catch (err: any) {
+      return res.status(400).json({ error: err?.message || "Failed to update monitored device." });
+    }
+  });
+
+  app.delete("/api/siem/syslog/devices/:id", (req, res) => {
+    try {
+      const deleted = deleteMonitoredDevice(req.params.id);
+      if (!deleted) {
+        return res.status(404).json({ error: "Monitored device not found." });
+      }
+      return res.json({ deleted: true, ...listMonitoredDevices(), status: getSyslogCollectorStatus() });
+    } catch (err: any) {
+      return res.status(500).json({ error: err?.message || "Failed to delete monitored device." });
+    }
+  });
+
+  app.post("/api/siem/syslog/devices/check", (req, res) => {
+    try {
+      const forceAlertDeviceId =
+        typeof req.body?.forceAlertDeviceId === "string" ? req.body.forceAlertDeviceId : undefined;
+      const result = checkSilentDevices({ forceAlertDeviceId });
+      return res.json({ ...result, ...listMonitoredDevices(), status: getSyslogCollectorStatus() });
+    } catch (err: any) {
+      return res.status(500).json({ error: err?.message || "Failed to run heartbeat check." });
+    }
+  });
+
+  // Saved Log Queries
+  app.get("/api/siem/syslog/queries", (_req, res) => {
+    try {
+      res.json({ queries: listSavedLogQueries() });
+    } catch (err: any) {
+      res.status(500).json({ error: err?.message || "Failed to list saved queries." });
+    }
+  });
+
+  app.post("/api/siem/syslog/queries", (req, res) => {
+    try {
+      const query = createSavedLogQuery(req.body || {});
+      return res.status(201).json({ query, queries: listSavedLogQueries() });
+    } catch (err: any) {
+      return res.status(400).json({ error: err?.message || "Failed to save log query." });
+    }
+  });
+
+  app.delete("/api/siem/syslog/queries/:id", (req, res) => {
+    try {
+      const deleted = deleteSavedLogQuery(req.params.id);
+      if (!deleted) {
+        return res.status(404).json({ error: "Saved query not found." });
+      }
+      return res.json({ deleted: true, queries: listSavedLogQueries() });
+    } catch (err: any) {
+      return res.status(500).json({ error: err?.message || "Failed to delete saved query." });
+    }
+  });
+
+  // Scheduled Log Retention Policy & Manual Cleanup
+  app.get("/api/siem/syslog/retention", (_req, res) => {
+    try {
+      res.json({ policy: getRetentionPolicy(), status: getSyslogCollectorStatus() });
+    } catch (err: any) {
+      res.status(500).json({ error: err?.message || "Failed to load retention policy." });
+    }
+  });
+
+  app.patch("/api/siem/syslog/retention", (req, res) => {
+    const access = requireSocRole(req, res, "admin");
+    if (!access) return;
+    try {
+      const policy = updateRetentionPolicy(req.body || {});
+      recordAuditEvent({
+        actor: access.actor,
+        actorRole: access.actorRole,
+        action: "siem.retention.update",
+        resource: "log_retention_policy",
+        details: { retentionDays: policy.retentionDays, maxEvents: policy.maxEvents, autoPruneEnabled: policy.autoPruneEnabled },
+        ipAddress: getReqClientIp(req),
+      });
+      return res.json({ policy, status: getSyslogCollectorStatus() });
+    } catch (err: any) {
+      return res.status(400).json({ error: err?.message || "Failed to update retention policy." });
+    }
+  });
+
+  app.post("/api/siem/syslog/retention/cleanup", (req, res) => {
+    const access = requireSocRole(req, res, "admin");
+    if (!access) return;
+    try {
+      const result = runRetentionCleanup();
+      recordAuditEvent({
+        actor: access.actor,
+        actorRole: access.actorRole,
+        action: "siem.retention.cleanup",
+        resource: "syslog_events",
+        details: {
+          deletedEvents: result.deletedEvents,
+          deletedAlerts: result.deletedAlerts,
+          deletedDeliveries: result.deletedDeliveries,
+        },
+        ipAddress: getReqClientIp(req),
+      });
+      return res.json({ ...result, status: getSyslogCollectorStatus() });
+    } catch (err: any) {
+      return res.status(500).json({ error: err?.message || "Failed to execute retention cleanup." });
+    }
+  });
+
+  // One-Click Firewall Block Command Generator (Strictly validated IPv4/IPv6)
+  app.post("/api/siem/syslog/block-commands", (req, res) => {
+    try {
+      const bundle = generateFirewallBlockCommands(req.body?.ip, req.body?.reason);
+      return res.json(bundle);
+    } catch (err: any) {
+      return res.status(400).json({ error: err?.message || "Invalid IP address for firewall block rule." });
+    }
+  });
+
+  // Live SIEM Attacker GeoIP Points (for Global Threat Origin Map)
+  app.get("/api/siem/syslog/attacker-geo", (req, res) => {
+    try {
+      const limit = Number(req.query.limit) || 60;
+      return res.json(getSiemAttackerGeoPoints(limit));
+    } catch (err: any) {
+      return res.status(500).json({ error: err?.message || "Failed to aggregate SIEM attacker geo points." });
+    }
+  });
+
+  // SIEM Executive Summary Digest (for PDF Reports)
+  app.get("/api/siem/syslog/executive-summary", (_req, res) => {
+    try {
+      const siem = getSiemExecutiveSummary();
+      const caseSnapshot = listSocCases();
+      return res.json({
+        ...siem,
+        cases: {
+          stats: caseSnapshot.stats,
+          recent: caseSnapshot.cases.slice(0, 12),
+        },
+      });
+    } catch (err: any) {
+      return res.status(500).json({ error: err?.message || "Failed to generate SIEM executive summary." });
+    }
+  });
+
+  // =========================================================================
+  // SOC AUTHENTICATION, RBAC, IMMUTABLE AUDIT TRAIL & INCIDENT CASE MANAGER
+  // =========================================================================
+
+  app.get("/api/soc/auth/status", (req, res) => {
+    try {
+      const authHeader = typeof req.headers.authorization === "string" ? req.headers.authorization : undefined;
+      return res.json(getSocAuthStatus(authHeader));
+    } catch (err: any) {
+      return res.status(500).json({ error: err?.message || "Failed to check SOC auth status." });
+    }
+  });
+
+  app.post("/api/soc/auth/bootstrap", (req, res) => {
+    try {
+      const result = bootstrapFirstAdmin({
+        username: req.body?.username,
+        displayName: req.body?.displayName,
+        password: req.body?.password,
+      });
+      if (!result.ok) {
+        return res.status(result.statusCode || 400).json({ error: result.error || "Failed to claim admin account." });
+      }
+      recordAuditEvent({
+        actor: result.user!.username,
+        actorRole: "admin",
+        action: "soc.auth.bootstrap_admin",
+        resource: `user:${result.user!.username}`,
+        details: { displayName: result.user!.displayName },
+        ipAddress: getReqClientIp(req),
+      });
+      return res.status(201).json({
+        token: result.token,
+        user: result.user,
+        status: getSocAuthStatus(`Bearer ${result.token}`),
+      });
+    } catch (err: any) {
+      return res.status(500).json({ error: err?.message || "Failed to initialize admin account." });
+    }
+  });
+
+  app.post("/api/soc/auth/login", (req, res) => {
+    try {
+      const result = loginSocUser({
+        username: req.body?.username,
+        password: req.body?.password,
+      });
+      if (!result.ok) {
+        recordAuditEvent({
+          actor: String(req.body?.username || "unknown").slice(0, 48),
+          actorRole: "anonymous",
+          action: "soc.auth.login_failed",
+          resource: "soc_session",
+          details: { reason: result.error },
+          ipAddress: getReqClientIp(req),
+        });
+        return res.status(result.statusCode || 401).json({ error: result.error || "Invalid credentials." });
+      }
+      recordAuditEvent({
+        actor: result.user!.username,
+        actorRole: result.user!.role,
+        action: "soc.auth.login",
+        resource: "soc_session",
+        details: { isEnvAdmin: Boolean(result.user!.isEnvAdmin) },
+        ipAddress: getReqClientIp(req),
+      });
+      return res.json({
+        token: result.token,
+        user: result.user,
+        status: getSocAuthStatus(`Bearer ${result.token}`),
+      });
+    } catch (err: any) {
+      return res.status(500).json({ error: err?.message || "Login failed." });
+    }
+  });
+
+  app.post("/api/soc/auth/logout", (req, res) => {
+    try {
+      const authHeader = typeof req.headers.authorization === "string" ? req.headers.authorization : undefined;
+      const before = getSocAuthStatus(authHeader);
+      logoutSocToken(authHeader);
+      if (before.user) {
+        recordAuditEvent({
+          actor: before.user.username,
+          actorRole: before.user.role,
+          action: "soc.auth.logout",
+          resource: "soc_session",
+          ipAddress: getReqClientIp(req),
+        });
+      }
+      return res.json({ ok: true, status: getSocAuthStatus(undefined) });
+    } catch (err: any) {
+      return res.status(500).json({ error: err?.message || "Logout failed." });
+    }
+  });
+
+  app.get("/api/soc/users", (req, res) => {
+    const access = requireSocRole(req, res, "admin");
+    if (!access) return;
+    try {
+      return res.json({ users: listSocUsers() });
+    } catch (err: any) {
+      return res.status(500).json({ error: err?.message || "Failed to list SOC users." });
+    }
+  });
+
+  app.post("/api/soc/users", (req, res) => {
+    const access = requireSocRole(req, res, "admin");
+    if (!access) return;
+    try {
+      const result = createSocUser({
+        username: req.body?.username,
+        displayName: req.body?.displayName,
+        password: req.body?.password,
+        role: req.body?.role,
+      });
+      if (!result.ok) {
+        return res.status(result.statusCode || 400).json({ error: result.error });
+      }
+      recordAuditEvent({
+        actor: access.actor,
+        actorRole: access.actorRole,
+        action: "soc.user.create",
+        resource: `user:${result.user!.username}`,
+        details: { role: result.user!.role, displayName: result.user!.displayName },
+        ipAddress: getReqClientIp(req),
+      });
+      return res.status(201).json({ user: result.user, users: listSocUsers() });
+    } catch (err: any) {
+      return res.status(500).json({ error: err?.message || "Failed to create SOC user." });
+    }
+  });
+
+  app.patch("/api/soc/users/:id", (req, res) => {
+    const access = requireSocRole(req, res, "admin");
+    if (!access) return;
+    try {
+      const result = updateSocUserRole(req.params.id, req.body?.role);
+      if (!result.ok) {
+        return res.status(result.statusCode || 400).json({ error: result.error });
+      }
+      recordAuditEvent({
+        actor: access.actor,
+        actorRole: access.actorRole,
+        action: "soc.user.role_update",
+        resource: `user:${result.user!.username}`,
+        details: { newRole: result.user!.role },
+        ipAddress: getReqClientIp(req),
+      });
+      return res.json({ user: result.user, users: listSocUsers() });
+    } catch (err: any) {
+      return res.status(500).json({ error: err?.message || "Failed to update user role." });
+    }
+  });
+
+  app.delete("/api/soc/users/:id", (req, res) => {
+    const access = requireSocRole(req, res, "admin");
+    if (!access) return;
+    try {
+      const result = deleteSocUser(req.params.id);
+      if (!result.ok) {
+        return res.status(result.statusCode || 400).json({ error: result.error });
+      }
+      recordAuditEvent({
+        actor: access.actor,
+        actorRole: access.actorRole,
+        action: "soc.user.delete",
+        resource: `user_id:${req.params.id}`,
+        ipAddress: getReqClientIp(req),
+      });
+      return res.json({ deleted: true, users: listSocUsers() });
+    } catch (err: any) {
+      return res.status(500).json({ error: err?.message || "Failed to delete user." });
+    }
+  });
+
+  // Immutable Audit Trail (read-only)
+  app.get("/api/soc/audit", (req, res) => {
+    try {
+      const limit = Number(req.query.limit) || 150;
+      const action = typeof req.query.action === "string" ? req.query.action : undefined;
+      const actor = typeof req.query.actor === "string" ? req.query.actor : undefined;
+      const search = typeof req.query.search === "string" ? req.query.search : undefined;
+      return res.json(listAuditLogs({ limit, action, actor, search }));
+    } catch (err: any) {
+      return res.status(500).json({ error: err?.message || "Failed to load audit log." });
+    }
+  });
+
+  // SOC Incident Cases
+  app.get("/api/soc/cases", (req, res) => {
+    try {
+      const status = typeof req.query.status === "string" ? req.query.status : undefined;
+      const severity = typeof req.query.severity === "string" ? req.query.severity : undefined;
+      const search = typeof req.query.search === "string" ? req.query.search : undefined;
+      return res.json(listSocCases({ status, severity, search }));
+    } catch (err: any) {
+      return res.status(500).json({ error: err?.message || "Failed to list SOC cases." });
+    }
+  });
+
+  app.get("/api/soc/cases/:id", (req, res) => {
+    try {
+      const found = getSocCaseById(req.params.id);
+      if (!found) {
+        return res.status(404).json({ error: "Incident case not found." });
+      }
+      return res.json({ caseRecord: found });
+    } catch (err: any) {
+      return res.status(500).json({ error: err?.message || "Failed to load incident case." });
+    }
+  });
+
+  app.post("/api/soc/cases", (req, res) => {
+    const access = requireSocRole(req, res, "analyst");
+    if (!access) return;
+    try {
+      const result = createSocCase({
+        ...(req.body || {}),
+        createdBy: access.user?.displayName || access.actor,
+      });
+      if (!result.ok || !result.caseRecord) {
+        return res.status(400).json({ error: result.error || "Failed to create incident case." });
+      }
+      recordAuditEvent({
+        actor: access.actor,
+        actorRole: access.actorRole,
+        action: "soc.case.create",
+        resource: result.caseRecord.caseNumber,
+        details: {
+          id: result.caseRecord.id,
+          title: result.caseRecord.title,
+          severity: result.caseRecord.severity,
+          sourceType: result.caseRecord.sourceType,
+        },
+        ipAddress: getReqClientIp(req),
+      });
+      return res.status(201).json({ caseRecord: result.caseRecord, ...listSocCases() });
+    } catch (err: any) {
+      return res.status(500).json({ error: err?.message || "Failed to create incident case." });
+    }
+  });
+
+  app.patch("/api/soc/cases/:id", (req, res) => {
+    const access = requireSocRole(req, res, "analyst");
+    if (!access) return;
+    try {
+      const result = updateSocCase(req.params.id, {
+        ...(req.body || {}),
+        updatedBy: access.user?.displayName || access.actor,
+      });
+      if (!result.ok || !result.caseRecord) {
+        return res.status(result.statusCode || 400).json({ error: result.error || "Failed to update case." });
+      }
+      recordAuditEvent({
+        actor: access.actor,
+        actorRole: access.actorRole,
+        action: "soc.case.update",
+        resource: result.caseRecord.caseNumber,
+        details: {
+          status: result.caseRecord.status,
+          severity: result.caseRecord.severity,
+          assignee: result.caseRecord.assignee,
+          mttrMinutes: result.caseRecord.mttrMinutes,
+        },
+        ipAddress: getReqClientIp(req),
+      });
+      return res.json({ caseRecord: result.caseRecord, ...listSocCases() });
+    } catch (err: any) {
+      return res.status(500).json({ error: err?.message || "Failed to update incident case." });
+    }
+  });
+
+  app.post("/api/soc/cases/:id/notes", (req, res) => {
+    const access = requireSocRole(req, res, "analyst");
+    if (!access) return;
+    try {
+      const result = addSocCaseNote(req.params.id, {
+        author: access.user?.displayName || access.actor,
+        content: req.body?.content,
+        noteType: req.body?.noteType,
+      });
+      if (!result.ok || !result.caseRecord) {
+        return res.status(result.statusCode || 400).json({ error: result.error || "Failed to add case note." });
+      }
+      recordAuditEvent({
+        actor: access.actor,
+        actorRole: access.actorRole,
+        action: "soc.case.note_add",
+        resource: result.caseRecord.caseNumber,
+        details: { noteType: result.note?.noteType },
+        ipAddress: getReqClientIp(req),
+      });
+      return res.status(201).json({ note: result.note, caseRecord: result.caseRecord });
+    } catch (err: any) {
+      return res.status(500).json({ error: err?.message || "Failed to add case note." });
+    }
+  });
+
+  app.delete("/api/soc/cases/:id", (req, res) => {
+    const access = requireSocRole(req, res, "admin");
+    if (!access) return;
+    try {
+      const existing = getSocCaseById(req.params.id);
+      const deleted = deleteSocCase(req.params.id);
+      if (!deleted) {
+        return res.status(404).json({ error: "Incident case not found." });
+      }
+      recordAuditEvent({
+        actor: access.actor,
+        actorRole: access.actorRole,
+        action: "soc.case.delete",
+        resource: existing?.caseNumber || req.params.id,
+        details: { title: existing?.title },
+        ipAddress: getReqClientIp(req),
+      });
+      return res.json({ deleted: true, ...listSocCases() });
+    } catch (err: any) {
+      return res.status(500).json({ error: err?.message || "Failed to delete incident case." });
+    }
+  });
+
+  // Public Threat Feed Auto-Sync into Local IOC Database
+  app.get("/api/ioc/feeds/status", (_req, res) => {
+    try {
+      return res.json(getThreatFeedSyncStatus());
+    } catch (err: any) {
+      return res.status(500).json({ error: err?.message || "Failed to load threat feed sync status." });
+    }
+  });
+
+  app.patch("/api/ioc/feeds/config", (req, res) => {
+    const access = requireSocRole(req, res, "admin");
+    if (!access) return;
+    try {
+      const config = updateFeedSyncConfig(req.body || {});
+      recordAuditEvent({
+        actor: access.actor,
+        actorRole: access.actorRole,
+        action: "ioc.feeds.config_update",
+        resource: "threat_feed_sync",
+        details: {
+          enabled: config.enabled,
+          intervalHours: config.intervalHours,
+          selectedFeeds: config.selectedFeeds,
+        },
+        ipAddress: getReqClientIp(req),
+      });
+      return res.json(getThreatFeedSyncStatus());
+    } catch (err: any) {
+      return res.status(400).json({ error: err?.message || "Failed to update threat feed sync config." });
+    }
+  });
+
+  app.post("/api/ioc/feeds/sync", async (req, res) => {
+    const access = requireSocRole(req, res, "analyst");
+    if (!access) return;
+    try {
+      const feedIds = Array.isArray(req.body?.feedIds) ? req.body.feedIds : undefined;
+      const result = await runThreatFeedSync({ triggerType: "manual", feedIds });
+      recordAuditEvent({
+        actor: access.actor,
+        actorRole: access.actorRole,
+        action: "ioc.feeds.sync",
+        resource: "ioc_database",
+        details: {
+          status: result.run?.status || (result.ok ? "ok" : "error"),
+          totalImported: result.run?.totalImported || 0,
+        },
+        ipAddress: getReqClientIp(req),
+      });
+      return res.json({ ...result, status: getThreatFeedSyncStatus() });
+    } catch (err: any) {
+      return res.status(500).json({ error: err?.message || "Failed to synchronize public threat feeds." });
     }
   });
 
@@ -7355,6 +8065,7 @@ Sent automatically by NetSec Port Monitoring Engine.
         return res.status(400).json({ error: "No valid IOC records provided." });
       }
       const saved = upsertIocRecordsBatch(validInputs);
+      invalidateIocMatchCache();
       res.status(201).json({ records: saved, count: saved.length });
     } catch (error: any) {
       res.status(400).json({ error: error?.message || "Failed to save batch IOC records." });
@@ -7376,6 +8087,7 @@ Sent automatically by NetSec Port Monitoring Engine.
         indicator: refanged,
         type: body.type || detectIocType(refanged),
       });
+      invalidateIocMatchCache();
       res.status(201).json({ record: saved });
     } catch (error: any) {
       res.status(400).json({ error: error?.message || "Failed to save IOC record." });
@@ -7393,6 +8105,7 @@ Sent automatically by NetSec Port Monitoring Engine.
       if (!updated) {
         return res.status(404).json({ error: "IOC record not found." });
       }
+      invalidateIocMatchCache();
       res.json({ record: updated });
     } catch (error: any) {
       res.status(500).json({ error: error?.message || "Failed to update IOC record." });
@@ -7409,6 +8122,7 @@ Sent automatically by NetSec Port Monitoring Engine.
       if (!deleted) {
         return res.status(404).json({ error: "IOC record not found." });
       }
+      invalidateIocMatchCache();
       res.json({ deleted: true, id });
     } catch (error: any) {
       res.status(500).json({ error: error?.message || "Failed to delete IOC record." });
