@@ -81,11 +81,21 @@ export interface MonitoredDeviceRecord {
 
 export interface SavedLogQueryFilters {
   search?: string;
+  regex?: string;
+  regexField?: "all" | "message" | "raw" | "hostname" | "app" | "ip";
+  regexCaseSensitive?: boolean;
+  regexNegate?: boolean;
   severity?: string;
+  severities?: number[];
+  timePreset?: string;
+  fromIso?: string;
+  toIso?: string;
   facility?: string;
   protocol?: string;
   deviceType?: string;
   host?: string;
+  appName?: string;
+  action?: string;
   alertsOnly?: boolean;
   iocOnly?: boolean;
 }
@@ -1281,13 +1291,35 @@ export function createSavedLogQuery(input: {
   if (!name) throw new Error("Saved query name is required.");
 
   const description = String(input.description || "").trim().slice(0, 200);
+  const validRegexFields = new Set(["all", "message", "raw", "hostname", "app", "ip"]);
+  const rawRegexField = typeof input.filters?.regexField === "string" ? input.filters.regexField : "all";
+  const safeSeverities = Array.isArray(input.filters?.severities)
+    ? Array.from(
+        new Set(
+          input.filters.severities
+            .map((n) => Number(n))
+            .filter((n) => Number.isInteger(n) && n >= 0 && n <= 7)
+        )
+      ).sort((a, b) => a - b)
+    : [];
+
   const safeFilters: SavedLogQueryFilters = {
     search: typeof input.filters?.search === "string" ? input.filters.search.slice(0, 200) : "",
+    regex: typeof input.filters?.regex === "string" ? input.filters.regex.slice(0, 250) : "",
+    regexField: (validRegexFields.has(rawRegexField) ? rawRegexField : "all") as SavedLogQueryFilters["regexField"],
+    regexCaseSensitive: Boolean(input.filters?.regexCaseSensitive),
+    regexNegate: Boolean(input.filters?.regexNegate),
     severity: typeof input.filters?.severity === "string" ? input.filters.severity.slice(0, 20) : "all",
+    severities: safeSeverities,
+    timePreset: typeof input.filters?.timePreset === "string" ? input.filters.timePreset.slice(0, 24) : "all",
+    fromIso: typeof input.filters?.fromIso === "string" ? input.filters.fromIso.slice(0, 40) : "",
+    toIso: typeof input.filters?.toIso === "string" ? input.filters.toIso.slice(0, 40) : "",
     facility: typeof input.filters?.facility === "string" ? input.filters.facility.slice(0, 40) : "all",
     protocol: typeof input.filters?.protocol === "string" ? input.filters.protocol.slice(0, 20) : "all",
     deviceType: typeof input.filters?.deviceType === "string" ? input.filters.deviceType.slice(0, 30) : "all",
     host: typeof input.filters?.host === "string" ? input.filters.host.slice(0, 128) : "",
+    appName: typeof input.filters?.appName === "string" ? input.filters.appName.slice(0, 80) : "",
+    action: typeof input.filters?.action === "string" ? input.filters.action.slice(0, 30) : "all",
     alertsOnly: Boolean(input.filters?.alertsOnly),
     iocOnly: Boolean(input.filters?.iocOnly),
   };

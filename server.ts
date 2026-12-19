@@ -107,6 +107,20 @@ import {
   invalidateIocMatchCache,
 } from "./src/utils/syslogResponseAutomation.server.ts";
 import {
+  listMonitoredTargets,
+  getMonitoredTargetById,
+  addMonitoredTargets,
+  updateMonitoredTarget,
+  deleteMonitoredTarget,
+  listTargetScanHistory,
+  runDefensiveScanForTarget,
+  runDefensiveScanForAllEnabled,
+  cancelScanForTarget,
+  secmonTargetsEventBus,
+  DEFAULT_MONITOR_PORTS,
+  TOTAL_TCP_PORTS,
+} from "./src/utils/secmonTargetsService.server.ts";
+import {
   getSocAuthStatus,
   bootstrapFirstAdmin,
   loginSocUser,
@@ -129,6 +143,34 @@ import {
   runThreatFeedSync,
   type SocRole,
 } from "./src/utils/socGovernanceService.server.ts";
+import {
+  getEdlFeedConfig,
+  updateEdlFeedConfig,
+  verifyEdlAccessToken,
+  listEdlEntries,
+  addEdlEntry,
+  setEdlEntryStatus,
+  deleteEdlEntry,
+  listEdlAllowlist,
+  addEdlAllowlistRule,
+  deleteEdlAllowlistRule,
+  renderEdlPlaintextFeed,
+  listSoarPlaybooks,
+  createSoarPlaybook,
+  updateSoarPlaybook,
+  deleteSoarPlaybook,
+  testSoarPlaybookCriteria,
+  listSoarActionQueue,
+  evaluateSoarPlaybooksForEvent,
+  approveSoarQueueItem,
+  rejectSoarQueueItem,
+  computeMitreAttackMatrix,
+  inspectIpUnified,
+  getExecutiveDigestConfig,
+  updateExecutiveDigestConfig,
+  sendExecutiveDigestEmailNow,
+  buildFullSocBackupSnapshot,
+} from "./src/utils/soarDefenseService.server.ts";
 import express from "express";
 import cors from "cors";
 import geoip from "geoip-lite";
@@ -1176,6 +1218,19 @@ async function startServer() {
       const limit = req.query.limit !== undefined ? Number(req.query.limit) : 150;
       const offset = req.query.offset !== undefined ? Number(req.query.offset) : 0;
       const search = typeof req.query.search === "string" ? req.query.search : undefined;
+      const regex = typeof req.query.regex === "string" ? req.query.regex : undefined;
+      const validRegexFields = new Set(["all", "message", "raw", "hostname", "app", "ip"]);
+      const rawRegexField = typeof req.query.regexField === "string" ? req.query.regexField : "all";
+      const regexField = (validRegexFields.has(rawRegexField) ? rawRegexField : "all") as
+        | "all"
+        | "message"
+        | "raw"
+        | "hostname"
+        | "app"
+        | "ip";
+      const regexCaseSensitive = req.query.regexCaseSensitive === "true" || req.query.regexCaseSensitive === "1";
+      const regexNegate = req.query.regexNegate === "true" || req.query.regexNegate === "1";
+
       const severity =
         req.query.severity !== undefined && req.query.severity !== "" && req.query.severity !== "all"
           ? Number(req.query.severity)
@@ -1184,10 +1239,34 @@ async function startServer() {
         req.query.maxSeverity !== undefined && req.query.maxSeverity !== "" && req.query.maxSeverity !== "all"
           ? Number(req.query.maxSeverity)
           : null;
+      const severities =
+        typeof req.query.severities === "string" && req.query.severities.trim()
+          ? req.query.severities
+              .split(",")
+              .map((s) => Number(s.trim()))
+              .filter((n) => Number.isInteger(n) && n >= 0 && n <= 7)
+          : undefined;
+
+      const parseTimeParam = (val: unknown): number | null => {
+        if (typeof val !== "string" || !val.trim()) return null;
+        const trimmed = val.trim();
+        if (/^\d{10,15}$/.test(trimmed)) {
+          const n = Number(trimmed);
+          return Number.isFinite(n) ? (trimmed.length <= 10 ? n * 1000 : n) : null;
+        }
+        const parsed = Date.parse(trimmed);
+        return Number.isFinite(parsed) ? parsed : null;
+      };
+
+      const fromMs = parseTimeParam(req.query.from ?? req.query.fromMs);
+      const toMs = parseTimeParam(req.query.to ?? req.query.toMs);
+
       const facility = typeof req.query.facility === "string" ? req.query.facility : undefined;
       const protocol = typeof req.query.protocol === "string" ? req.query.protocol : undefined;
       const sourceHost = typeof req.query.sourceHost === "string" ? req.query.sourceHost : undefined;
       const deviceType = typeof req.query.deviceType === "string" ? req.query.deviceType : undefined;
+      const appName = typeof req.query.appName === "string" ? req.query.appName : undefined;
+      const action = typeof req.query.action === "string" ? req.query.action : undefined;
       const alertsOnly = req.query.alertsOnly === "true" || req.query.alertsOnly === "1";
       const iocOnly = req.query.iocOnly === "true" || req.query.iocOnly === "1";
 
@@ -1195,19 +1274,32 @@ async function startServer() {
         limit,
         offset,
         search,
+        regex,
+        regexField,
+        regexCaseSensitive,
+        regexNegate,
         severity: severity !== null && Number.isInteger(severity) ? severity : null,
         maxSeverity: maxSeverity !== null && Number.isInteger(maxSeverity) ? maxSeverity : null,
+        severities,
+        fromMs,
+        toMs,
         facility,
         protocol,
         sourceHost,
         deviceType,
+        appName,
+        action,
         alertsOnly,
         iocOnly,
       });
 
       res.json(result);
     } catch (err: any) {
-      res.status(500).json({ error: err?.message || "Failed to query syslog events." });
+      const msg = err?.message || "Failed to query syslog events.";
+      if (msg.startsWith("Invalid regex:")) {
+        return res.status(400).json({ error: msg });
+      }
+      res.status(500).json({ error: msg });
     }
   });
 
@@ -2232,6 +2324,583 @@ async function startServer() {
     }
   });
 
+  // =========================================================================
+  // LIVE SIEM -> SOAR PLAYBOOK EVENT HOOKS
+  // =========================================================================
+  syslogEventBus.on("alert", (payload: SyslogAlertPayload) => {
+    const al = payload?.alert;
+    if (!al) return;
+    const isIoc =
+      String(al.category || "").toLowerCase().includes("ioc") ||
+      String(al.ruleName || "").toLowerCase().includes("ioc") ||
+      Boolean((payload?.event as any)?.iocMatch);
+    const sev =
+      al.alertSeverity === "Critical" ||
+      al.alertSeverity === "High" ||
+      al.alertSeverity === "Medium" ||
+      al.alertSeverity === "Low"
+        ? al.alertSeverity
+        : "High";
+    void evaluateSoarPlaybooksForEvent({
+      triggerType: isIoc ? "ioc_match" : "alert",
+      severity: sev,
+      title: `${al.ruleName} (${al.hostname})`,
+      summary: al.summary,
+      targetIp: net.isIP(al.groupKey || "") ? al.groupKey : al.sourceIp,
+      targetHost: al.hostname,
+      mitreTactic: al.category,
+    }).catch((err) => {
+      console.error("[SOAR] Alert evaluation error:", err);
+    });
+  });
+
+  syslogEventBus.on("correlation", (corr: SyslogCorrelationRecord) => {
+    if (!corr) return;
+    const sev =
+      corr.severity === "Critical" ||
+      corr.severity === "High" ||
+      corr.severity === "Medium" ||
+      corr.severity === "Low"
+        ? corr.severity
+        : "High";
+    void evaluateSoarPlaybooksForEvent({
+      triggerType: "correlation",
+      severity: sev,
+      title: `${corr.playbookName} — ${corr.entityKey}`,
+      summary: corr.stageSummary,
+      targetIp: net.isIP(corr.entityKey || "") ? corr.entityKey : null,
+      targetHost: corr.distinctHosts?.[0] || null,
+      mitreTactic: corr.mitreTactic,
+    }).catch((err) => {
+      console.error("[SOAR] Correlation evaluation error:", err);
+    });
+  });
+
+  // =========================================================================
+  // FIREWALL EXTERNAL DYNAMIC LIST (EDL) FEED & MANAGEMENT
+  // =========================================================================
+
+  app.get("/api/siem/edl/blocklist.txt", (req, res) => {
+    try {
+      const authHeader = typeof req.headers.authorization === "string" ? req.headers.authorization : "";
+      const bearer = authHeader.startsWith("Bearer ") ? authHeader.slice(7).trim() : "";
+      const headerToken = typeof req.headers["x-edl-token"] === "string" ? req.headers["x-edl-token"] : "";
+      const queryToken = typeof req.query.token === "string" ? req.query.token : "";
+      const provided = bearer || headerToken || queryToken || undefined;
+
+      if (!verifyEdlAccessToken(provided)) {
+        res.status(401).type("text/plain").send("# Unauthorized: valid EDL feed token required.\n");
+        return;
+      }
+
+      const format = req.query.format === "mikrotik" ? "mikrotik" : "plain";
+      const body = renderEdlPlaintextFeed(format);
+      res.setHeader("Content-Type", "text/plain; charset=utf-8");
+      res.setHeader("Cache-Control", "no-store");
+      return res.send(body);
+    } catch (err: any) {
+      return res.status(500).type("text/plain").send(`# Error generating EDL feed: ${err?.message || "unknown"}\n`);
+    }
+  });
+
+  app.get("/api/soar/edl", (_req, res) => {
+    try {
+      return res.json({
+        entries: listEdlEntries(true),
+        allowlist: listEdlAllowlist(),
+        config: getEdlFeedConfig(),
+      });
+    } catch (err: any) {
+      return res.status(500).json({ error: err?.message || "Failed to load Firewall EDL state." });
+    }
+  });
+
+  app.post("/api/soar/edl/entries", (req, res) => {
+    const access = requireSocRole(req, res, "analyst");
+    if (!access) return;
+    try {
+      const result = addEdlEntry({
+        ip: req.body?.ip,
+        reason: req.body?.reason,
+        source: req.body?.source || "Manual",
+        severity: req.body?.severity,
+        ttlHours: req.body?.ttlHours,
+        addedBy: access.user?.displayName || access.actor,
+      });
+      if (!result.ok || !result.entry) {
+        return res.status(400).json({ error: result.error || "Failed to add IP to EDL." });
+      }
+      recordAuditEvent({
+        actor: access.actor,
+        actorRole: access.actorRole,
+        action: "soar.edl.add",
+        resource: result.entry.ip,
+        details: { reason: result.entry.reason, severity: result.entry.severity, expiresAt: result.entry.expiresAt },
+        ipAddress: getReqClientIp(req),
+      });
+      return res.status(201).json({
+        entry: result.entry,
+        entries: listEdlEntries(true),
+      });
+    } catch (err: any) {
+      return res.status(500).json({ error: err?.message || "Failed to add EDL entry." });
+    }
+  });
+
+  app.patch("/api/soar/edl/entries/:id", (req, res) => {
+    const access = requireSocRole(req, res, "analyst");
+    if (!access) return;
+    try {
+      const status = req.body?.status === "revoked" ? "revoked" : "active";
+      const updated = setEdlEntryStatus(req.params.id, status);
+      if (!updated) return res.status(404).json({ error: "EDL entry not found." });
+      recordAuditEvent({
+        actor: access.actor,
+        actorRole: access.actorRole,
+        action: status === "revoked" ? "soar.edl.revoke" : "soar.edl.reactivate",
+        resource: updated.ip,
+        details: { status },
+        ipAddress: getReqClientIp(req),
+      });
+      return res.json({ entry: updated, entries: listEdlEntries(true) });
+    } catch (err: any) {
+      return res.status(500).json({ error: err?.message || "Failed to update EDL entry." });
+    }
+  });
+
+  app.delete("/api/soar/edl/entries/:id", (req, res) => {
+    const access = requireSocRole(req, res, "admin");
+    if (!access) return;
+    try {
+      const deleted = deleteEdlEntry(req.params.id);
+      if (!deleted) return res.status(404).json({ error: "EDL entry not found." });
+      recordAuditEvent({
+        actor: access.actor,
+        actorRole: access.actorRole,
+        action: "soar.edl.delete",
+        resource: req.params.id,
+        ipAddress: getReqClientIp(req),
+      });
+      return res.json({ deleted: true, entries: listEdlEntries(true) });
+    } catch (err: any) {
+      return res.status(500).json({ error: err?.message || "Failed to delete EDL entry." });
+    }
+  });
+
+  app.post("/api/soar/edl/allowlist", (req, res) => {
+    const access = requireSocRole(req, res, "admin");
+    if (!access) return;
+    try {
+      const result = addEdlAllowlistRule({
+        cidrOrIp: req.body?.cidrOrIp,
+        label: req.body?.label,
+        createdBy: access.actor,
+      });
+      if (!result.ok) return res.status(400).json({ error: result.error });
+      recordAuditEvent({
+        actor: access.actor,
+        actorRole: access.actorRole,
+        action: "soar.edl.allowlist_add",
+        resource: result.rule!.cidrOrIp,
+        details: { label: result.rule!.label },
+        ipAddress: getReqClientIp(req),
+      });
+      return res.status(201).json({ rule: result.rule, allowlist: listEdlAllowlist() });
+    } catch (err: any) {
+      return res.status(500).json({ error: err?.message || "Failed to add allowlist rule." });
+    }
+  });
+
+  app.delete("/api/soar/edl/allowlist/:id", (req, res) => {
+    const access = requireSocRole(req, res, "admin");
+    if (!access) return;
+    try {
+      const deleted = deleteEdlAllowlistRule(req.params.id);
+      if (!deleted) return res.status(404).json({ error: "Allowlist rule not found." });
+      recordAuditEvent({
+        actor: access.actor,
+        actorRole: access.actorRole,
+        action: "soar.edl.allowlist_delete",
+        resource: req.params.id,
+        ipAddress: getReqClientIp(req),
+      });
+      return res.json({ deleted: true, allowlist: listEdlAllowlist() });
+    } catch (err: any) {
+      return res.status(500).json({ error: err?.message || "Failed to delete allowlist rule." });
+    }
+  });
+
+  app.patch("/api/soar/edl/config", (req, res) => {
+    const access = requireSocRole(req, res, "admin");
+    if (!access) return;
+    try {
+      const config = updateEdlFeedConfig(req.body || {});
+      recordAuditEvent({
+        actor: access.actor,
+        actorRole: access.actorRole,
+        action: "soar.edl.config_update",
+        resource: "firewall_edl_feed",
+        details: {
+          tokenRequired: config.tokenRequired,
+          defaultTtlHours: config.defaultTtlHours,
+          rotatedToken: Boolean(req.body?.rotateToken),
+        },
+        ipAddress: getReqClientIp(req),
+      });
+      return res.json({ config });
+    } catch (err: any) {
+      return res.status(400).json({ error: err?.message || "Failed to update EDL config." });
+    }
+  });
+
+  // =========================================================================
+  // VISUAL IF-THEN SOAR PLAYBOOKS & ANALYST APPROVAL QUEUE
+  // =========================================================================
+
+  app.get("/api/soar/playbooks", (_req, res) => {
+    try {
+      return res.json({ playbooks: listSoarPlaybooks() });
+    } catch (err: any) {
+      return res.status(500).json({ error: err?.message || "Failed to load SOAR playbooks." });
+    }
+  });
+
+  app.post("/api/soar/playbooks", (req, res) => {
+    const access = requireSocRole(req, res, "admin");
+    if (!access) return;
+    try {
+      const result = createSoarPlaybook(req.body || {});
+      if (!result.ok || !result.playbook) {
+        return res.status(400).json({ error: result.error || "Failed to create playbook." });
+      }
+      recordAuditEvent({
+        actor: access.actor,
+        actorRole: access.actorRole,
+        action: "soar.playbook.create",
+        resource: result.playbook.name,
+        details: {
+          triggerType: result.playbook.triggerType,
+          minSeverity: result.playbook.minSeverity,
+          requireApproval: result.playbook.requireApproval,
+          conditionLogic: result.playbook.conditionLogic,
+          conditionCount: result.playbook.conditions.length,
+          actions: result.playbook.actions,
+        },
+        ipAddress: getReqClientIp(req),
+      });
+      return res.status(201).json({ playbook: result.playbook, playbooks: listSoarPlaybooks() });
+    } catch (err: any) {
+      return res.status(500).json({ error: err?.message || "Failed to create SOAR playbook." });
+    }
+  });
+
+  app.post("/api/soar/playbooks/test", (req, res) => {
+    const access = requireSocRole(req, res, "analyst");
+    if (!access) return;
+    try {
+      const playbook = req.body?.playbook && typeof req.body.playbook === "object" ? req.body.playbook : {};
+      const sampleEvent = req.body?.sampleEvent && typeof req.body.sampleEvent === "object" ? req.body.sampleEvent : {};
+      const result = testSoarPlaybookCriteria(playbook, sampleEvent);
+      return res.json(result);
+    } catch (err: any) {
+      return res.status(400).json({ error: err?.message || "Failed to evaluate playbook criteria." });
+    }
+  });
+
+  app.patch("/api/soar/playbooks/:id", (req, res) => {
+    const access = requireSocRole(req, res, "admin");
+    if (!access) return;
+    try {
+      const updated = updateSoarPlaybook(req.params.id, req.body || {});
+      if (!updated) return res.status(404).json({ error: "SOAR playbook not found." });
+      recordAuditEvent({
+        actor: access.actor,
+        actorRole: access.actorRole,
+        action: "soar.playbook.update",
+        resource: updated.name,
+        details: {
+          enabled: updated.enabled,
+          requireApproval: updated.requireApproval,
+          conditionLogic: updated.conditionLogic,
+          conditionCount: updated.conditions.length,
+          actions: updated.actions,
+        },
+        ipAddress: getReqClientIp(req),
+      });
+      return res.json({ playbook: updated, playbooks: listSoarPlaybooks() });
+    } catch (err: any) {
+      return res.status(400).json({ error: err?.message || "Failed to update playbook." });
+    }
+  });
+
+  app.delete("/api/soar/playbooks/:id", (req, res) => {
+    const access = requireSocRole(req, res, "admin");
+    if (!access) return;
+    try {
+      const deleted = deleteSoarPlaybook(req.params.id);
+      if (!deleted) return res.status(404).json({ error: "SOAR playbook not found." });
+      recordAuditEvent({
+        actor: access.actor,
+        actorRole: access.actorRole,
+        action: "soar.playbook.delete",
+        resource: req.params.id,
+        ipAddress: getReqClientIp(req),
+      });
+      return res.json({ deleted: true, playbooks: listSoarPlaybooks() });
+    } catch (err: any) {
+      return res.status(500).json({ error: err?.message || "Failed to delete playbook." });
+    }
+  });
+
+  app.get("/api/soar/queue", (req, res) => {
+    try {
+      const status = typeof req.query.status === "string" ? req.query.status : "all";
+      return res.json(listSoarActionQueue(status));
+    } catch (err: any) {
+      return res.status(500).json({ error: err?.message || "Failed to load SOAR queue." });
+    }
+  });
+
+  app.post("/api/soar/queue/simulate", async (req, res) => {
+    const access = requireSocRole(req, res, "analyst");
+    if (!access) return;
+    try {
+      const rawIp = typeof req.body?.targetIp === "string" ? req.body.targetIp : req.body?.ip;
+      const ip = typeof rawIp === "string" && net.isIP(rawIp.trim()) ? rawIp.trim() : "185.220.101.44";
+      const validTriggers = new Set(["alert", "correlation", "ioc_match"]);
+      const triggerType =
+        typeof req.body?.triggerType === "string" && validTriggers.has(req.body.triggerType)
+          ? (req.body.triggerType as "alert" | "correlation" | "ioc_match")
+          : "alert";
+      const validSevs = new Set(["Low", "Medium", "High", "Critical"]);
+      const severity =
+        typeof req.body?.severity === "string" && validSevs.has(req.body.severity)
+          ? (req.body.severity as "Low" | "Medium" | "High" | "Critical")
+          : "Critical";
+      const title =
+        typeof req.body?.title === "string" && req.body.title.trim()
+          ? req.body.title.trim().slice(0, 200)
+          : `Simulated SSH Brute-Force & C2 Probe from ${ip}`;
+      const summary =
+        typeof req.body?.summary === "string" && req.body.summary.trim()
+          ? req.body.summary.trim().slice(0, 600)
+          : `Simulated High-Confidence SIEM alert targeting edge-fw-01 from ${ip} to verify SOAR playbook routing.`;
+      const targetHost =
+        typeof req.body?.targetHost === "string" && req.body.targetHost.trim()
+          ? req.body.targetHost.trim().slice(0, 120)
+          : "edge-fw-01";
+      const mitreTactic =
+        typeof req.body?.mitreTactic === "string" && req.body.mitreTactic.trim()
+          ? req.body.mitreTactic.trim().slice(0, 120)
+          : "Credential Access (T1110)";
+
+      const items = await evaluateSoarPlaybooksForEvent({
+        triggerType,
+        severity,
+        title,
+        summary,
+        targetIp: ip,
+        targetHost,
+        mitreTactic,
+        bypassDedupe: true,
+      });
+      return res.status(201).json({ triggeredCount: items.length, triggeredItems: items, ...listSoarActionQueue("all") });
+    } catch (err: any) {
+      return res.status(500).json({ error: err?.message || "Failed to simulate SOAR trigger." });
+    }
+  });
+
+  app.post("/api/soar/queue/:id/approve", async (req, res) => {
+    const access = requireSocRole(req, res, "analyst");
+    if (!access) return;
+    try {
+      const actor = access.user?.displayName || access.actor;
+      const result = await approveSoarQueueItem(req.params.id, actor);
+      if (!result.ok) return res.status(result.statusCode || 400).json({ error: result.error });
+      recordAuditEvent({
+        actor: access.actor,
+        actorRole: access.actorRole,
+        action: "soar.queue.approve",
+        resource: result.item!.playbookName,
+        details: { queueId: result.item!.id, targetIp: result.item!.targetIp, results: result.item!.executionResults },
+        ipAddress: getReqClientIp(req),
+      });
+      return res.json({ item: result.item, ...listSoarActionQueue("all") });
+    } catch (err: any) {
+      return res.status(500).json({ error: err?.message || "Failed to execute SOAR action." });
+    }
+  });
+
+  app.post("/api/soar/queue/:id/reject", (req, res) => {
+    const access = requireSocRole(req, res, "analyst");
+    if (!access) return;
+    try {
+      const actor = access.user?.displayName || access.actor;
+      const result = rejectSoarQueueItem(req.params.id, actor);
+      if (!result.ok) return res.status(result.statusCode || 400).json({ error: result.error });
+      recordAuditEvent({
+        actor: access.actor,
+        actorRole: access.actorRole,
+        action: "soar.queue.reject",
+        resource: result.item!.playbookName,
+        details: { queueId: result.item!.id, targetIp: result.item!.targetIp },
+        ipAddress: getReqClientIp(req),
+      });
+      return res.json({ item: result.item, ...listSoarActionQueue("all") });
+    } catch (err: any) {
+      return res.status(500).json({ error: err?.message || "Failed to reject SOAR action." });
+    }
+  });
+
+  // =========================================================================
+  // LIVE MITRE ATT&CK COVERAGE MATRIX
+  // =========================================================================
+
+  app.get("/api/soar/mitre", (_req, res) => {
+    try {
+      return res.json(computeMitreAttackMatrix());
+    } catch (err: any) {
+      return res.status(500).json({ error: err?.message || "Failed to compute MITRE ATT&CK coverage matrix." });
+    }
+  });
+
+  app.post("/api/soar/mitre/deploy-rule", (req, res) => {
+    const access = requireSocRole(req, res, "admin");
+    if (!access) return;
+    try {
+      const techId = String(req.body?.techniqueId || "").trim().toUpperCase();
+      const matrix = computeMitreAttackMatrix();
+      const found = matrix.tactics.flatMap((t) => t.techniques).find((t) => t.id === techId);
+      if (!found) {
+        return res.status(404).json({ error: `MITRE technique '${techId}' not found in catalog.` });
+      }
+      const created = createSyslogRule({
+        name: found.recommendedRule.name,
+        description: found.recommendedRule.description,
+        pattern: found.recommendedRule.pattern,
+        isRegex: true,
+        minSeverity: 7,
+        facilityFilter: "",
+        alertSeverity: found.recommendedRule.alertSeverity,
+        category: found.recommendedRule.category,
+        thresholdCount: found.recommendedRule.thresholdCount,
+        windowSeconds: found.recommendedRule.windowSeconds,
+        cooldownSeconds: 60,
+        groupBy: "extracted_ip",
+        escalateToThreatHistory: true,
+      });
+      recordAuditEvent({
+        actor: access.actor,
+        actorRole: access.actorRole,
+        action: "soar.mitre.deploy_rule",
+        resource: `${found.id} (${found.name})`,
+        details: { ruleId: created.id, ruleName: created.name },
+        ipAddress: getReqClientIp(req),
+      });
+      return res.status(201).json({ rule: created, matrix: computeMitreAttackMatrix() });
+    } catch (err: any) {
+      return res.status(400).json({ error: err?.message || "Failed to deploy SIEM detection rule." });
+    }
+  });
+
+  // =========================================================================
+  // UNIFIED IP QUICK-INSPECT AGGREGATOR
+  // =========================================================================
+
+  app.get("/api/soc/ip-inspect/:ip", (req, res) => {
+    try {
+      const result = inspectIpUnified(req.params.ip);
+      if (!result.ok || !result.data) {
+        return res.status(400).json({ error: result.error || "Invalid IP address." });
+      }
+      return res.json(result.data);
+    } catch (err: any) {
+      return res.status(500).json({ error: err?.message || "Failed to inspect IP address." });
+    }
+  });
+
+  // =========================================================================
+  // SCHEDULED EXECUTIVE DIGEST EMAILS & ON-PREMISE FULL BACKUP EXPORT
+  // =========================================================================
+
+  app.get("/api/soc/digest/config", (_req, res) => {
+    try {
+      return res.json({
+        config: getExecutiveDigestConfig(),
+        smtp: getSmtpConfigStatus(),
+      });
+    } catch (err: any) {
+      return res.status(500).json({ error: err?.message || "Failed to load digest schedule." });
+    }
+  });
+
+  app.patch("/api/soc/digest/config", (req, res) => {
+    const access = requireSocRole(req, res, "admin");
+    if (!access) return;
+    try {
+      const result = updateExecutiveDigestConfig(req.body || {});
+      if (!result.ok) return res.status(400).json({ error: result.error });
+      recordAuditEvent({
+        actor: access.actor,
+        actorRole: access.actorRole,
+        action: "soc.digest.config_update",
+        resource: "executive_email_digest",
+        details: {
+          enabled: result.config!.enabled,
+          cadence: result.config!.cadence,
+          recipientsCount: result.config!.recipients.length,
+        },
+        ipAddress: getReqClientIp(req),
+      });
+      return res.json({ config: result.config, smtp: getSmtpConfigStatus() });
+    } catch (err: any) {
+      return res.status(500).json({ error: err?.message || "Failed to update digest schedule." });
+    }
+  });
+
+  app.post("/api/soc/digest/send-now", async (req, res) => {
+    const access = requireSocRole(req, res, "admin");
+    if (!access) return;
+    try {
+      const result = await sendExecutiveDigestEmailNow();
+      recordAuditEvent({
+        actor: access.actor,
+        actorRole: access.actorRole,
+        action: "soc.digest.send_now",
+        resource: "executive_email_digest",
+        details: { ok: result.ok, error: result.error || null },
+        ipAddress: getReqClientIp(req),
+      });
+      if (!result.ok) {
+        return res.status(400).json({ error: result.error || "Failed to send executive digest email.", config: result.config });
+      }
+      return res.json({ ok: true, config: result.config });
+    } catch (err: any) {
+      return res.status(500).json({ error: err?.message || "Failed to send executive digest email." });
+    }
+  });
+
+  app.get("/api/soc/backup/export", (req, res) => {
+    const access = requireSocRole(req, res, "admin");
+    if (!access) return;
+    try {
+      const snapshot = buildFullSocBackupSnapshot();
+      recordAuditEvent({
+        actor: access.actor,
+        actorRole: access.actorRole,
+        action: "soc.backup.export",
+        resource: "full_soc_siem_backup",
+        ipAddress: getReqClientIp(req),
+      });
+      const stamp = new Date().toISOString().slice(0, 10);
+      res.setHeader("Content-Type", "application/json; charset=utf-8");
+      res.setHeader("Content-Disposition", `attachment; filename="netsec_soc_siem_backup_${stamp}.json"`);
+      return res.send(JSON.stringify(snapshot, null, 2));
+    } catch (err: any) {
+      return res.status(500).json({ error: err?.message || "Failed to export SOC backup." });
+    }
+  });
+
   // Real-Time Server-Sent Events (SSE) Syslog Stream
   app.get("/api/siem/syslog/stream", (req, res) => {
     res.setHeader("Content-Type", "text/event-stream");
@@ -2571,6 +3240,273 @@ async function startServer() {
       });
     } catch (error: any) {
       return res.status(500).json({ error: error?.message || "Failed to execute security scope scan" });
+    }
+  });
+
+  // =========================================================================
+  // MULTI-TARGET IP & URL CONTINUOUS DEFENSIVE MONITORING (REAL-TIME & INTERVAL)
+  // =========================================================================
+
+  app.get("/api/secmon/targets", (_req, res) => {
+    try {
+      const targets = listMonitoredTargets();
+      return res.json({
+        targets,
+        defaultPorts: DEFAULT_MONITOR_PORTS,
+        totalTcpPorts: TOTAL_TCP_PORTS,
+        realtimeCadenceSeconds: 20,
+      });
+    } catch (err: any) {
+      return res.status(500).json({ error: err?.message || "Failed to load monitored targets." });
+    }
+  });
+
+  app.get("/api/secmon/targets/stream", (req, res) => {
+    res.setHeader("Content-Type", "text/event-stream");
+    res.setHeader("Cache-Control", "no-cache");
+    res.setHeader("Connection", "keep-alive");
+    res.flushHeaders?.();
+
+    const sendEvent = (eventName: string, payload: unknown) => {
+      try {
+        res.write(`event: ${eventName}\ndata: ${JSON.stringify(payload)}\n\n`);
+      } catch {
+        // client disconnected
+      }
+    };
+
+    sendEvent("connected", { status: "connected", timestamp: new Date().toISOString() });
+
+    const onStarted = (data: unknown) => sendEvent("target_scan_started", data);
+    const onProgress = (data: unknown) => sendEvent("target_scan_progress", data);
+    const onComplete = (data: unknown) => sendEvent("target_scan_complete", data);
+    const onUpdated = (data: unknown) => sendEvent("targets_updated", data);
+
+    secmonTargetsEventBus.on("target_scan_started", onStarted);
+    secmonTargetsEventBus.on("target_scan_progress", onProgress);
+    secmonTargetsEventBus.on("target_scan_complete", onComplete);
+    secmonTargetsEventBus.on("targets_updated", onUpdated);
+
+    const heartbeat = setInterval(() => {
+      try {
+        res.write(`: heartbeat ${Date.now()}\n\n`);
+      } catch {
+        // ignore
+      }
+    }, 25000);
+
+    req.on("close", () => {
+      clearInterval(heartbeat);
+      secmonTargetsEventBus.off("target_scan_started", onStarted);
+      secmonTargetsEventBus.off("target_scan_progress", onProgress);
+      secmonTargetsEventBus.off("target_scan_complete", onComplete);
+      secmonTargetsEventBus.off("targets_updated", onUpdated);
+    });
+  });
+
+  app.post("/api/secmon/targets", async (req, res) => {
+    const access = requireSocRole(req, res, "analyst");
+    if (!access) return;
+    try {
+      const rawTargets = Array.isArray(req.body?.targets)
+        ? req.body.targets
+        : typeof req.body?.target === "string"
+        ? [req.body.target]
+        : typeof req.body?.targetsText === "string"
+        ? req.body.targetsText.split(/[\r\n,;]+/).map((s: string) => s.trim()).filter(Boolean)
+        : [];
+
+      if (rawTargets.length === 0) {
+        return res.status(400).json({ error: "Provide at least one public IP address or HTTP/HTTPS URL." });
+      }
+
+      const result = addMonitoredTargets({
+        targets: rawTargets,
+        label: req.body?.label,
+        monitorMode: req.body?.monitorMode,
+        intervalSeconds: req.body?.intervalSeconds,
+        portScanMode: req.body?.portScanMode,
+        ports: req.body?.ports,
+        enablePortScan: req.body?.enablePortScan,
+        enableVulnScan: req.body?.enableVulnScan,
+        enableCveScan: req.body?.enableCveScan,
+      });
+
+      if (result.added.length === 0) {
+        return res.status(400).json({
+          error: result.skipped[0]?.reason || "No valid targets were added.",
+          skipped: result.skipped,
+        });
+      }
+
+      recordAuditEvent({
+        actor: access.actor,
+        actorRole: access.actorRole,
+        action: "secmon.targets.add",
+        resource: `${result.added.length} target(s)`,
+        details: {
+          added: result.added.map((t) => t.value),
+          mode: req.body?.monitorMode || "interval",
+          portScanMode: req.body?.portScanMode || "common",
+        },
+        ipAddress: getReqClientIp(req),
+      });
+
+      // Optionally kick off an initial non-blocking defensive scan when requested
+      if (req.body?.scanImmediately !== false) {
+        for (const t of result.added.slice(0, 5)) {
+          void runDefensiveScanForTarget(t.id).catch(() => {});
+        }
+      }
+
+      return res.status(201).json({
+        added: result.added,
+        skipped: result.skipped,
+        targets: listMonitoredTargets(),
+      });
+    } catch (err: any) {
+      return res.status(500).json({ error: err?.message || "Failed to add monitored targets." });
+    }
+  });
+
+  app.post("/api/secmon/targets/scan-all", async (req, res) => {
+    const access = requireSocRole(req, res, "analyst");
+    if (!access) return;
+    try {
+      const summary = await runDefensiveScanForAllEnabled();
+      recordAuditEvent({
+        actor: access.actor,
+        actorRole: access.actorRole,
+        action: "secmon.targets.scan_all",
+        resource: `${summary.scannedCount} target(s)`,
+        ipAddress: getReqClientIp(req),
+      });
+      return res.json({
+        ...summary,
+        targets: listMonitoredTargets(),
+      });
+    } catch (err: any) {
+      return res.status(500).json({ error: err?.message || "Failed to scan monitored targets." });
+    }
+  });
+
+  app.patch("/api/secmon/targets/:id", (req, res) => {
+    const access = requireSocRole(req, res, "analyst");
+    if (!access) return;
+    try {
+      const updated = updateMonitoredTarget(req.params.id, req.body || {});
+      if (!updated) return res.status(404).json({ error: "Monitored target not found." });
+      recordAuditEvent({
+        actor: access.actor,
+        actorRole: access.actorRole,
+        action: "secmon.targets.update",
+        resource: updated.value,
+        details: {
+          enabled: updated.enabled,
+          monitorMode: updated.monitorMode,
+          intervalSeconds: updated.intervalSeconds,
+          portScanMode: updated.portScanMode,
+        },
+        ipAddress: getReqClientIp(req),
+      });
+      return res.json({ target: updated, targets: listMonitoredTargets() });
+    } catch (err: any) {
+      return res.status(400).json({ error: err?.message || "Failed to update monitored target." });
+    }
+  });
+
+  app.delete("/api/secmon/targets/:id", (req, res) => {
+    const access = requireSocRole(req, res, "analyst");
+    if (!access) return;
+    try {
+      const existing = getMonitoredTargetById(req.params.id);
+      const deleted = deleteMonitoredTarget(req.params.id);
+      if (!deleted) return res.status(404).json({ error: "Monitored target not found." });
+      recordAuditEvent({
+        actor: access.actor,
+        actorRole: access.actorRole,
+        action: "secmon.targets.delete",
+        resource: existing?.value || req.params.id,
+        ipAddress: getReqClientIp(req),
+      });
+      return res.json({ deleted: true, targets: listMonitoredTargets() });
+    } catch (err: any) {
+      return res.status(500).json({ error: err?.message || "Failed to delete monitored target." });
+    }
+  });
+
+  app.post("/api/secmon/targets/:id/scan", async (req, res) => {
+    const access = requireSocRole(req, res, "analyst");
+    if (!access) return;
+    try {
+      const target = getMonitoredTargetById(req.params.id);
+      if (!target) {
+        return res.status(404).json({ error: "Monitored target not found." });
+      }
+      const runAsync =
+        req.query.async === "true" ||
+        req.body?.async === true ||
+        target.portScanMode === "all";
+
+      if (runAsync) {
+        void runDefensiveScanForTarget(target.id).catch((err) => {
+          console.error(`[SecMon] Async scan error for ${target.value}:`, err);
+        });
+        return res.status(202).json({
+          started: true,
+          async: true,
+          target: getMonitoredTargetById(target.id) || target,
+          targets: listMonitoredTargets(),
+        });
+      }
+
+      const scanRes = await runDefensiveScanForTarget(req.params.id);
+      if (!scanRes.ok && !scanRes.target) {
+        return res.status(404).json({ error: scanRes.error || "Monitored target not found." });
+      }
+      return res.json({
+        target: scanRes.target,
+        result: scanRes.result,
+        targets: listMonitoredTargets(),
+      });
+    } catch (err: any) {
+      return res.status(500).json({ error: err?.message || "Failed to scan target." });
+    }
+  });
+
+  app.post("/api/secmon/targets/:id/cancel", (req, res) => {
+    const access = requireSocRole(req, res, "analyst");
+    if (!access) return;
+    try {
+      const target = getMonitoredTargetById(req.params.id);
+      if (!target) {
+        return res.status(404).json({ error: "Monitored target not found." });
+      }
+      const cancelled = cancelScanForTarget(target.id);
+      recordAuditEvent({
+        actor: access.actor,
+        actorRole: access.actorRole,
+        action: "secmon.targets.cancel_scan",
+        resource: target.value,
+        details: { cancelled },
+        ipAddress: getReqClientIp(req),
+      });
+      return res.json({
+        cancelled,
+        target: getMonitoredTargetById(target.id) || target,
+        targets: listMonitoredTargets(),
+      });
+    } catch (err: any) {
+      return res.status(500).json({ error: err?.message || "Failed to cancel target scan." });
+    }
+  });
+
+  app.get("/api/secmon/targets/:id/history", (req, res) => {
+    try {
+      const limit = Number(req.query.limit) || 10;
+      return res.json({ history: listTargetScanHistory(req.params.id, limit) });
+    } catch (err: any) {
+      return res.status(500).json({ error: err?.message || "Failed to load scan history." });
     }
   });
 

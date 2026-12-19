@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useMemo } from 'react';
-import { Shield, Activity, Globe, Search, Server, Database, Terminal, Wrench, Calculator, ShieldCheck, Key, LayoutDashboard, ArrowRight, Sun, Moon, Settings as SettingsIcon, Mail, Fingerprint as FingerprintIcon, ShieldAlert, Radar, FileText, Sliders, ArrowUpDown, Check, RotateCcw, GripVertical, MapPin, Radio, Briefcase, Lock, Unlock } from 'lucide-react';
+import { Shield, Activity, Globe, Search, Server, Database, Terminal, Wrench, Calculator, ShieldCheck, Key, LayoutDashboard, ArrowRight, Sun, Moon, Settings as SettingsIcon, Mail, Fingerprint as FingerprintIcon, ShieldAlert, Radar, FileText, Sliders, ArrowUpDown, Check, RotateCcw, GripVertical, MapPin, Radio, Briefcase, Lock, Unlock, Zap, Crosshair } from 'lucide-react';
 import { clsx } from 'clsx';
 import { twMerge } from 'tailwind-merge';
 
@@ -39,6 +39,7 @@ import MetasploitWorkspace from './components/MetasploitWorkspace';
 import IocDatabaseView from './components/IocDatabaseView';
 import SyslogSiemView from './components/SyslogSiemView';
 import SocCasesGovernanceView from './components/SocCasesGovernanceView';
+import SoarDefenseHubView from './components/SoarDefenseHubView';
 import SiemOpsDashboardWidget from './components/SiemOpsDashboardWidget';
 import DashboardQuickActions, {
   QuickActionResultPanel,
@@ -48,6 +49,7 @@ import DashboardCustomizer, { ALL_DASHBOARD_WIDGETS } from './components/Dashboa
 import DashboardWidgetFrame, { reorderIdList } from './components/DashboardWidgetFrame';
 import { SecurityMonitorProvider, useSecurityMonitor } from './context/SecurityMonitorContext';
 import { SocAuthProvider, useSocAuth } from './context/SocAuthContext';
+import { IpInspectProvider, useIpInspect } from './context/IpInspectContext';
 import type { NetSecConfigBackup } from './utils/configBackup';
 
 export function cn(...inputs: (string | undefined | null | false)[]) {
@@ -61,7 +63,9 @@ export default function App() {
     <ToastProvider>
       <SocAuthProvider>
         <SecurityMonitorProvider onNavigateToSecmon={() => setActiveTab('secmon')}>
-          <AppContent activeTab={activeTab} setActiveTab={setActiveTab} />
+          <IpInspectProvider onNavigateTab={setActiveTab}>
+            <AppContent activeTab={activeTab} setActiveTab={setActiveTab} />
+          </IpInspectProvider>
         </SecurityMonitorProvider>
       </SocAuthProvider>
     </ToastProvider>
@@ -76,6 +80,7 @@ function AppContent({
   setActiveTab: React.Dispatch<React.SetStateAction<string>>;
 }) {
   const {
+    isMonitoring,
     unacknowledgedCount,
     unackLiveFeedCount,
     totalUnacknowledgedThreats,
@@ -87,13 +92,27 @@ function AppContent({
     markDashboardEventsSeen,
   } = useSecurityMonitor();
   const { status: socAuthStatus, user: socUser, openAuthModal } = useSocAuth();
+  const { inspectIp } = useIpInspect();
+  const [quickInspectInput, setQuickInspectInput] = useState('');
   const [globalTarget, setGlobalTarget] = useState<string | null>(null);
+  const [secmonActiveSection, setSecmonActiveSection] = useState<'asset_monitor' | 'ports' | 'alerts'>('asset_monitor');
   const [isDark, setIsDark] = useState(true);
   const [tabOrder, setTabOrder] = useState<string[]>([]);
   const [coreToolsOrder, setCoreToolsOrder] = useState<string[]>([]);
 
   const [isCustomizerOpen, setIsCustomizerOpen] = useState(false);
   const [quickActionPanel, setQuickActionPanel] = useState<QuickActionPanelData | null>(null);
+
+  const navigateToSecmonSection = (section: 'asset_monitor' | 'ports' | 'alerts') => {
+    setSecmonActiveSection(section);
+    setActiveTab('secmon');
+    window.setTimeout(() => {
+      const el = document.getElementById(`secmon-panel-${section}`);
+      if (el) {
+        el.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      }
+    }, 60);
+  };
 
   // Sidebar Enabled Tabs State
   const [enabledTabIds, setEnabledTabIds] = useState<string[]>(() => {
@@ -128,7 +147,12 @@ function AppContent({
             if (!next.includes('soccases')) next = [...next, 'soccases'];
             localStorage.setItem('netsec_migrated_soccases_v1', '1');
           }
-          if (!migratedGeoMap || !migratedMetasploit || !migratedIocDb || !migratedSyslogSiem || !migratedSocCases) {
+          const migratedSoarHub = localStorage.getItem('netsec_migrated_soarhub_v1');
+          if (!migratedSoarHub) {
+            if (!next.includes('soarhub')) next = [...next, 'soarhub'];
+            localStorage.setItem('netsec_migrated_soarhub_v1', '1');
+          }
+          if (!migratedGeoMap || !migratedMetasploit || !migratedIocDb || !migratedSyslogSiem || !migratedSocCases || !migratedSoarHub) {
             localStorage.setItem('netsec_enabled_tabs', JSON.stringify(next));
           }
           return next;
@@ -140,8 +164,9 @@ function AppContent({
     localStorage.setItem('netsec_migrated_iocdb_v1', '1');
     localStorage.setItem('netsec_migrated_syslogsiem_v1', '1');
     localStorage.setItem('netsec_migrated_soccases_v1', '1');
+    localStorage.setItem('netsec_migrated_soarhub_v1', '1');
     return [
-      'dashboard', 'metadefender', 'secmon', 'syslogsiem', 'soccases', 'threathistory', 'networkmap', 'reportgen',
+      'dashboard', 'metadefender', 'secmon', 'syslogsiem', 'soccases', 'soarhub', 'threathistory', 'networkmap', 'reportgen',
       'iocdb', 'threatgeomap', 'fingerprint', 'dns', 'ping', 'portscan', 'nmap', 'zmap',
       'nettools', 'webanalysis', 'smtp', 'emailtest', 'webshell', 'vulnscan', 'metasploit',
       'threatintel', 'osint', 'pcap', 'ipcalc', 'wpscan', 'cve', 'password', 'settings'
@@ -233,7 +258,7 @@ function AppContent({
 
   const handleResetTabs = () => {
     const defaultTabs = [
-      'dashboard', 'metadefender', 'secmon', 'syslogsiem', 'soccases', 'threathistory', 'networkmap', 'reportgen',
+      'dashboard', 'metadefender', 'secmon', 'syslogsiem', 'soccases', 'soarhub', 'threathistory', 'networkmap', 'reportgen',
       'iocdb', 'threatgeomap', 'fingerprint', 'dns', 'ping', 'portscan', 'nmap', 'zmap',
       'nettools', 'webanalysis', 'smtp', 'emailtest', 'webshell', 'vulnscan', 'metasploit',
       'threatintel', 'osint', 'pcap', 'ipcalc', 'wpscan', 'cve', 'password', 'settings'
@@ -335,12 +360,15 @@ function AppContent({
   const tabs = [
     // Overview & SIEM Monitoring
     { id: 'dashboard', name: 'Dashboard Overview', category: 'Overview & SIEM', icon: LayoutDashboard },
-    { id: 'secmon', name: 'Security Monitoring Service', category: 'Overview & SIEM', icon: Activity },
     { id: 'syslogsiem', name: 'SIEM Syslog Collector', category: 'Overview & SIEM', icon: Radio },
     { id: 'soccases', name: 'SOC Cases & Governance', category: 'Overview & SIEM', icon: Briefcase },
+    { id: 'soarhub', name: 'SOAR & Defense Hub', category: 'Overview & SIEM', icon: Zap },
     { id: 'threathistory', name: 'SIEM Threat History', category: 'Overview & SIEM', icon: ShieldAlert },
     { id: 'networkmap', name: 'Network Topology Map', category: 'Overview & SIEM', icon: Globe },
     { id: 'reportgen', name: 'Security Report Generator', category: 'Overview & SIEM', icon: FileText },
+
+    // Dedicated Security Monitoring Service Menu
+    { id: 'secmon', name: 'Security Monitoring Service', category: 'Security Monitoring Service', icon: Activity },
 
     // CDR & Sandbox Analysis
     { id: 'metadefender', name: 'CDR & Sandbox (MetaDefender)', category: 'CDR & Sandbox', icon: ShieldCheck },
@@ -379,6 +407,7 @@ function AppContent({
 
   const categories = [
     'Overview & SIEM',
+    'Security Monitoring Service',
     'CDR & Sandbox',
     'Vulnerability & Auditing',
     'Intelligence & Recon',
@@ -671,6 +700,89 @@ function AppContent({
           {categories.map((cat) => {
             const categoryTabs = filteredTabs.filter(t => t.category === cat);
             if (categoryTabs.length === 0) return null;
+
+            // Dedicated standalone menu block for Security Monitoring Service
+            if (cat === 'Security Monitoring Service') {
+              const secmonItems: Array<{
+                id: 'asset_monitor' | 'ports' | 'alerts';
+                label: string;
+                icon: React.ComponentType<{ size?: number; className?: string }>;
+                testId?: string;
+                showThreatCount?: boolean;
+              }> = [
+                { id: 'asset_monitor', label: 'Target & Port Monitor', icon: Crosshair, testId: 'sidebar-tab-secmon' },
+                { id: 'ports', label: 'Port Matrix & Scope', icon: Server, testId: 'sidebar-secmon-ports' },
+                { id: 'alerts', label: 'Live Threat Alerts', icon: ShieldAlert, testId: 'sidebar-secmon-alerts', showThreatCount: true },
+              ];
+
+              return (
+                <div
+                  key={cat}
+                  data-testid="sidebar-secmon-menu"
+                  className="py-3 border-y border-zinc-200 dark:border-zinc-800 space-y-1.5"
+                >
+                  <div className="px-2.5 flex items-center justify-between gap-2">
+                    <div className="flex items-center gap-1.5 min-w-0">
+                      <Activity size={13} className="text-emerald-600 dark:text-emerald-400 shrink-0" />
+                      <span className="text-[11px] font-semibold tracking-tight text-zinc-800 dark:text-zinc-200 truncate">
+                        Security Monitoring Service
+                      </span>
+                    </div>
+                    <span
+                      className={clsx(
+                        'text-[10px] font-mono tabular-nums shrink-0',
+                        isMonitoring && isSseConnected
+                          ? 'text-emerald-600 dark:text-emerald-400'
+                          : 'text-zinc-400 dark:text-zinc-500'
+                      )}
+                    >
+                      {isMonitoring && isSseConnected ? 'Live' : 'Standby'}
+                    </span>
+                  </div>
+
+                  <div className="space-y-0.5">
+                    {secmonItems.map((item) => {
+                      const ItemIcon = item.icon;
+                      const isCurrent = activeTab === 'secmon' && secmonActiveSection === item.id;
+                      return (
+                        <button
+                          key={item.id}
+                          data-testid={item.testId}
+                          onClick={() => navigateToSecmonSection(item.id)}
+                          className={cn(
+                            'w-full flex items-center gap-2.5 px-3 py-2 rounded-xl text-xs font-medium transition-all duration-150 text-left',
+                            isCurrent
+                              ? 'bg-emerald-500/12 text-emerald-700 dark:text-emerald-400 font-semibold'
+                              : 'text-zinc-600 dark:text-zinc-400 hover:bg-zinc-100 dark:hover:bg-zinc-800/60 hover:text-zinc-900 dark:hover:text-zinc-100'
+                          )}
+                        >
+                          <ItemIcon size={15} className="shrink-0" />
+                          <span className="truncate flex-1 whitespace-nowrap">{item.label}</span>
+                          {item.showThreatCount && totalUnacknowledgedThreats > 0 && (
+                            <span
+                              data-testid="secmon-tab-badge"
+                              aria-label={`${totalUnacknowledgedThreats} unacknowledged threat${totalUnacknowledgedThreats === 1 ? '' : 's'}`}
+                              title={`${totalUnacknowledgedThreats} unacknowledged threat${totalUnacknowledgedThreats === 1 ? '' : 's'} (${unacknowledgedCount} live stream, ${unackLiveFeedCount} live threat feed)`}
+                              className={cn(
+                                'ml-auto inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md text-[10px] font-mono font-bold border tabular-nums shrink-0 whitespace-nowrap transition-colors',
+                                highestUnackSeverity === 'Critical'
+                                  ? 'bg-red-500/15 text-red-600 dark:text-red-400 border-red-500/35'
+                                  : highestUnackSeverity === 'High'
+                                  ? 'bg-orange-500/15 text-orange-600 dark:text-orange-400 border-orange-500/35'
+                                  : 'bg-amber-500/15 text-amber-600 dark:text-amber-400 border-amber-500/35'
+                              )}
+                            >
+                              {totalUnacknowledgedThreats > 99 ? '99+' : totalUnacknowledgedThreats}
+                            </span>
+                          )}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+              );
+            }
+
             return (
               <div key={cat} className="space-y-1">
                 <div className="px-2.5 py-1 text-[10px] font-bold tracking-wider text-zinc-400 dark:text-zinc-500 uppercase">
@@ -727,31 +839,6 @@ function AppContent({
                           {newEventsSinceLastAccessCount > 99 ? '99+' : newEventsSinceLastAccessCount}
                         </span>
                       )}
-                      {tab.id === 'secmon' && totalUnacknowledgedThreats > 0 && (
-                        <span
-                          data-testid="secmon-tab-badge"
-                          aria-label={`${totalUnacknowledgedThreats} unacknowledged threat${totalUnacknowledgedThreats === 1 ? '' : 's'}`}
-                          title={`${totalUnacknowledgedThreats} unacknowledged threat${totalUnacknowledgedThreats === 1 ? '' : 's'} (${unacknowledgedCount} live stream, ${unackLiveFeedCount} live threat feed)`}
-                          className={cn(
-                            "ml-auto inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full text-[10px] font-bold border tabular-nums shrink-0 transition-colors",
-                            highestUnackSeverity === 'Critical'
-                              ? "bg-red-500/20 text-red-600 dark:text-red-400 border-red-500/40"
-                              : highestUnackSeverity === 'High'
-                              ? "bg-orange-500/20 text-orange-600 dark:text-orange-400 border-orange-500/40"
-                              : "bg-amber-500/15 text-amber-600 dark:text-amber-400 border-amber-500/35"
-                          )}
-                        >
-                          {(highestUnackSeverity === 'Critical' || highestUnackSeverity === 'High') && (
-                            <span
-                              className={cn(
-                                "w-1.5 h-1.5 rounded-full animate-pulse shrink-0",
-                                highestUnackSeverity === 'Critical' ? "bg-red-500" : "bg-orange-500"
-                              )}
-                            />
-                          )}
-                          {totalUnacknowledgedThreats > 99 ? '99+' : totalUnacknowledgedThreats}
-                        </span>
-                      )}
                     </button>
                   );
                 })}
@@ -787,6 +874,33 @@ function AppContent({
           />
 
           <div className="flex items-center gap-2 shrink-0">
+            <form
+              onSubmit={(e) => {
+                e.preventDefault();
+                if (quickInspectInput.trim()) {
+                  inspectIp(quickInspectInput.trim(), 'Header Quick IP Inspect');
+                  setQuickInspectInput('');
+                }
+              }}
+              className="hidden xl:flex items-center gap-1 bg-zinc-100 dark:bg-zinc-950 border border-zinc-200 dark:border-zinc-800 rounded-xl px-2 py-1 focus-within:border-emerald-500/50 transition-colors"
+            >
+              <Crosshair size={13} className="text-emerald-500 shrink-0" />
+              <input
+                type="text"
+                value={quickInspectInput}
+                onChange={(e) => setQuickInspectInput(e.target.value)}
+                placeholder="Quick inspect IP..."
+                aria-label="Quick inspect IP address"
+                className="w-32 bg-transparent text-xs font-mono text-zinc-800 dark:text-zinc-200 placeholder:text-zinc-400 focus:outline-none"
+              />
+              <button
+                type="submit"
+                className="px-1.5 py-0.5 rounded-md bg-emerald-600 hover:bg-emerald-500 text-white text-[10px] font-semibold transition-colors"
+              >
+                Go
+              </button>
+            </form>
+
             <button
               type="button"
               onClick={() => (socUser ? setActiveTab('soccases') : openAuthModal())}
@@ -986,6 +1100,7 @@ function AppContent({
               />
             )}
             {activeTab === 'soccases' && <SocCasesGovernanceView />}
+            {activeTab === 'soarhub' && <SoarDefenseHubView />}
             {activeTab === 'threathistory' && <ThreatHistoryView />}
             {activeTab === 'networkmap' && (
               <NetworkMap 

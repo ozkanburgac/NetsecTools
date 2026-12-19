@@ -144,6 +144,7 @@ export interface ScopeScanReport {
 }
 
 export type SecMonPanelId =
+  | 'asset_monitor'
   | 'scope'
   | 'notifications'
   | 'latency'
@@ -158,6 +159,11 @@ export interface SecMonPanelMeta {
 }
 
 export const SECMON_PANELS: SecMonPanelMeta[] = [
+  {
+    id: 'asset_monitor',
+    label: 'Multi-Target IP & URL Continuous Monitor',
+    description: 'Monitor multiple IP addresses and URLs in real time or custom intervals for active ports, defensive vulnerability posture, and CVE advisories.',
+  },
   {
     id: 'scope',
     label: 'Target Scope & Scanner (ASNs, CIDRs, Ports)',
@@ -203,7 +209,7 @@ export interface SecMonUiConfig {
 }
 
 export const DEFAULT_SECMON_UI_CONFIG: SecMonUiConfig = {
-  panelOrder: ['scope', 'notifications', 'latency', 'ports', 'scan_results', 'alerts'],
+  panelOrder: ['asset_monitor', 'scope', 'notifications', 'latency', 'ports', 'scan_results', 'alerts'],
   hiddenPanels: [],
   density: 'comfortable',
   layoutMode: 'stack',

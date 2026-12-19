@@ -50,6 +50,7 @@ import {
 } from '../utils/secmonScope';
 import SecMonScopeManager from './SecMonScopeManager';
 import SecMonCustomizeDrawer from './SecMonCustomizeDrawer';
+import SecMonAssetMonitorPanel from './SecMonAssetMonitorPanel';
 
 const QUICK_THREAT_SIMULATIONS = [
   {
@@ -432,6 +433,9 @@ export default function SecurityMonitoringService() {
   // Renderers for each customizable panel
   const renderPanelContent = (panelId: SecMonPanelId) => {
     switch (panelId) {
+      case 'asset_monitor':
+        return <SecMonAssetMonitorPanel />;
+
       case 'scope':
         return <SecMonScopeManager compact={isCompact} />;
 
@@ -1476,11 +1480,13 @@ export default function SecurityMonitoringService() {
             const isDragging = draggedPanelId === panelId;
             const dropPos = dropTargetPanel?.id === panelId ? dropTargetPanel.position : null;
             const fullWidthInSplit =
-              uiConfig.layoutMode === 'split' && (panelId === 'scope' || panelId === 'alerts');
+              uiConfig.layoutMode === 'split' &&
+              (panelId === 'asset_monitor' || panelId === 'scope' || panelId === 'alerts');
 
             return (
               <section
                 key={panelId}
+                id={`secmon-panel-${panelId}`}
                 data-testid={`secmon-panel-${panelId}`}
                 onDragOver={(e) => {
                   if (!draggedPanelId || draggedPanelId === panelId) return;

@@ -34,6 +34,7 @@ import {
 } from '../utils/scanStorageIndexedDb';
 import { fetchApiJson } from '../utils/api';
 import { useToast } from './Toast';
+import { useIpInspect } from '../context/IpInspectContext';
 
 type OriginSourceType = 'Live Alert' | 'SIEM Syslog' | 'SIEM History' | 'Scope Scan' | 'Managed Intel' | 'Custom Lookup';
 type OriginSeverity = 'Critical' | 'High' | 'Medium' | 'Low' | 'Info';
@@ -201,6 +202,7 @@ export default function GlobalThreatOriginMap({
 }) {
   const { alerts, monitoredCidrs, latestScanReport, scanHistory } = useSecurityMonitor();
   const { showToast } = useToast();
+  const { inspectIp } = useIpInspect();
 
   const wrapperRef = useRef<HTMLDivElement | null>(null);
   const svgRef = useRef<SVGSVGElement | null>(null);
@@ -1735,6 +1737,18 @@ export default function GlobalThreatOriginMap({
             </div>
 
             <div className="flex flex-wrap items-center gap-2 shrink-0">
+              <button
+                type="button"
+                onClick={() =>
+                  inspectIp(
+                    selectedOrigin.ip,
+                    `Threat Origin Map (${selectedOrigin.city}, ${selectedOrigin.country} · ${selectedOrigin.severity})`
+                  )
+                }
+                className="px-3 py-1.5 rounded-xl text-xs font-semibold bg-rose-600 hover:bg-rose-500 text-white flex items-center gap-1.5"
+              >
+                <Crosshair size={13} /> Inspect &amp; EDL Block
+              </button>
               {onPivotTool && (
                 <>
                   <button

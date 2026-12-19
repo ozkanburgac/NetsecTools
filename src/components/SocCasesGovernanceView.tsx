@@ -24,10 +24,12 @@ import {
   Server,
   Globe,
   Loader2,
+  Crosshair,
 } from 'lucide-react';
 import { clsx } from 'clsx';
 import { useToast } from './Toast';
 import { useSocAuth, type SocRole, type SocUserPublic } from '../context/SocAuthContext';
+import { useIpInspect } from '../context/IpInspectContext';
 import FirewallBlockModal from './FirewallBlockModal';
 import {
   exportIncidentCasePdf,
@@ -114,6 +116,7 @@ function formatMttr(mins: number | null | undefined): string {
 export default function SocCasesGovernanceView() {
   const { showToast } = useToast();
   const { status: authStatus, user, openAuthModal, logout, authFetch, refreshStatus } = useSocAuth();
+  const { inspectIp } = useIpInspect();
 
   const [subTab, setSubTab] = useState<'cases' | 'access' | 'audit'>('cases');
 
@@ -950,7 +953,15 @@ export default function SocCasesGovernanceView() {
                               key={ip}
                               className="inline-flex items-center gap-1.5 px-2 py-1 rounded-lg bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-700 text-xs font-mono"
                             >
-                              {ip}
+                              <button
+                                type="button"
+                                onClick={() => inspectIp(ip, `${selectedCase.caseNumber}: ${selectedCase.title}`)}
+                                className="inline-flex items-center gap-1 hover:text-emerald-500 transition-colors"
+                                title="Open Unified IP Quick-Inspect Drawer"
+                              >
+                                <Crosshair size={11} className="text-emerald-500" />
+                                {ip}
+                              </button>
                               <button
                                 type="button"
                                 onClick={() =>

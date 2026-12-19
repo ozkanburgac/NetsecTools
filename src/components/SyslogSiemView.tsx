@@ -42,9 +42,11 @@ import {
   Bell,
   Briefcase,
   FileDown,
+  Crosshair,
 } from 'lucide-react';
 import { useToast } from './Toast';
 import { useSocAuth } from '../context/SocAuthContext';
+import { useIpInspect } from '../context/IpInspectContext';
 import { exportSiemExecutiveDigestPdf, type PdfExecutiveSummaryPayload } from '../utils/siemPdfReports';
 import SyslogCustomParsersPanel, {
   type SyslogCustomParser,
@@ -53,6 +55,17 @@ import SyslogCustomParsersPanel, {
 } from './SyslogCustomParsersPanel';
 import SyslogResponsePanel from './SyslogResponsePanel';
 import FirewallBlockModal from './FirewallBlockModal';
+import SyslogQueryBuilder, {
+  DEFAULT_SYSLOG_QUERY_STATE,
+  highlightRegexText,
+  resolveTimeWindowMs,
+  toDatetimeLocalValue,
+  validateClientRegex,
+  type SavedLogQueryItem,
+  type SyslogAdvancedQueryState,
+  type SyslogHistogramBucket,
+  type SyslogTimePreset,
+} from './SyslogQueryBuilder';
 
 type SyslogRuleGroupBy = 'extracted_ip' | 'source_ip' | 'hostname' | 'global';
 type SyslogAlertStatus = 'open' | 'acknowledged' | 'resolved';
@@ -165,22 +178,7 @@ interface SyslogEventRecord {
   } | null;
 }
 
-interface SavedLogQueryRecord {
-  id: string;
-  name: string;
-  description: string;
-  filters: {
-    search?: string;
-    severity?: string;
-    facility?: string;
-    protocol?: string;
-    deviceType?: string;
-    host?: string;
-    alertsOnly?: boolean;
-    iocOnly?: boolean;
-  };
-  createdAt: string;
-}
+type SavedLogQueryRecord = SavedLogQueryItem;
 
 interface SyslogDetectionRule {
   id: string;
@@ -509,6 +507,7 @@ function escapeCsvCell(value: unknown): string {
 export default function SyslogSiemView({ onPivotTool }: SyslogSiemViewProps) {
   const { addToast } = useToast();
   const { authFetch } = useSocAuth();
+  const { inspectIp } = useIpInspect();
   const [subTab, setSubTab] = useState<ActiveSubTab>('logs');
   const [exportingExecPdf, setExportingExecPdf] = useState(false);
   const [promotingCaseId, setPromotingCaseId] = useState<string | null>(null);
@@ -550,18 +549,11 @@ export default function SyslogSiemView({ onPivotTool }: SyslogSiemViewProps) {
   const [runningCorrelation, setRunningCorrelation] = useState<string | null>(null);
   const [confirmClearCorrelations, setConfirmClearCorrelations] = useState(false);
 
-  const [searchQuery, setSearchQuery] = useState('');
-  const [severityFilter, setSeverityFilter] = useState<string>('all');
-  const [facilityFilter, setFacilityFilter] = useState<string>('all');
-  const [protocolFilter, setProtocolFilter] = useState<string>('all');
-  const [deviceTypeFilter, setDeviceTypeFilter] = useState<string>('all');
-  const [hostFilter, setHostFilter] = useState<string>('');
-  const [alertsOnly, setAlertsOnly] = useState(false);
-  const [iocOnly, setIocOnly] = useState(false);
+  const [advancedQuery, setAdvancedQuery] = useState<SyslogAdvancedQueryState>(DEFAULT_SYSLOG_QUERY_STATE);
+  const [eventHistogram, setEventHistogram] = useState<SyslogHistogramBucket[]>([]);
+  const [queryServerError, setQueryServerError] = useState<string | null>(null);
 
   const [savedQueries, setSavedQueries] = useState<SavedLogQueryRecord[]>([]);
-  const [showSaveQueryBox, setShowSaveQueryBox] = useState(false);
-  const [saveQueryName, setSaveQueryName] = useState('');
   const [blockTarget, setBlockTarget] = useState<{ ip: string; reason?: string } | null>(null);
 
   const [liveStreamEnabled, setLiveStreamEnabled] = useState(true);
@@ -621,40 +613,16 @@ export default function SyslogSiemView({ onPivotTool }: SyslogSiemViewProps) {
   const [confirmClearAlerts, setConfirmClearAlerts] = useState(false);
 
   const filtersRef = useRef({
-    searchQuery,
-    severityFilter,
-    facilityFilter,
-    protocolFilter,
-    deviceTypeFilter,
-    hostFilter,
-    alertsOnly,
-    iocOnly,
+    advancedQuery,
     liveStreamEnabled,
   });
 
   useEffect(() => {
     filtersRef.current = {
-      searchQuery,
-      severityFilter,
-      facilityFilter,
-      protocolFilter,
-      deviceTypeFilter,
-      hostFilter,
-      alertsOnly,
-      iocOnly,
+      advancedQuery,
       liveStreamEnabled,
     };
-  }, [
-    searchQuery,
-    severityFilter,
-    facilityFilter,
-    protocolFilter,
-    deviceTypeFilter,
-    hostFilter,
-    alertsOnly,
-    iocOnly,
-    liveStreamEnabled,
-  ]);
+  }, [advancedQuery, liveStreamEnabled]);
 
   const fetchStatus = useCallback(async () => {
     try {
@@ -668,38 +636,58 @@ export default function SyslogSiemView({ onPivotTool }: SyslogSiemViewProps) {
   }, []);
 
   const fetchEvents = useCallback(async (silent = false) => {
+    const regexCheck = validateClientRegex(advancedQuery.regex, advancedQuery.regexCaseSensitive);
+    if (!regexCheck.valid) {
+      setQueryServerError(regexCheck.error);
+      return;
+    }
+    const timeWin = resolveTimeWindowMs(advancedQuery);
+    if (timeWin.rangeError) {
+      setQueryServerError(timeWin.rangeError);
+      return;
+    }
+
     if (!silent) setLoadingEvents(true);
     try {
       const qs = new URLSearchParams();
       qs.set('limit', '200');
-      if (searchQuery.trim()) qs.set('search', searchQuery.trim());
-      if (severityFilter !== 'all') {
-        if (severityFilter === 'crit_and_above') {
-          qs.set('maxSeverity', '2');
-        } else if (severityFilter === 'warn_and_above') {
-          qs.set('maxSeverity', '4');
-        } else {
-          qs.set('severity', severityFilter);
-        }
+      if (advancedQuery.search.trim()) qs.set('search', advancedQuery.search.trim());
+      if (advancedQuery.regex.trim()) {
+        qs.set('regex', advancedQuery.regex.trim());
+        qs.set('regexField', advancedQuery.regexField);
+        if (advancedQuery.regexCaseSensitive) qs.set('regexCaseSensitive', 'true');
+        if (advancedQuery.regexNegate) qs.set('regexNegate', 'true');
       }
-      if (facilityFilter !== 'all') qs.set('facility', facilityFilter);
-      if (protocolFilter !== 'all') qs.set('protocol', protocolFilter);
-      if (deviceTypeFilter !== 'all') qs.set('deviceType', deviceTypeFilter);
-      if (hostFilter.trim()) qs.set('sourceHost', hostFilter.trim());
-      if (alertsOnly) qs.set('alertsOnly', 'true');
-      if (iocOnly) qs.set('iocOnly', 'true');
+      if (advancedQuery.severities.length > 0 && advancedQuery.severities.length < 8) {
+        qs.set('severities', advancedQuery.severities.join(','));
+      }
+      if (timeWin.fromMs !== null) qs.set('from', String(timeWin.fromMs));
+      if (timeWin.toMs !== null) qs.set('to', String(timeWin.toMs));
+      if (advancedQuery.facility !== 'all') qs.set('facility', advancedQuery.facility);
+      if (advancedQuery.protocol !== 'all') qs.set('protocol', advancedQuery.protocol);
+      if (advancedQuery.deviceType !== 'all') qs.set('deviceType', advancedQuery.deviceType);
+      if (advancedQuery.host.trim()) qs.set('sourceHost', advancedQuery.host.trim());
+      if (advancedQuery.appName.trim()) qs.set('appName', advancedQuery.appName.trim());
+      if (advancedQuery.action !== 'all') qs.set('action', advancedQuery.action);
+      if (advancedQuery.alertsOnly) qs.set('alertsOnly', 'true');
+      if (advancedQuery.iocOnly) qs.set('iocOnly', 'true');
 
       const res = await fetch(`/api/siem/syslog/events?${qs.toString()}`);
-      if (!res.ok) return;
-      const data = await res.json();
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        setQueryServerError(data?.error || 'Failed to query syslog events.');
+        return;
+      }
+      setQueryServerError(null);
       setEvents(Array.isArray(data.events) ? data.events : []);
       setTotalEvents(Number(data.total) || 0);
+      setEventHistogram(Array.isArray(data.histogram) ? data.histogram : []);
       if (data.analytics) setAnalytics(data.analytics);
     } catch {
     } finally {
       if (!silent) setLoadingEvents(false);
     }
-  }, [searchQuery, severityFilter, facilityFilter, protocolFilter, deviceTypeFilter, hostFilter, alertsOnly, iocOnly]);
+  }, [advancedQuery]);
 
   const fetchCorrelations = useCallback(async (silent = false) => {
     if (!silent) setLoadingCorrelations(true);
@@ -782,37 +770,86 @@ export default function SyslogSiemView({ onPivotTool }: SyslogSiemViewProps) {
   }, []);
 
   const handleApplySavedQuery = (q: SavedLogQueryRecord) => {
-    setSearchQuery(q.filters.search || '');
-    setSeverityFilter(q.filters.severity || 'all');
-    setFacilityFilter(q.filters.facility || 'all');
-    setProtocolFilter(q.filters.protocol || 'all');
-    setDeviceTypeFilter(q.filters.deviceType || 'all');
-    setHostFilter(q.filters.host || '');
-    setAlertsOnly(Boolean(q.filters.alertsOnly));
-    setIocOnly(Boolean(q.filters.iocOnly));
+    let severities: number[] = Array.isArray(q.filters.severities) ? q.filters.severities : [];
+    if (severities.length === 0 && q.filters.severity && q.filters.severity !== 'all') {
+      if (q.filters.severity === 'crit_and_above') severities = [0, 1, 2];
+      else if (q.filters.severity === 'warn_and_above') severities = [0, 1, 2, 3, 4];
+      else if (/^[0-7]$/.test(q.filters.severity)) severities = [Number(q.filters.severity)];
+    }
+
+    const validPresets = new Set<SyslogTimePreset>(['all', '15m', '1h', '6h', '24h', '7d', 'custom']);
+    const timePreset: SyslogTimePreset = validPresets.has(q.filters.timePreset as SyslogTimePreset)
+      ? (q.filters.timePreset as SyslogTimePreset)
+      : 'all';
+
+    const fromLocal = q.filters.fromIso && Number.isFinite(Date.parse(q.filters.fromIso))
+      ? toDatetimeLocalValue(new Date(q.filters.fromIso))
+      : '';
+    const toLocal = q.filters.toIso && Number.isFinite(Date.parse(q.filters.toIso))
+      ? toDatetimeLocalValue(new Date(q.filters.toIso))
+      : '';
+
+    setAdvancedQuery({
+      search: q.filters.search || '',
+      regex: q.filters.regex || '',
+      regexField: q.filters.regexField || 'all',
+      regexCaseSensitive: Boolean(q.filters.regexCaseSensitive),
+      regexNegate: Boolean(q.filters.regexNegate),
+      severities,
+      timePreset,
+      fromLocal,
+      toLocal,
+      facility: q.filters.facility || 'all',
+      protocol: q.filters.protocol || 'all',
+      deviceType: q.filters.deviceType || 'all',
+      host: q.filters.host || '',
+      appName: q.filters.appName || '',
+      action: q.filters.action || 'all',
+      alertsOnly: Boolean(q.filters.alertsOnly),
+      iocOnly: Boolean(q.filters.iocOnly),
+    });
     addToast(`Applied saved query "${q.name}".`, 'info');
   };
 
-  const handleSaveCurrentQuery = async () => {
-    if (!saveQueryName.trim()) {
+  const handleSaveCurrentQuery = async (name: string) => {
+    const trimmed = name.trim();
+    if (!trimmed) {
       addToast('Enter a name for the saved query.', 'error');
       return;
     }
     try {
+      const fromIso =
+        advancedQuery.timePreset === 'custom' && advancedQuery.fromLocal
+          ? new Date(advancedQuery.fromLocal).toISOString()
+          : '';
+      const toIso =
+        advancedQuery.timePreset === 'custom' && advancedQuery.toLocal
+          ? new Date(advancedQuery.toLocal).toISOString()
+          : '';
+
       const res = await fetch('/api/siem/syslog/queries', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          name: saveQueryName.trim(),
+          name: trimmed,
           filters: {
-            search: searchQuery,
-            severity: severityFilter,
-            facility: facilityFilter,
-            protocol: protocolFilter,
-            deviceType: deviceTypeFilter,
-            host: hostFilter,
-            alertsOnly,
-            iocOnly,
+            search: advancedQuery.search,
+            regex: advancedQuery.regex,
+            regexField: advancedQuery.regexField,
+            regexCaseSensitive: advancedQuery.regexCaseSensitive,
+            regexNegate: advancedQuery.regexNegate,
+            severities: advancedQuery.severities,
+            timePreset: advancedQuery.timePreset,
+            fromIso,
+            toIso,
+            facility: advancedQuery.facility,
+            protocol: advancedQuery.protocol,
+            deviceType: advancedQuery.deviceType,
+            host: advancedQuery.host,
+            appName: advancedQuery.appName,
+            action: advancedQuery.action,
+            alertsOnly: advancedQuery.alertsOnly,
+            iocOnly: advancedQuery.iocOnly,
           },
         }),
       });
@@ -822,8 +859,6 @@ export default function SyslogSiemView({ onPivotTool }: SyslogSiemViewProps) {
         return;
       }
       if (Array.isArray(data.queries)) setSavedQueries(data.queries);
-      setSaveQueryName('');
-      setShowSaveQueryBox(false);
       addToast(`Saved query "${data.query.name}".`, 'success');
     } catch {
       addToast('Network error saving log query.', 'error');
@@ -879,29 +914,47 @@ export default function SyslogSiemView({ onPivotTool }: SyslogSiemViewProps) {
       try {
         const record: SyslogEventRecord = JSON.parse((evt as MessageEvent).data);
 
-        if (f.alertsOnly && !record.alertSeverity) return;
-        if (f.iocOnly && !record.iocMatch) return;
-        if (f.protocolFilter !== 'all' && record.protocol !== f.protocolFilter) return;
-        if (f.facilityFilter !== 'all' && record.facilityName !== f.facilityFilter) return;
-        if (f.deviceTypeFilter !== 'all' && (record.deviceType || 'unknown') !== f.deviceTypeFilter) return;
-        if (f.hostFilter.trim() && record.hostname !== f.hostFilter.trim() && record.sourceIp !== f.hostFilter.trim()) {
+        const q = f.advancedQuery;
+        if (q.alertsOnly && !record.alertSeverity) return;
+        if (q.iocOnly && !record.iocMatch) return;
+        if (q.protocol !== 'all' && record.protocol !== q.protocol) return;
+        if (q.facility !== 'all' && record.facilityName !== q.facility) return;
+        if (q.deviceType !== 'all' && (record.deviceType || 'unknown') !== q.deviceType) return;
+        if (q.action !== 'all' && (record.action || 'other') !== q.action) return;
+        if (q.appName.trim() && !record.appName.toLowerCase().includes(q.appName.trim().toLowerCase())) return;
+        if (q.host.trim()) {
+          const h = q.host.trim().toLowerCase();
+          const hostHay = `${record.hostname} ${record.sourceIp} ${record.srcIp || ''} ${record.dstIp || ''}`.toLowerCase();
+          if (!hostHay.includes(h)) return;
+        }
+        if (q.severities.length > 0 && q.severities.length < 8 && !q.severities.includes(record.severity)) {
           return;
         }
-        if (f.severityFilter !== 'all') {
-          if (f.severityFilter === 'crit_and_above' && record.severity > 2) return;
-          else if (f.severityFilter === 'warn_and_above' && record.severity > 4) return;
-          else if (
-            f.severityFilter !== 'crit_and_above' &&
-            f.severityFilter !== 'warn_and_above' &&
-            record.severity !== Number(f.severityFilter)
-          ) {
-            return;
-          }
-        }
-        if (f.searchQuery.trim()) {
-          const needle = f.searchQuery.trim().toLowerCase();
+        const timeWin = resolveTimeWindowMs(q);
+        if (timeWin.rangeError) return;
+        if (timeWin.fromMs !== null && record.receivedAtMs < timeWin.fromMs) return;
+        if (timeWin.toMs !== null && record.receivedAtMs > timeWin.toMs) return;
+
+        if (q.search.trim()) {
+          const needle = q.search.trim().toLowerCase();
           const hay = `${record.message} ${record.hostname} ${record.appName} ${record.sourceIp} ${record.vendor || ''} ${record.srcIp || ''} ${record.dstIp || ''} ${record.matchedRuleName || ''}`.toLowerCase();
           if (!hay.includes(needle)) return;
+        }
+        if (q.regex.trim()) {
+          const check = validateClientRegex(q.regex, q.regexCaseSensitive);
+          if (!check.valid || !check.regex) return;
+          let targetText = '';
+          if (q.regexField === 'message') targetText = record.message;
+          else if (q.regexField === 'raw') targetText = record.rawMessage;
+          else if (q.regexField === 'hostname') targetText = record.hostname;
+          else if (q.regexField === 'app') targetText = record.appName;
+          else if (q.regexField === 'ip') {
+            targetText = [record.sourceIp, record.srcIp, record.dstIp, ...(record.extractedIps || [])].filter(Boolean).join(' ');
+          } else {
+            targetText = `${record.message} ${record.hostname} ${record.appName} ${record.sourceIp} ${record.srcIp || ''} ${record.dstIp || ''} ${record.vendor || ''} ${record.matchedRuleName || ''} ${record.rawMessage}`;
+          }
+          const matched = check.regex.test(targetText);
+          if (q.regexNegate ? matched : !matched) return;
         }
 
         setEvents((prev) => {
@@ -2187,254 +2240,87 @@ add topics=system,error,critical,account action=netsec-siem`,
       {/* TAB 1: LIVE LOG EXPLORER */}
       {subTab === 'logs' && (
         <div className="space-y-4">
-          <div className="bg-slate-900 border border-slate-800 rounded-xl p-4 space-y-3">
-            <div className="flex flex-col xl:flex-row gap-3">
-              <div className="relative flex-1">
-                <Search className="w-4 h-4 text-slate-500 absolute left-3 top-1/2 -translate-y-1/2" />
-                <input
-                  type="text"
-                  value={searchQuery}
-                  onChange={(e) => setSearchQuery(e.target.value)}
-                  placeholder="Search message, hostname, app, source IP, or matched SIEM rule..."
-                  className="w-full pl-9 pr-3 py-2 bg-slate-950 border border-slate-800 rounded-lg text-sm text-slate-100 placeholder:text-slate-500 focus:outline-none focus:border-emerald-500"
-                />
-              </div>
+          <SyslogQueryBuilder
+            query={advancedQuery}
+            onChange={setAdvancedQuery}
+            onRunQuery={() => void fetchEvents()}
+            onReset={() => setAdvancedQuery(DEFAULT_SYSLOG_QUERY_STATE)}
+            loading={loadingEvents}
+            matchedCount={totalEvents}
+            visibleCount={events.length}
+            serverError={queryServerError}
+            histogram={eventHistogram}
+            severityCounts={analytics.bySeverity}
+            iocMatchesCount={status?.iocMatchesCount || 0}
+            savedQueries={savedQueries}
+            onApplySavedQuery={handleApplySavedQuery}
+            onSaveQuery={handleSaveCurrentQuery}
+            onDeleteSavedQuery={handleDeleteSavedQuery}
+          />
 
-              <div className="flex flex-wrap items-center gap-2">
-                <select
-                  value={severityFilter}
-                  onChange={(e) => setSeverityFilter(e.target.value)}
-                  className="bg-slate-950 border border-slate-800 rounded-lg px-3 py-2 text-xs text-slate-200 focus:outline-none focus:border-emerald-500"
-                >
-                  <option value="all">All Severities (0-7)</option>
-                  <option value="crit_and_above">Critical &amp; Above (0-2)</option>
-                  <option value="warn_and_above">Warning &amp; Above (0-4)</option>
-                  <option value="0">0 - Emergency</option>
-                  <option value="1">1 - Alert</option>
-                  <option value="2">2 - Critical</option>
-                  <option value="3">3 - Error</option>
-                  <option value="4">4 - Warning</option>
-                  <option value="5">5 - Notice</option>
-                  <option value="6">6 - Informational</option>
-                  <option value="7">7 - Debug</option>
-                </select>
-
-                <select
-                  value={facilityFilter}
-                  onChange={(e) => setFacilityFilter(e.target.value)}
-                  className="bg-slate-950 border border-slate-800 rounded-lg px-3 py-2 text-xs text-slate-200 focus:outline-none focus:border-emerald-500"
-                >
-                  <option value="all">All Facilities</option>
-                  {FACILITIES_LIST.map((fac) => (
-                    <option key={fac} value={fac}>
-                      {fac}
-                    </option>
-                  ))}
-                </select>
-
-                <select
-                  value={protocolFilter}
-                  onChange={(e) => setProtocolFilter(e.target.value)}
-                  className="bg-slate-950 border border-slate-800 rounded-lg px-3 py-2 text-xs text-slate-200 focus:outline-none focus:border-emerald-500"
-                >
-                  <option value="all">All Protocols</option>
-                  <option value="UDP">UDP</option>
-                  <option value="TCP">TCP</option>
-                  <option value="HTTP">HTTP</option>
-                </select>
-
-                <select
-                  value={deviceTypeFilter}
-                  onChange={(e) => setDeviceTypeFilter(e.target.value)}
-                  data-testid="syslog-device-type-filter"
-                  className="bg-slate-950 border border-slate-800 rounded-lg px-3 py-2 text-xs text-slate-200 focus:outline-none focus:border-emerald-500"
-                >
-                  <option value="all">All Device Types</option>
-                  <option value="firewall">Firewalls (ASA / FortiGate / PAN-OS / pfSense)</option>
-                  <option value="router">Routers (Cisco IOS / MikroTik)</option>
-                  <option value="switch">Switches</option>
-                  <option value="ids_waf">IDS / WAF</option>
-                  <option value="server">Linux / Unix Servers</option>
-                  <option value="container">Containers / Docker</option>
-                </select>
-
-                <button
-                  type="button"
-                  onClick={() => setAlertsOnly((v) => !v)}
-                  className={`inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border text-xs font-semibold transition-colors ${
-                    alertsOnly
-                      ? 'bg-rose-500/20 border-rose-500/40 text-rose-300'
-                      : 'bg-slate-950 border-slate-800 text-slate-300 hover:border-slate-700'
-                  }`}
-                >
-                  <Filter className="w-3.5 h-3.5" />
-                  Alerts Only
-                </button>
-
-                <button
-                  type="button"
-                  data-testid="syslog-ioc-only-filter"
-                  onClick={() => setIocOnly((v) => !v)}
-                  className={`inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border text-xs font-semibold transition-colors ${
-                    iocOnly
-                      ? 'bg-amber-500/20 border-amber-500/40 text-amber-200'
-                      : 'bg-slate-950 border-slate-800 text-slate-300 hover:border-slate-700'
-                  }`}
-                >
-                  <Database className="w-3.5 h-3.5" />
-                  IOC Hits{status?.iocMatchesCount ? ` (${status.iocMatchesCount})` : ''}
-                </button>
-              </div>
-            </div>
-
-            {/* Saved Log Queries Bar */}
-            <div className="flex flex-wrap items-center gap-2 pt-2 border-t border-slate-800/80 text-xs">
-              <span className="inline-flex items-center gap-1 text-slate-500 font-semibold">
-                <Bookmark className="w-3.5 h-3.5 text-emerald-400" />
-                Saved Queries:
+          <div className="flex flex-wrap items-center justify-between gap-2 bg-slate-900 border border-slate-800 rounded-xl px-4 py-2.5 text-xs">
+            <div className="flex flex-wrap items-center gap-2 text-slate-400">
+              <span>
+                Displaying <strong className="text-slate-200">{events.length}</strong> of{' '}
+                <strong className="text-slate-200">{totalEvents.toLocaleString()}</strong> matched events
               </span>
-              {savedQueries.map((q) => (
-                <div
-                  key={q.id}
-                  className="inline-flex items-center rounded-lg bg-slate-950 border border-slate-800 overflow-hidden"
-                >
-                  <button
-                    type="button"
-                    data-testid={`saved-query-${q.id}`}
-                    onClick={() => handleApplySavedQuery(q)}
-                    title={q.description || 'Apply saved filter preset'}
-                    className="px-2.5 py-1 text-slate-300 hover:text-emerald-300 hover:bg-slate-900 transition-colors"
-                  >
-                    {q.name}
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => handleDeleteSavedQuery(q.id, q.name)}
-                    aria-label={`Delete saved query ${q.name}`}
-                    className="px-1.5 py-1 text-slate-500 hover:text-rose-400 hover:bg-slate-900 border-l border-slate-800"
-                  >
-                    ×
-                  </button>
-                </div>
-              ))}
-              {showSaveQueryBox ? (
-                <div className="inline-flex items-center gap-1.5">
-                  <input
-                    type="text"
-                    data-testid="save-query-name-input"
-                    value={saveQueryName}
-                    onChange={(e) => setSaveQueryName(e.target.value)}
-                    onKeyDown={(e) => {
-                      if (e.key === 'Enter') {
-                        e.preventDefault();
-                        handleSaveCurrentQuery();
-                      }
-                    }}
-                    placeholder="Query name..."
-                    className="px-2.5 py-1 rounded-lg bg-slate-950 border border-emerald-500/40 text-xs text-slate-100 focus:outline-none w-40"
-                  />
-                  <button
-                    type="button"
-                    data-testid="confirm-save-query-btn"
-                    onClick={handleSaveCurrentQuery}
-                    className="px-2.5 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white font-semibold"
-                  >
-                    Save
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setShowSaveQueryBox(false)}
-                    className="px-2 py-1 rounded-lg bg-slate-800 text-slate-400 hover:text-slate-200"
-                  >
-                    Cancel
-                  </button>
-                </div>
-              ) : (
+              {advancedQuery.host.trim() && (
                 <button
                   type="button"
-                  data-testid="open-save-query-btn"
-                  onClick={() => setShowSaveQueryBox(true)}
-                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-slate-950 hover:bg-slate-800 border border-dashed border-slate-700 text-slate-300 transition-colors"
+                  onClick={() => setAdvancedQuery((prev) => ({ ...prev, host: '' }))}
+                  className="px-2 py-0.5 rounded bg-emerald-500/15 border border-emerald-500/30 text-emerald-300 font-mono"
                 >
-                  <Plus className="w-3 h-3 text-emerald-400" />
-                  Save Current Filter
+                  host: {advancedQuery.host.trim()} ×
                 </button>
               )}
-              {(searchQuery || severityFilter !== 'all' || facilityFilter !== 'all' || protocolFilter !== 'all' || deviceTypeFilter !== 'all' || hostFilter || alertsOnly || iocOnly) && (
+              {advancedQuery.regex.trim() && (
                 <button
                   type="button"
-                  onClick={() => {
-                    setSearchQuery('');
-                    setSeverityFilter('all');
-                    setFacilityFilter('all');
-                    setProtocolFilter('all');
-                    setDeviceTypeFilter('all');
-                    setHostFilter('');
-                    setAlertsOnly(false);
-                    setIocOnly(false);
-                  }}
-                  className="ml-auto text-slate-400 hover:text-slate-200 underline"
+                  onClick={() => setAdvancedQuery((prev) => ({ ...prev, regex: '' }))}
+                  className="px-2 py-0.5 rounded bg-emerald-500/15 border border-emerald-500/30 text-emerald-300 font-mono"
                 >
-                  Reset Filters
+                  {advancedQuery.regexNegate ? '!~' : '=~'} /{advancedQuery.regex.trim()}/{advancedQuery.regexCaseSensitive ? '' : 'i'} ×
                 </button>
               )}
             </div>
 
-            <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-slate-800/80 text-xs">
-              <div className="flex items-center gap-2 text-slate-400">
-                <span>
-                  Showing <strong className="text-slate-200">{events.length}</strong> of{' '}
-                  <strong className="text-slate-200">{totalEvents.toLocaleString()}</strong> matched events
-                </span>
-                {hostFilter && (
-                  <button
-                    type="button"
-                    onClick={() => setHostFilter('')}
-                    className="px-2 py-0.5 rounded bg-emerald-500/15 border border-emerald-500/30 text-emerald-300 font-mono"
-                  >
-                    host: {hostFilter} ×
-                  </button>
-                )}
-              </div>
-
-              <div className="flex flex-wrap items-center gap-2">
-                <button
-                  type="button"
-                  onClick={() => fetchEvents()}
-                  className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 transition-colors"
-                >
-                  <RefreshCw className={`w-3.5 h-3.5 ${loadingEvents ? 'animate-spin' : ''}`} />
-                  Refresh
-                </button>
-                <button
-                  type="button"
-                  onClick={() => handleExport('csv')}
-                  className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 transition-colors"
-                >
-                  <Download className="w-3.5 h-3.5" />
-                  Export CSV
-                </button>
-                <button
-                  type="button"
-                  onClick={() => handleExport('json')}
-                  className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 transition-colors"
-                >
-                  <Download className="w-3.5 h-3.5" />
-                  Export JSON
-                </button>
-                <button
-                  type="button"
-                  onClick={handleClearEvents}
-                  className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border transition-colors ${
-                    confirmClear
-                      ? 'bg-rose-600 border-rose-500 text-white font-semibold'
-                      : 'bg-slate-950 border-slate-800 text-slate-400 hover:text-rose-300 hover:border-rose-500/40'
-                  }`}
-                >
-                  <Trash2 className="w-3.5 h-3.5" />
-                  {confirmClear ? 'Click Again to Purge' : 'Clear Logs'}
-                </button>
-              </div>
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                onClick={() => fetchEvents()}
+                className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 transition-colors"
+              >
+                <RefreshCw className={`w-3.5 h-3.5 ${loadingEvents ? 'animate-spin' : ''}`} />
+                Refresh
+              </button>
+              <button
+                type="button"
+                onClick={() => handleExport('csv')}
+                className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 transition-colors"
+              >
+                <Download className="w-3.5 h-3.5" />
+                Export CSV
+              </button>
+              <button
+                type="button"
+                onClick={() => handleExport('json')}
+                className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 transition-colors"
+              >
+                <Download className="w-3.5 h-3.5" />
+                Export JSON
+              </button>
+              <button
+                type="button"
+                onClick={handleClearEvents}
+                className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border transition-colors ${
+                  confirmClear
+                    ? 'bg-rose-600 border-rose-500 text-white font-semibold'
+                    : 'bg-slate-950 border-slate-800 text-slate-400 hover:text-rose-300 hover:border-rose-500/40'
+                }`}
+              >
+                <Trash2 className="w-3.5 h-3.5" />
+                {confirmClear ? 'Click Again to Purge' : 'Clear Logs'}
+              </button>
             </div>
           </div>
 
@@ -2581,7 +2467,14 @@ add topics=system,error,critical,account action=netsec-siem`,
                                   </span>
                                 )}
                               </div>
-                              <div className="font-mono text-slate-200 break-words line-clamp-2">{evt.message}</div>
+                              <div className="font-mono text-slate-200 break-words line-clamp-2">
+                                {highlightRegexText(
+                                  evt.message,
+                                  advancedQuery.regex,
+                                  advancedQuery.regexCaseSensitive,
+                                  advancedQuery.regexNegate
+                                )}
+                              </div>
                             </td>
                           </tr>
 
@@ -2627,16 +2520,27 @@ add topics=system,error,critical,account action=netsec-siem`,
                                               type="button"
                                               onClick={(e) => {
                                                 e.stopPropagation();
-                                                if (onPivotTool) {
-                                                  onPivotTool('iocdb', ip);
-                                                }
+                                                inspectIp(ip, `Syslog event on ${evt.hostname} (${evt.appName})`);
                                               }}
-                                              title="Investigate IP in IOC Database"
+                                              title="Open Unified IP Quick-Inspect Drawer"
                                               className="inline-flex items-center gap-1 px-2 py-0.5 hover:bg-emerald-500/20 text-emerald-300 font-mono text-[11px]"
                                             >
+                                              <Crosshair className="w-2.5 h-2.5" />
                                               {ip}
-                                              {onPivotTool && <ExternalLink className="w-2.5 h-2.5" />}
                                             </button>
+                                            {onPivotTool && (
+                                              <button
+                                                type="button"
+                                                onClick={(e) => {
+                                                  e.stopPropagation();
+                                                  onPivotTool('iocdb', ip);
+                                                }}
+                                                title="Investigate IP in IOC Database"
+                                                className="px-1.5 py-0.5 hover:bg-emerald-500/20 text-emerald-300 border-l border-emerald-500/30"
+                                              >
+                                                <ExternalLink className="w-2.5 h-2.5" />
+                                              </button>
+                                            )}
                                             <button
                                               type="button"
                                               data-testid={`event-block-ip-${ip}`}
@@ -3008,19 +2912,31 @@ add topics=system,error,critical,account action=netsec-siem`,
                             Create Case
                           </button>
                           {/^(\d{1,3}\.){3}\d{1,3}$|^[0-9a-fA-F:]+:[0-9a-fA-F:]+$/.test(corr.entityKey) && (
-                            <button
-                              type="button"
-                              onClick={() =>
-                                setBlockTarget({
-                                  ip: corr.entityKey,
-                                  reason: `${corr.playbookName} (${corr.mitreTactic})`,
-                                })
-                              }
-                              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-rose-500/15 hover:bg-rose-500/25 border border-rose-500/35 text-rose-300 text-xs font-semibold"
-                            >
-                              <ShieldBan className="w-3.5 h-3.5" />
-                              Block IP
-                            </button>
+                            <>
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  inspectIp(corr.entityKey, `${corr.playbookName} (${corr.mitreTactic})`)
+                                }
+                                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-500/35 text-emerald-300 text-xs font-semibold"
+                              >
+                                <Crosshair className="w-3.5 h-3.5" />
+                                Inspect IP
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  setBlockTarget({
+                                    ip: corr.entityKey,
+                                    reason: `${corr.playbookName} (${corr.mitreTactic})`,
+                                  })
+                                }
+                                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-rose-500/15 hover:bg-rose-500/25 border border-rose-500/35 text-rose-300 text-xs font-semibold"
+                              >
+                                <ShieldBan className="w-3.5 h-3.5" />
+                                Block IP
+                              </button>
+                            </>
                           )}
                           {corr.status === 'open' && (
                             <button
@@ -3378,20 +3294,32 @@ add topics=system,error,critical,account action=netsec-siem`,
                         Create Case
                       </button>
                       {al.sourceIp && /^(\d{1,3}\.){3}\d{1,3}$|^[0-9a-fA-F:]+:[0-9a-fA-F:]+$/.test(al.sourceIp) && al.sourceIp !== '127.0.0.1' && (
-                        <button
-                          type="button"
-                          data-testid={`alert-block-ip-${al.id}`}
-                          onClick={() =>
-                            setBlockTarget({
-                              ip: al.sourceIp,
-                              reason: `${al.ruleName} on ${al.hostname}`,
-                            })
-                          }
-                          className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-rose-500/15 hover:bg-rose-500/25 border border-rose-500/35 text-rose-300 text-[11px] font-semibold"
-                        >
-                          <ShieldBan className="w-3 h-3" />
-                          Block {al.sourceIp}
-                        </button>
+                        <>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              inspectIp(al.sourceIp, `${al.ruleName} on ${al.hostname}`)
+                            }
+                            className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-500/35 text-emerald-300 text-[11px] font-semibold"
+                          >
+                            <Crosshair className="w-3 h-3" />
+                            Inspect
+                          </button>
+                          <button
+                            type="button"
+                            data-testid={`alert-block-ip-${al.id}`}
+                            onClick={() =>
+                              setBlockTarget({
+                                ip: al.sourceIp,
+                                reason: `${al.ruleName} on ${al.hostname}`,
+                              })
+                            }
+                            className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-rose-500/15 hover:bg-rose-500/25 border border-rose-500/35 text-rose-300 text-[11px] font-semibold"
+                          >
+                            <ShieldBan className="w-3 h-3" />
+                            Block {al.sourceIp}
+                          </button>
+                        </>
                       )}
                       <div className="flex items-center gap-1.5">
                         {al.status === 'open' && (
@@ -3995,7 +3923,7 @@ add topics=system,error,critical,account action=netsec-siem`,
                           <button
                             type="button"
                             onClick={() => {
-                              setHostFilter(src.hostname);
+                              setAdvancedQuery((prev) => ({ ...prev, host: src.hostname }));
                               setSubTab('logs');
                             }}
                             className="px-2.5 py-1 rounded bg-slate-800 hover:bg-emerald-600/20 border border-slate-700 hover:border-emerald-500/40 text-slate-200 hover:text-emerald-300 transition-colors"

@@ -264,16 +264,27 @@ export interface SyslogCollectorStatus {
   dbPath: string;
 }
 
+export type SyslogRegexField = "all" | "message" | "raw" | "hostname" | "app" | "ip";
+
 export interface SyslogQueryParams {
   limit?: number;
   offset?: number;
   search?: string;
+  regex?: string;
+  regexField?: SyslogRegexField;
+  regexCaseSensitive?: boolean;
+  regexNegate?: boolean;
   severity?: number | null;
   maxSeverity?: number | null;
+  severities?: number[];
+  fromMs?: number | null;
+  toMs?: number | null;
   facility?: string;
   protocol?: string;
   sourceHost?: string;
   deviceType?: string;
+  appName?: string;
+  action?: string;
   alertsOnly?: boolean;
   iocOnly?: boolean;
 }
@@ -2605,9 +2616,103 @@ export function getSyslogCollectorStatus(): SyslogCollectorStatus {
   };
 }
 
+const MAX_QUERY_REGEX_LEN = 250;
+const NESTED_QUANTIFIER_RE = /\([^)]*[+*][^)]*\)[+*?{]/;
+
+export function compileSafeQueryRegex(
+  pattern: string,
+  caseSensitive = false
+): { ok: true; regex: RegExp } | { ok: false; error: string } {
+  const trimmed = pattern.trim();
+  if (!trimmed) return { ok: false, error: "Empty regex pattern." };
+  if (trimmed.length > MAX_QUERY_REGEX_LEN) {
+    return { ok: false, error: `Regex pattern exceeds maximum length of ${MAX_QUERY_REGEX_LEN} characters.` };
+  }
+  if (NESTED_QUANTIFIER_RE.test(trimmed)) {
+    return {
+      ok: false,
+      error: "Unsafe nested quantifier detected in regex pattern (e.g. (a+)+). Simplify the expression.",
+    };
+  }
+  try {
+    return { ok: true, regex: new RegExp(trimmed, caseSensitive ? "" : "i") };
+  } catch (err: any) {
+    return { ok: false, error: err?.message || "Invalid regular expression syntax." };
+  }
+}
+
+function getRegexTargetText(row: any, field: SyslogRegexField): string {
+  switch (field) {
+    case "message":
+      return String(row.message || "");
+    case "raw":
+      return String(row.raw_message || "");
+    case "hostname":
+      return String(row.hostname || "");
+    case "app":
+      return String(row.app_name || "");
+    case "ip":
+      return [row.source_ip, row.src_ip, row.dst_ip, row.extracted_ips].filter(Boolean).join(" ");
+    case "all":
+    default:
+      return [
+        row.message,
+        row.hostname,
+        row.app_name,
+        row.source_ip,
+        row.src_ip,
+        row.dst_ip,
+        row.vendor,
+        row.matched_rule_name,
+        row.raw_message,
+      ]
+        .filter(Boolean)
+        .join(" ");
+  }
+}
+
+function buildHistogramBuckets(
+  rows: Array<{ received_at_ms: number; alert_severity?: string | null }>,
+  fromMs?: number | null,
+  toMs?: number | null,
+  bucketCount = 24
+): Array<{ startMs: number; endMs: number; count: number; alertCount: number }> {
+  if (rows.length === 0) return [];
+  let minMs = typeof fromMs === "number" && Number.isFinite(fromMs) ? fromMs : Number.POSITIVE_INFINITY;
+  let maxMs = typeof toMs === "number" && Number.isFinite(toMs) ? toMs : Number.NEGATIVE_INFINITY;
+  for (const r of rows) {
+    const t = Number(r.received_at_ms) || 0;
+    if (t > 0) {
+      if (!(typeof fromMs === "number" && Number.isFinite(fromMs)) && t < minMs) minMs = t;
+      if (!(typeof toMs === "number" && Number.isFinite(toMs)) && t > maxMs) maxMs = t;
+    }
+  }
+  if (!Number.isFinite(minMs) || !Number.isFinite(maxMs)) return [];
+  if (maxMs <= minMs) {
+    minMs = maxMs - 60_000;
+  }
+  const span = Math.max(maxMs - minMs, 1000);
+  const step = span / bucketCount;
+  const buckets = Array.from({ length: bucketCount }, (_, i) => ({
+    startMs: Math.round(minMs + i * step),
+    endMs: Math.round(minMs + (i + 1) * step),
+    count: 0,
+    alertCount: 0,
+  }));
+
+  for (const r of rows) {
+    const t = Number(r.received_at_ms) || 0;
+    const idx = Math.min(bucketCount - 1, Math.max(0, Math.floor((t - minMs) / step)));
+    buckets[idx].count += 1;
+    if (r.alert_severity) buckets[idx].alertCount += 1;
+  }
+  return buckets;
+}
+
 export function querySyslogEvents(params: SyslogQueryParams = {}): {
   events: SyslogEventRecord[];
   total: number;
+  histogram: Array<{ startMs: number; endMs: number; count: number; alertCount: number }>;
   analytics: {
     bySeverity: Array<{ severity: number; name: string; count: number }>;
     byFacility: Array<{ facility: string; count: number }>;
@@ -2637,12 +2742,35 @@ export function querySyslogEvents(params: SyslogQueryParams = {}): {
     bindValues.push(q, q, q, q, q, q, q, q, q);
   }
 
-  if (params.severity !== undefined && params.severity !== null && Number.isInteger(params.severity)) {
+  const validSeverities = Array.isArray(params.severities)
+    ? Array.from(
+        new Set(
+          params.severities
+            .map((s) => Number(s))
+            .filter((s) => Number.isInteger(s) && s >= 0 && s <= 7)
+        )
+      )
+    : [];
+
+  if (validSeverities.length > 0 && validSeverities.length < 8) {
+    whereClauses.push(`severity IN (${validSeverities.map(() => "?").join(", ")})`);
+    bindValues.push(...validSeverities);
+  } else if (params.severity !== undefined && params.severity !== null && Number.isInteger(params.severity)) {
     whereClauses.push("severity = ?");
     bindValues.push(params.severity);
   } else if (params.maxSeverity !== undefined && params.maxSeverity !== null && Number.isInteger(params.maxSeverity)) {
     whereClauses.push("severity <= ?");
     bindValues.push(params.maxSeverity);
+  }
+
+  if (typeof params.fromMs === "number" && Number.isFinite(params.fromMs) && params.fromMs > 0) {
+    whereClauses.push("received_at_ms >= ?");
+    bindValues.push(Math.floor(params.fromMs));
+  }
+
+  if (typeof params.toMs === "number" && Number.isFinite(params.toMs) && params.toMs > 0) {
+    whereClauses.push("received_at_ms <= ?");
+    bindValues.push(Math.floor(params.toMs));
   }
 
   if (params.facility && params.facility.trim() && params.facility !== "all") {
@@ -2656,8 +2784,20 @@ export function querySyslogEvents(params: SyslogQueryParams = {}): {
   }
 
   if (params.sourceHost && params.sourceHost.trim()) {
-    whereClauses.push("(hostname = ? OR source_ip = ?)");
-    bindValues.push(params.sourceHost.trim(), params.sourceHost.trim());
+    const hostVal = params.sourceHost.trim();
+    const hostLike = `%${hostVal}%`;
+    whereClauses.push("(hostname LIKE ? OR source_ip LIKE ? OR src_ip LIKE ? OR dst_ip LIKE ?)");
+    bindValues.push(hostLike, hostLike, hostLike, hostLike);
+  }
+
+  if (params.appName && params.appName.trim()) {
+    whereClauses.push("app_name LIKE ?");
+    bindValues.push(`%${params.appName.trim()}%`);
+  }
+
+  if (params.action && params.action.trim() && params.action !== "all") {
+    whereClauses.push("action = ?");
+    bindValues.push(params.action.trim().toLowerCase());
   }
 
   if (params.deviceType && params.deviceType.trim() && params.deviceType !== "all") {
@@ -2673,17 +2813,57 @@ export function querySyslogEvents(params: SyslogQueryParams = {}): {
     whereClauses.push("ioc_match_json IS NOT NULL AND ioc_match_json != ''");
   }
 
+  const regexPattern = typeof params.regex === "string" ? params.regex.trim() : "";
+  let compiledRegex: RegExp | null = null;
+  if (regexPattern) {
+    const compiled = compileSafeQueryRegex(regexPattern, Boolean(params.regexCaseSensitive));
+    if (compiled.ok === false) {
+      throw new Error(`Invalid regex: ${compiled.error}`);
+    }
+    compiledRegex = compiled.regex;
+  }
+  const regexField: SyslogRegexField = params.regexField || "all";
+  const regexNegate = Boolean(params.regexNegate);
+
   const whereSql = whereClauses.length > 0 ? `WHERE ${whereClauses.join(" AND ")}` : "";
   const limit = Math.min(Math.max(Number(params.limit) || 150, 1), 1000);
   const offset = Math.max(Number(params.offset) || 0, 0);
 
-  const totalRow = db
-    .prepare(`SELECT COUNT(*) as c FROM syslog_events ${whereSql}`)
-    .get(...bindValues) as { c: number };
+  let rows: any[] = [];
+  let total = 0;
+  let histogramSourceRows: Array<{ received_at_ms: number; alert_severity?: string | null }> = [];
 
-  const rows = db
-    .prepare(`SELECT * FROM syslog_events ${whereSql} ORDER BY id DESC LIMIT ? OFFSET ?`)
-    .all(...bindValues, limit, offset);
+  if (compiledRegex) {
+    // Bounded scan of most recent matching SQL rows to evaluate regex safely
+    const candidateRows = db
+      .prepare(`SELECT * FROM syslog_events ${whereSql} ORDER BY id DESC LIMIT 5000`)
+      .all(...bindValues) as any[];
+    const matchedRows = candidateRows.filter((row) => {
+      const targetText = getRegexTargetText(row, regexField);
+      const isMatch = compiledRegex!.test(targetText);
+      return regexNegate ? !isMatch : isMatch;
+    });
+    total = matchedRows.length;
+    rows = matchedRows.slice(offset, offset + limit);
+    histogramSourceRows = matchedRows;
+  } else {
+    const totalRow = db
+      .prepare(`SELECT COUNT(*) as c FROM syslog_events ${whereSql}`)
+      .get(...bindValues) as { c: number };
+    total = totalRow.c;
+
+    rows = db
+      .prepare(`SELECT * FROM syslog_events ${whereSql} ORDER BY id DESC LIMIT ? OFFSET ?`)
+      .all(...bindValues, limit, offset);
+
+    histogramSourceRows = db
+      .prepare(
+        `SELECT received_at_ms, alert_severity FROM syslog_events ${whereSql} ORDER BY id DESC LIMIT 2000`
+      )
+      .all(...bindValues) as Array<{ received_at_ms: number; alert_severity?: string | null }>;
+  }
+
+  const histogram = buildHistogramBuckets(histogramSourceRows, params.fromMs, params.toMs, 24);
 
   const sevRows = db
     .prepare(
@@ -2734,7 +2914,8 @@ export function querySyslogEvents(params: SyslogQueryParams = {}): {
 
   return {
     events: rows.map(mapRowToEvent),
-    total: totalRow.c,
+    total,
+    histogram,
     analytics: {
       bySeverity: sevRows,
       byFacility: facRows,

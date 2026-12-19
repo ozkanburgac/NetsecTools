@@ -316,13 +316,15 @@ export function SecurityMonitorProvider({
       ? saved.panelOrder.filter((id): id is SecMonPanelId => validIds.has(id))
       : [];
     const missing = SECMON_PANELS.map((p) => p.id).filter((id) => !savedOrder.includes(id));
+    const prepended = missing.filter((id) => id === 'asset_monitor');
+    const appended = missing.filter((id) => id !== 'asset_monitor');
     const hidden = Array.isArray(saved.hiddenPanels)
       ? saved.hiddenPanels.filter((id): id is SecMonPanelId => validIds.has(id))
       : [];
     return {
       ...DEFAULT_SECMON_UI_CONFIG,
       ...saved,
-      panelOrder: [...savedOrder, ...missing],
+      panelOrder: [...prepended, ...savedOrder, ...appended],
       hiddenPanels: hidden,
     };
   });
