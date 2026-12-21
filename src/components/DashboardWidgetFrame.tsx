@@ -1,5 +1,6 @@
 import React, { useRef } from 'react';
-import { GripVertical, ArrowUp, ArrowDown, EyeOff } from 'lucide-react';
+import { GripVertical, ArrowUp, ArrowDown, EyeOff, Columns2, Maximize2 } from 'lucide-react';
+import type { WidgetSpanMode } from '../hooks/useWorkspaceNavigation';
 
 export function reorderIdList(
   list: string[],
@@ -29,6 +30,9 @@ interface DashboardWidgetFrameProps {
   isCompactReorder: boolean;
   isDragging: boolean;
   dropPosition: 'before' | 'after' | null;
+  spanMode?: WidgetSpanMode;
+  showSpanToggle?: boolean;
+  onToggleSpan?: (widgetId: string) => void;
   onDragStart: (widgetId: string, e: React.DragEvent<HTMLDivElement>) => void;
   onDragOver: (widgetId: string, e: React.DragEvent<HTMLDivElement>) => void;
   onDragLeave: (widgetId: string, e: React.DragEvent<HTMLDivElement>) => void;
@@ -50,6 +54,9 @@ export default function DashboardWidgetFrame({
   isCompactReorder,
   isDragging,
   dropPosition,
+  spanMode = 'full',
+  showSpanToggle = false,
+  onToggleSpan,
   onDragStart,
   onDragOver,
   onDragLeave,
@@ -90,7 +97,13 @@ export default function DashboardWidgetFrame({
         disarmDrag();
         onDragEnd();
       }}
-      className={`relative rounded-2xl transition-all duration-150 ${
+      className={`relative rounded-xl transition-all duration-150 ${
+        !isCompactReorder && showSpanToggle
+          ? spanMode === 'half'
+            ? 'xl:col-span-6'
+            : 'xl:col-span-12'
+          : 'xl:col-span-12'
+      } ${
         isDragging
           ? 'opacity-45 scale-[0.99] ring-2 ring-emerald-500/70'
           : dropPosition
@@ -101,33 +114,34 @@ export default function DashboardWidgetFrame({
       {dropPosition === 'before' && (
         <div
           aria-hidden="true"
-          className="absolute -top-3.5 left-2 right-2 h-1 rounded-full bg-emerald-500 shadow-[0_0_12px_rgba(16,185,129,0.75)] z-30 pointer-events-none"
+          className="absolute -top-3 left-2 right-2 h-0.5 rounded-full bg-emerald-500 z-30 pointer-events-none"
         />
       )}
 
       {isCompactReorder ? (
         <div
           onMouseDown={armDrag}
-          className="group bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 hover:border-emerald-500/60 rounded-2xl p-4 flex items-center justify-between gap-4 cursor-grab active:cursor-grabbing shadow-sm"
+          className="group bg-white dark:bg-[#11161f] border border-slate-200 dark:border-slate-800 hover:border-emerald-500/50 rounded-xl p-4 flex items-center justify-between gap-4 cursor-grab active:cursor-grabbing"
         >
           <div className="flex items-center gap-3 min-w-0">
-            <div className="p-2 rounded-xl bg-emerald-500/10 text-emerald-500 shrink-0">
-              <GripVertical size={18} />
+            <div className="p-2 rounded-lg bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 shrink-0">
+              <GripVertical size={17} />
             </div>
             <div className="min-w-0">
               <div className="flex items-center gap-2 flex-wrap">
-                <span className="text-[10px] font-mono font-bold px-1.5 py-0.5 rounded bg-zinc-100 dark:bg-zinc-800 text-zinc-500">
-                  #{index + 1}
+                <span className="text-xs font-mono tabular-nums text-slate-400">
+                  {String(index + 1).padStart(2, '0')}
                 </span>
-                <span className="font-semibold text-sm text-zinc-900 dark:text-zinc-100 truncate">
+                <span className="font-semibold text-sm text-slate-900 dark:text-slate-100 truncate">
                   {title}
                 </span>
-                <span className="text-[10px] font-semibold uppercase tracking-wider px-2 py-0.5 rounded bg-zinc-100 dark:bg-zinc-800 text-zinc-500 dark:text-zinc-400">
+                <span className="text-slate-300 dark:text-slate-700" aria-hidden="true">·</span>
+                <span className="text-xs text-slate-500 dark:text-slate-400">
                   {category}
                 </span>
               </div>
               {description && (
-                <p className="text-xs text-zinc-500 dark:text-zinc-400 truncate mt-0.5">
+                <p className="text-xs text-slate-500 dark:text-slate-400 truncate mt-0.5">
                   {description}
                 </p>
               )}
@@ -138,13 +152,23 @@ export default function DashboardWidgetFrame({
             onMouseDown={(e) => e.stopPropagation()}
             className="flex items-center gap-1 shrink-0"
           >
+            {showSpanToggle && onToggleSpan && (
+              <button
+                type="button"
+                onClick={() => onToggleSpan(widgetId)}
+                title={spanMode === 'full' ? 'Switch to half width' : 'Expand to full width'}
+                className="px-2 py-1 rounded-md text-[11px] font-medium text-slate-500 dark:text-slate-400 hover:text-emerald-600 dark:hover:text-emerald-400 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors whitespace-nowrap"
+              >
+                {spanMode === 'full' ? 'Full' : 'Half'}
+              </button>
+            )}
             <button
               type="button"
               onClick={() => onMoveUp(widgetId)}
               disabled={index === 0}
               title="Move widget up"
               aria-label={`Move ${title} up`}
-              className="p-1.5 rounded-lg text-zinc-400 hover:text-emerald-500 hover:bg-zinc-100 dark:hover:bg-zinc-800 disabled:opacity-30 disabled:pointer-events-none transition-colors"
+              className="p-1.5 rounded-lg text-slate-400 hover:text-emerald-600 dark:hover:text-emerald-400 hover:bg-slate-100 dark:hover:bg-slate-800 disabled:opacity-30 disabled:pointer-events-none transition-colors"
             >
               <ArrowUp size={15} />
             </button>
@@ -154,7 +178,7 @@ export default function DashboardWidgetFrame({
               disabled={index === total - 1}
               title="Move widget down"
               aria-label={`Move ${title} down`}
-              className="p-1.5 rounded-lg text-zinc-400 hover:text-emerald-500 hover:bg-zinc-100 dark:hover:bg-zinc-800 disabled:opacity-30 disabled:pointer-events-none transition-colors"
+              className="p-1.5 rounded-lg text-slate-400 hover:text-emerald-600 dark:hover:text-emerald-400 hover:bg-slate-100 dark:hover:bg-slate-800 disabled:opacity-30 disabled:pointer-events-none transition-colors"
             >
               <ArrowDown size={15} />
             </button>
@@ -163,36 +187,34 @@ export default function DashboardWidgetFrame({
               onClick={() => onHide(widgetId)}
               title="Hide widget from dashboard"
               aria-label={`Hide ${title}`}
-              className="p-1.5 rounded-lg text-zinc-400 hover:text-red-500 hover:bg-red-500/10 transition-colors"
+              className="p-1.5 rounded-lg text-slate-400 hover:text-red-500 hover:bg-red-500/10 transition-colors"
             >
               <EyeOff size={15} />
             </button>
           </div>
         </div>
       ) : (
-        <div className="space-y-2">
+        <div className="space-y-2 h-full flex flex-col">
           <div
             onMouseDown={armDrag}
             onMouseUp={disarmDrag}
             title="Drag to reorder dashboard widget"
-            className="group/handle flex items-center justify-between gap-3 px-3.5 py-2 rounded-xl bg-white/80 dark:bg-zinc-900/80 border border-zinc-200 dark:border-zinc-800/90 hover:border-emerald-500/40 cursor-grab active:cursor-grabbing select-none transition-colors"
+            className="group/handle flex items-center justify-between gap-3 px-3.5 py-2 rounded-xl bg-white dark:bg-[#11161f] border border-slate-200/90 dark:border-slate-800/90 hover:border-emerald-500/40 cursor-grab active:cursor-grabbing select-none transition-colors"
           >
-            <div className="flex items-center gap-2.5 min-w-0">
+            <div className="flex items-center gap-2 min-w-0">
               <GripVertical
-                size={15}
-                className="text-zinc-400 group-hover/handle:text-emerald-500 shrink-0 transition-colors"
+                size={14}
+                className="text-slate-400 group-hover/handle:text-emerald-500 shrink-0 transition-colors"
               />
-              <span className="text-[10px] font-mono font-bold px-1.5 py-0.5 rounded bg-zinc-100 dark:bg-zinc-800 text-zinc-500 shrink-0">
-                #{index + 1}
+              <span className="text-[11px] font-mono tabular-nums text-slate-400 shrink-0">
+                {String(index + 1).padStart(2, '0')}
               </span>
-              <span className="text-xs font-semibold text-zinc-700 dark:text-zinc-200 truncate">
+              <span className="text-xs font-semibold text-slate-800 dark:text-slate-200 truncate">
                 {title}
               </span>
-              <span className="hidden sm:inline-block text-[10px] font-medium px-2 py-0.5 rounded bg-zinc-100 dark:bg-zinc-800 text-zinc-500 dark:text-zinc-400 shrink-0">
+              <span className="hidden sm:inline text-slate-300 dark:text-slate-700" aria-hidden="true">·</span>
+              <span className="hidden sm:inline text-xs text-slate-500 dark:text-slate-400 truncate">
                 {category}
-              </span>
-              <span className="hidden md:inline-block text-[10px] text-zinc-400 opacity-0 group-hover/handle:opacity-100 transition-opacity">
-                Drag handle to reorder
               </span>
             </div>
 
@@ -200,13 +222,25 @@ export default function DashboardWidgetFrame({
               onMouseDown={(e) => e.stopPropagation()}
               className="flex items-center gap-1 shrink-0"
             >
+              {showSpanToggle && onToggleSpan && (
+                <button
+                  type="button"
+                  onClick={() => onToggleSpan(widgetId)}
+                  title={spanMode === 'full' ? 'Use half-width column' : 'Expand to full row width'}
+                  aria-label={`Toggle width for ${title}`}
+                  className="hidden xl:inline-flex items-center gap-1 px-2 py-1 rounded-md text-[11px] font-medium text-slate-500 dark:text-slate-400 hover:text-emerald-600 dark:hover:text-emerald-400 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors whitespace-nowrap"
+                >
+                  {spanMode === 'full' ? <Columns2 size={12} /> : <Maximize2 size={12} />}
+                  <span>{spanMode === 'full' ? 'Half' : 'Full'}</span>
+                </button>
+              )}
               <button
                 type="button"
                 onClick={() => onMoveUp(widgetId)}
                 disabled={index === 0}
                 title="Move widget up"
                 aria-label={`Move ${title} up`}
-                className="p-1 rounded-md text-zinc-400 hover:text-emerald-500 hover:bg-zinc-100 dark:hover:bg-zinc-800 disabled:opacity-30 disabled:pointer-events-none transition-colors"
+                className="p-1 rounded-md text-slate-400 hover:text-emerald-600 dark:hover:text-emerald-400 hover:bg-slate-100 dark:hover:bg-slate-800 disabled:opacity-30 disabled:pointer-events-none transition-colors"
               >
                 <ArrowUp size={13} />
               </button>
@@ -216,7 +250,7 @@ export default function DashboardWidgetFrame({
                 disabled={index === total - 1}
                 title="Move widget down"
                 aria-label={`Move ${title} down`}
-                className="p-1 rounded-md text-zinc-400 hover:text-emerald-500 hover:bg-zinc-100 dark:hover:bg-zinc-800 disabled:opacity-30 disabled:pointer-events-none transition-colors"
+                className="p-1 rounded-md text-slate-400 hover:text-emerald-600 dark:hover:text-emerald-400 hover:bg-slate-100 dark:hover:bg-slate-800 disabled:opacity-30 disabled:pointer-events-none transition-colors"
               >
                 <ArrowDown size={13} />
               </button>
@@ -225,21 +259,21 @@ export default function DashboardWidgetFrame({
                 onClick={() => onHide(widgetId)}
                 title="Hide widget from dashboard"
                 aria-label={`Hide ${title}`}
-                className="p-1 rounded-md text-zinc-400 hover:text-red-500 hover:bg-red-500/10 transition-colors"
+                className="p-1 rounded-md text-slate-400 hover:text-red-500 hover:bg-red-500/10 transition-colors"
               >
                 <EyeOff size={13} />
               </button>
             </div>
           </div>
 
-          <div>{children}</div>
+          <div className="flex-1 min-w-0">{children}</div>
         </div>
       )}
 
       {dropPosition === 'after' && (
         <div
           aria-hidden="true"
-          className="absolute -bottom-3.5 left-2 right-2 h-1 rounded-full bg-emerald-500 shadow-[0_0_12px_rgba(16,185,129,0.75)] z-30 pointer-events-none"
+          className="absolute -bottom-3 left-2 right-2 h-0.5 rounded-full bg-emerald-500 z-30 pointer-events-none"
         />
       )}
     </div>

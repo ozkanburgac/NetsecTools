@@ -1,5 +1,36 @@
 import React, { useState, useEffect, useMemo } from 'react';
-import { Shield, Activity, Globe, Search, Server, Database, Terminal, Wrench, Calculator, ShieldCheck, Key, LayoutDashboard, ArrowRight, Sun, Moon, Settings as SettingsIcon, Mail, Fingerprint as FingerprintIcon, ShieldAlert, Radar, FileText, Sliders, ArrowUpDown, Check, RotateCcw, GripVertical, MapPin, Radio, Briefcase, Lock, Unlock, Zap, Crosshair } from 'lucide-react';
+import {
+  Activity,
+  Globe,
+  Search,
+  Server,
+  Database,
+  Terminal,
+  Wrench,
+  Calculator,
+  ShieldCheck,
+  Key,
+  LayoutDashboard,
+  ArrowRight,
+  Settings as SettingsIcon,
+  Mail,
+  Fingerprint as FingerprintIcon,
+  ShieldAlert,
+  Radar,
+  FileText,
+  Sliders,
+  ArrowUpDown,
+  Check,
+  RotateCcw,
+  GripVertical,
+  MapPin,
+  Radio,
+  Briefcase,
+  Zap,
+  Columns2,
+  Maximize2,
+  Minimize2,
+} from 'lucide-react';
 import { clsx } from 'clsx';
 import { twMerge } from 'tailwind-merge';
 
@@ -27,7 +58,6 @@ import ThreatIntelligence from './components/ThreatIntelligence';
 import OsintHub from './components/OsintHub';
 import GlobalThreatOriginMap from './components/GlobalThreatOriginMap';
 import SecurityReportGenerator from './components/SecurityReportGenerator';
-import GlobalHeaderSearch from './components/GlobalHeaderSearch';
 import SecurityMonitoringService from './components/SecurityMonitoringService';
 import ThreatHistoryView from './components/ThreatHistoryView';
 import MetaDefenderSandbox from './components/MetaDefenderSandbox';
@@ -48,6 +78,16 @@ import DashboardQuickActions, {
 } from './components/DashboardQuickActions';
 import DashboardCustomizer, { ALL_DASHBOARD_WIDGETS } from './components/DashboardCustomizer';
 import DashboardWidgetFrame, { reorderIdList } from './components/DashboardWidgetFrame';
+import {
+  WorkspaceSidebar,
+  WorkspaceTopBar,
+  TopNavRibbon,
+  type NavTabDefinition,
+} from './components/WorkspaceNavigation';
+import {
+  useWorkspaceNavigation,
+  type WorkspacePreset,
+} from './hooks/useWorkspaceNavigation';
 import { SecurityMonitorProvider, useSecurityMonitor } from './context/SecurityMonitorContext';
 import { SocAuthProvider, useSocAuth } from './context/SocAuthContext';
 import { IpInspectProvider, useIpInspect } from './context/IpInspectContext';
@@ -102,8 +142,17 @@ function AppContent({
   const [coreToolsOrder, setCoreToolsOrder] = useState<string[]>([]);
 
   const [isCustomizerOpen, setIsCustomizerOpen] = useState(false);
+  const [customizerSection, setCustomizerSection] = useState<'layout' | 'menu' | 'widgets'>('menu');
+  const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [quickActionPanel, setQuickActionPanel] = useState<QuickActionPanelData | null>(null);
   const [pendingSandboxPayload, setPendingSandboxPayload] = useState<IncomingSandboxPayload | null>(null);
+
+  const workspaceNav = useWorkspaceNavigation();
+
+  const openCustomizer = (section: 'layout' | 'menu' | 'widgets' = 'menu') => {
+    setCustomizerSection(section);
+    setIsCustomizerOpen(true);
+  };
 
   const navigateToSecmonSection = (section: 'asset_monitor' | 'ports' | 'alerts') => {
     setSecmonActiveSection(section);
@@ -407,28 +456,24 @@ function AppContent({
     { id: 'settings', name: 'Settings', category: 'Utilities & System', icon: SettingsIcon },
   ];
 
-  const categories = [
-    'Overview & SIEM',
-    'Security Monitoring Service',
-    'CDR & Sandbox',
-    'Vulnerability & Auditing',
-    'Intelligence & Recon',
-    'Network Diagnostics',
-    'Utilities & System'
-  ];
+  const resolvedTabs: NavTabDefinition[] = tabs.map((t) => ({
+    ...t,
+    defaultCategory: t.category,
+    category: workspaceNav.tabCategoryOverrides[t.id] || t.category,
+  }));
 
   const coreTools = [
     { id: 'metadefender', name: 'CDR & Sandbox (MetaDefender)', desc: 'Content Disarm & Reconstruction, 30+ Multi-AV engine scanning.', icon: ShieldCheck, color: 'text-emerald-500', bg: 'bg-emerald-500/10' },
-    { id: 'osint', name: 'OSINT Intelligence Hub', desc: 'Perform multi-entity queries for IPs, domains, emails, usernames, and hashes.', icon: Radar, color: 'text-cyan-400', bg: 'bg-cyan-400/10' },
-    { id: 'ipcalc', name: 'IP Calculator', desc: 'Calculate subnets, masks, and host ranges.', icon: Calculator, color: 'text-blue-400', bg: 'bg-blue-400/10' },
-    { id: 'nmap', name: 'Nmap Scanner', desc: 'Perform advanced network discovery and security auditing.', icon: Terminal, color: 'text-emerald-600 dark:text-emerald-400', bg: 'bg-emerald-400/10' },
-    { id: 'zmap', name: 'ZMap Scanner', desc: 'Fast single-port network scanner for Internet-wide surveys.', icon: Globe, color: 'text-indigo-400', bg: 'bg-indigo-400/10' },
-    { id: 'webanalysis', name: 'Web Analysis', desc: 'Analyze security headers, SSL certs, and subdomains.', icon: ShieldCheck, color: 'text-purple-400', bg: 'bg-purple-400/10' },
-    { id: 'pcap', name: 'PCAP Analyzer', desc: 'Analyze network traffic captures for security findings.', icon: Activity, color: 'text-red-400', bg: 'bg-red-400/10' },
-    { id: 'password', name: 'Password Generator', desc: 'Generate cryptographically secure passwords.', icon: Key, color: 'text-amber-400', bg: 'bg-amber-400/10' },
+    { id: 'osint', name: 'OSINT Intelligence Hub', desc: 'Perform multi-entity queries for IPs, domains, emails, usernames, and hashes.', icon: Radar, color: 'text-cyan-500', bg: 'bg-cyan-500/10' },
+    { id: 'ipcalc', name: 'IP Calculator', desc: 'Calculate subnets, masks, and host ranges.', icon: Calculator, color: 'text-blue-500', bg: 'bg-blue-500/10' },
+    { id: 'nmap', name: 'Nmap Scanner', desc: 'Perform advanced network discovery and security auditing.', icon: Terminal, color: 'text-emerald-600 dark:text-emerald-400', bg: 'bg-emerald-500/10' },
+    { id: 'zmap', name: 'ZMap Scanner', desc: 'Fast single-port network scanner for Internet-wide surveys.', icon: Globe, color: 'text-indigo-500', bg: 'bg-indigo-500/10' },
+    { id: 'webanalysis', name: 'Web Analysis', desc: 'Analyze security headers, SSL certs, and subdomains.', icon: ShieldCheck, color: 'text-violet-500', bg: 'bg-violet-500/10' },
+    { id: 'pcap', name: 'PCAP Analyzer', desc: 'Analyze network traffic captures for security findings.', icon: Activity, color: 'text-rose-500', bg: 'bg-rose-500/10' },
+    { id: 'password', name: 'Password Generator', desc: 'Generate cryptographically secure passwords.', icon: Key, color: 'text-amber-500', bg: 'bg-amber-500/10' },
   ];
 
-  const filteredTabs = [...tabs]
+  const filteredTabs = [...resolvedTabs]
     .filter(t => enabledTabIds.includes(t.id) || t.id === 'dashboard')
     .sort((a, b) => {
       if (tabOrder.length === 0) return 0;
@@ -438,6 +483,42 @@ function AppContent({
       const posB = indexB === -1 ? 999 : indexB;
       return posA - posB;
     });
+
+  const handleReorderNavTab = (draggedId: string, targetId: string) => {
+    if (draggedId === targetId) return;
+    const baseIds = tabOrder.length > 0 ? tabOrder : tabs.map((t) => t.id);
+    const fullIds = [
+      ...baseIds.filter((id) => tabs.some((t) => t.id === id)),
+      ...tabs.map((t) => t.id).filter((id) => !baseIds.includes(id)),
+    ];
+    const fromIdx = fullIds.indexOf(draggedId);
+    const toIdx = fullIds.indexOf(targetId);
+    if (fromIdx === -1 || toIdx === -1) return;
+    const next = [...fullIds];
+    const [moved] = next.splice(fromIdx, 1);
+    next.splice(toIdx, 0, moved);
+    setTabOrder(next);
+    localStorage.setItem('tabOrder', JSON.stringify(next));
+  };
+
+  const handleApplyWorkspacePreset = (preset: WorkspacePreset) => {
+    setEnabledTabIds(preset.enabledTabIds);
+    localStorage.setItem('netsec_enabled_tabs', JSON.stringify(preset.enabledTabIds));
+    workspaceNav.setPinnedTabIds(preset.pinnedTabIds);
+    workspaceNav.setNavLayout(preset.navLayout);
+    workspaceNav.setCanvasWidth(preset.canvasWidth);
+    workspaceNav.setDashboardGrid(preset.dashboardGrid);
+    if (!preset.enabledTabIds.includes(activeTab)) {
+      setActiveTab('dashboard');
+    }
+  };
+
+  const handleSelectNavTab = (tabId: string) => {
+    if (tabId === 'dashboard') {
+      markDashboardEventsSeen();
+    }
+    setActiveTab(tabId);
+  };
 
   const sortedCoreTools = [...coreTools].sort((a, b) => {
     if (coreToolsOrder.length === 0) return 0;
@@ -589,7 +670,7 @@ function AppContent({
         return <ThreatHistoryView />;
       case 'coretools':
         return (
-          <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
+          <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-4 gap-4">
             {sortedCoreTools.map((tool) => {
               const Icon = tool.icon;
               const isCardDragging = draggedCoreToolId === tool.id;
@@ -644,28 +725,30 @@ function AppContent({
                     }
                   }}
                   className={cn(
-                    "group bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 p-6 rounded-2xl hover:border-emerald-500/50 transition-all duration-200 text-left relative overflow-hidden cursor-pointer",
+                    "group bg-white dark:bg-[#11161f] border border-slate-200/90 dark:border-slate-800/90 p-5 rounded-xl hover:border-emerald-500/50 transition-colors duration-150 text-left relative cursor-pointer flex flex-col justify-between gap-3",
                     isCardDragging && "opacity-45 ring-2 ring-emerald-500 scale-[0.98]",
                     isCardDropTarget && "border-emerald-500 ring-2 ring-emerald-500/40 bg-emerald-500/5"
                   )}
                 >
                   <div
                     title="Drag card to reorder shortcut"
-                    className="absolute top-3 right-3 p-1 rounded-md text-zinc-400 opacity-50 group-hover:opacity-100 hover:text-emerald-500 cursor-grab active:cursor-grabbing"
+                    className="absolute top-3 right-3 p-1 rounded-md text-slate-400 opacity-0 group-hover:opacity-100 hover:text-emerald-500 cursor-grab active:cursor-grabbing transition-opacity"
                     onClick={(e) => e.stopPropagation()}
                   >
                     <GripVertical size={14} />
                   </div>
-                  <div className="flex items-start gap-4 pr-6">
-                    <div className={cn("p-3 rounded-xl transition-colors duration-300", tool.bg)}>
-                      <Icon size={24} className={tool.color} />
+                  <div className="flex items-start gap-3.5 pr-5">
+                    <div className={cn("p-2.5 rounded-lg shrink-0", tool.bg)}>
+                      <Icon size={20} className={tool.color} />
                     </div>
-                    <div className="flex-1">
-                      <h4 className="font-semibold text-base mb-1 group-hover:text-emerald-600 dark:group-hover:text-emerald-400 transition-colors flex items-center justify-between">
-                        {tool.name}
-                        <ArrowRight size={18} className="opacity-0 group-hover:opacity-100 transition-opacity transform group-hover:translate-x-1" />
+                    <div className="flex-1 min-w-0">
+                      <h4 className="font-semibold text-sm text-slate-900 dark:text-slate-100 group-hover:text-emerald-600 dark:group-hover:text-emerald-400 transition-colors flex items-center justify-between gap-1">
+                        <span className="truncate">{tool.name}</span>
+                        <ArrowRight size={15} className="shrink-0 opacity-0 group-hover:opacity-100 transition-opacity" />
                       </h4>
-                      <p className="text-sm text-zinc-500 dark:text-zinc-400">{tool.desc}</p>
+                      <p className="text-xs text-slate-500 dark:text-slate-400 mt-1 leading-relaxed">
+                        {tool.desc}
+                      </p>
                     </div>
                   </div>
                 </div>
@@ -678,314 +761,231 @@ function AppContent({
     }
   };
 
+  const activeTabMeta = resolvedTabs.find((t) => t.id === activeTab);
+
+  const canvasContainerClass =
+    workspaceNav.canvasWidth === 'full'
+      ? 'w-full max-w-none'
+      : workspaceNav.canvasWidth === 'focused'
+      ? 'max-w-6xl mx-auto'
+      : 'max-w-[1480px] mx-auto';
+
+  const quickJumpTabs = workspaceNav.pinnedTabIds
+    .filter((id) => id !== 'dashboard')
+    .map((id) => filteredTabs.find((t) => t.id === id))
+    .filter((t): t is NavTabDefinition => Boolean(t))
+    .slice(0, 6);
+
+  const secmonBadgeState = {
+    isMonitoring,
+    isSseConnected,
+    unacknowledgedCount,
+    unackLiveFeedCount,
+    totalUnacknowledgedThreats,
+    highestUnackSeverity,
+    lastAccessedAtMs,
+    newEventsSinceLastAccessCount,
+    highestNewEventSeverity,
+  };
+
   return (
-    <div className="flex h-screen bg-zinc-50 dark:bg-zinc-950 text-zinc-900 dark:text-zinc-100 font-sans">
-      {/* Sidebar */}
-      <div className="w-64 bg-white dark:bg-zinc-900 border-r border-zinc-200 dark:border-zinc-800 flex flex-col shrink-0">
-        <div className="p-5 flex items-center justify-between border-b border-zinc-200 dark:border-zinc-800">
-          <div className="flex items-center gap-3">
-            <div className="p-2 bg-emerald-500/10 rounded-lg text-emerald-600 dark:text-emerald-500">
-              <Shield size={22} />
-            </div>
-            <h1 className="font-semibold text-lg tracking-tight">NetSec Tool</h1>
-          </div>
-          <button
-            onClick={() => setIsCustomizerOpen(true)}
-            className="p-1.5 text-zinc-400 hover:text-emerald-500 hover:bg-zinc-100 dark:hover:bg-zinc-800 rounded-lg transition-colors"
-            title="Customize Sidebar Menu & Dashboard Services"
-          >
-            <Sliders size={18} />
-          </button>
-        </div>
-        
-        <nav className="flex-1 p-3 space-y-5 overflow-y-auto custom-scrollbar">
-          {categories.map((cat) => {
-            const categoryTabs = filteredTabs.filter(t => t.category === cat);
-            if (categoryTabs.length === 0) return null;
+    <div className="flex h-screen bg-slate-50 dark:bg-[#090c11] text-slate-900 dark:text-slate-100 font-sans overflow-hidden">
+      {/* Adaptive Left Navigation (Expanded Resizable Sidebar / Compact Icon Rail / Mobile Drawer) */}
+      <WorkspaceSidebar
+        navLayout={workspaceNav.navLayout}
+        sidebarWidth={workspaceNav.sidebarWidth}
+        onResizeSidebar={workspaceNav.setSidebarWidth}
+        onChangeNavLayout={workspaceNav.setNavLayout}
+        tabs={filteredTabs}
+        orderedCategories={workspaceNav.orderedCategories}
+        customCategories={workspaceNav.customCategories}
+        activeTab={activeTab}
+        secmonActiveSection={secmonActiveSection}
+        pinnedTabIds={workspaceNav.pinnedTabIds}
+        collapsedCategories={workspaceNav.collapsedCategories}
+        secmonState={secmonBadgeState}
+        mobileOpen={mobileMenuOpen}
+        onCloseMobile={() => setMobileMenuOpen(false)}
+        onSelectTab={handleSelectNavTab}
+        onNavigateSecmonSection={navigateToSecmonSection}
+        onTogglePinTab={workspaceNav.togglePinTab}
+        onToggleCategoryCollapse={workspaceNav.toggleCategoryCollapse}
+        onExpandAllCategories={workspaceNav.expandAllCategories}
+        onCollapseAllCategories={() =>
+          workspaceNav.collapseAllCategories(workspaceNav.orderedCategories)
+        }
+        onReorderCategories={workspaceNav.reorderCategories}
+        onReorderTab={handleReorderNavTab}
+        onMoveTabToCategory={workspaceNav.assignTabCategory}
+        onOpenCustomizer={openCustomizer}
+      />
 
-            // Dedicated standalone menu block for Security Monitoring Service
-            if (cat === 'Security Monitoring Service') {
-              const secmonItems: Array<{
-                id: 'asset_monitor' | 'ports' | 'alerts';
-                label: string;
-                icon: React.ComponentType<{ size?: number; className?: string }>;
-                testId?: string;
-                showThreatCount?: boolean;
-              }> = [
-                { id: 'asset_monitor', label: 'Target & Port Monitor', icon: Crosshair, testId: 'sidebar-tab-secmon' },
-                { id: 'ports', label: 'Port Matrix & Scope', icon: Server, testId: 'sidebar-secmon-ports' },
-                { id: 'alerts', label: 'Live Threat Alerts', icon: ShieldAlert, testId: 'sidebar-secmon-alerts', showThreatCount: true },
-              ];
-
-              return (
-                <div
-                  key={cat}
-                  data-testid="sidebar-secmon-menu"
-                  className="py-3 border-y border-zinc-200 dark:border-zinc-800 space-y-1.5"
-                >
-                  <div className="px-2.5 flex items-center justify-between gap-2">
-                    <div className="flex items-center gap-1.5 min-w-0">
-                      <Activity size={13} className="text-emerald-600 dark:text-emerald-400 shrink-0" />
-                      <span className="text-[11px] font-semibold tracking-tight text-zinc-800 dark:text-zinc-200 truncate">
-                        Security Monitoring Service
-                      </span>
-                    </div>
-                    <span
-                      className={clsx(
-                        'text-[10px] font-mono tabular-nums shrink-0',
-                        isMonitoring && isSseConnected
-                          ? 'text-emerald-600 dark:text-emerald-400'
-                          : 'text-zinc-400 dark:text-zinc-500'
-                      )}
-                    >
-                      {isMonitoring && isSseConnected ? 'Live' : 'Standby'}
-                    </span>
-                  </div>
-
-                  <div className="space-y-0.5">
-                    {secmonItems.map((item) => {
-                      const ItemIcon = item.icon;
-                      const isCurrent = activeTab === 'secmon' && secmonActiveSection === item.id;
-                      return (
-                        <button
-                          key={item.id}
-                          data-testid={item.testId}
-                          onClick={() => navigateToSecmonSection(item.id)}
-                          className={cn(
-                            'w-full flex items-center gap-2.5 px-3 py-2 rounded-xl text-xs font-medium transition-all duration-150 text-left',
-                            isCurrent
-                              ? 'bg-emerald-500/12 text-emerald-700 dark:text-emerald-400 font-semibold'
-                              : 'text-zinc-600 dark:text-zinc-400 hover:bg-zinc-100 dark:hover:bg-zinc-800/60 hover:text-zinc-900 dark:hover:text-zinc-100'
-                          )}
-                        >
-                          <ItemIcon size={15} className="shrink-0" />
-                          <span className="truncate flex-1 whitespace-nowrap">{item.label}</span>
-                          {item.showThreatCount && totalUnacknowledgedThreats > 0 && (
-                            <span
-                              data-testid="secmon-tab-badge"
-                              aria-label={`${totalUnacknowledgedThreats} unacknowledged threat${totalUnacknowledgedThreats === 1 ? '' : 's'}`}
-                              title={`${totalUnacknowledgedThreats} unacknowledged threat${totalUnacknowledgedThreats === 1 ? '' : 's'} (${unacknowledgedCount} live stream, ${unackLiveFeedCount} live threat feed)`}
-                              className={cn(
-                                'ml-auto inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md text-[10px] font-mono font-bold border tabular-nums shrink-0 whitespace-nowrap transition-colors',
-                                highestUnackSeverity === 'Critical'
-                                  ? 'bg-red-500/15 text-red-600 dark:text-red-400 border-red-500/35'
-                                  : highestUnackSeverity === 'High'
-                                  ? 'bg-orange-500/15 text-orange-600 dark:text-orange-400 border-orange-500/35'
-                                  : 'bg-amber-500/15 text-amber-600 dark:text-amber-400 border-amber-500/35'
-                              )}
-                            >
-                              {totalUnacknowledgedThreats > 99 ? '99+' : totalUnacknowledgedThreats}
-                            </span>
-                          )}
-                        </button>
-                      );
-                    })}
-                  </div>
-                </div>
-              );
-            }
-
-            return (
-              <div key={cat} className="space-y-1">
-                <div className="px-2.5 py-1 text-[10px] font-bold tracking-wider text-zinc-400 dark:text-zinc-500 uppercase">
-                  {cat}
-                </div>
-                {categoryTabs.map((tab) => {
-                  const Icon = tab.icon;
-                  return (
-                    <button
-                      key={tab.id}
-                      data-testid={`sidebar-tab-${tab.id}`}
-                      onClick={() => {
-                        if (tab.id === 'dashboard') {
-                          markDashboardEventsSeen();
-                        }
-                        setActiveTab(tab.id);
-                      }}
-                      className={cn(
-                        "w-full flex items-center gap-2.5 px-3 py-2 rounded-xl text-xs font-medium transition-all duration-200 text-left",
-                        activeTab === tab.id 
-                          ? "bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 font-semibold" 
-                          : "text-zinc-600 dark:text-zinc-400 hover:bg-zinc-100 dark:hover:bg-zinc-800/60 hover:text-zinc-900 dark:hover:text-zinc-100"
-                      )}
-                    >
-                      <Icon size={16} className="shrink-0" />
-                      <span className="truncate flex-1">{tab.name}</span>
-                      {tab.id === 'dashboard' && newEventsSinceLastAccessCount > 0 && (
-                        <span
-                          data-testid="dashboard-new-events-badge"
-                          aria-label={`${newEventsSinceLastAccessCount} new security event${newEventsSinceLastAccessCount === 1 ? '' : 's'} since last access`}
-                          title={`${newEventsSinceLastAccessCount} new security event${newEventsSinceLastAccessCount === 1 ? '' : 's'} since last access (${new Date(lastAccessedAtMs).toLocaleTimeString([], { hour12: false })}) — click Dashboard Overview to mark as seen`}
-                          className={cn(
-                            "ml-auto inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md text-[10px] font-mono font-semibold border tabular-nums shrink-0 whitespace-nowrap transition-colors",
-                            highestNewEventSeverity === 'Critical'
-                              ? "bg-red-500/15 text-red-600 dark:text-red-400 border-red-500/35"
-                              : highestNewEventSeverity === 'High'
-                              ? "bg-amber-500/15 text-amber-700 dark:text-amber-300 border-amber-500/35"
-                              : "bg-emerald-500/15 text-emerald-700 dark:text-emerald-400 border-emerald-500/35"
-                          )}
-                        >
-                          {isSseConnected && (
-                            <span
-                              aria-hidden="true"
-                              className={cn(
-                                "w-1.5 h-1.5 rounded-full shrink-0",
-                                highestNewEventSeverity === 'Critical'
-                                  ? "bg-red-500"
-                                  : highestNewEventSeverity === 'High'
-                                  ? "bg-amber-500"
-                                  : "bg-emerald-500"
-                              )}
-                            />
-                          )}
-                          {newEventsSinceLastAccessCount > 99 ? '99+' : newEventsSinceLastAccessCount}
-                        </span>
-                      )}
-                    </button>
-                  );
-                })}
-              </div>
-            );
-          })}
-        </nav>
-
-        {/* Sidebar Footer Customization Button */}
-        <div className="p-3 border-t border-zinc-200 dark:border-zinc-800">
-          <button
-            onClick={() => setIsCustomizerOpen(true)}
-            className="w-full px-3 py-2 bg-zinc-100 dark:bg-zinc-800/80 hover:bg-zinc-200 dark:hover:bg-zinc-700 text-zinc-700 dark:text-zinc-300 rounded-xl text-xs font-semibold flex items-center justify-center gap-2 transition-colors border border-zinc-200 dark:border-zinc-700/60"
-          >
-            <Sliders size={14} /> Customize Menu & Layout
-          </button>
-        </div>
-      </div>
-
-      {/* Main Content */}
+      {/* Main Content Shell */}
       <div className="flex-1 flex flex-col min-w-0 overflow-hidden">
-        <header className="h-16 border-b border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-900/50 flex items-center justify-between px-8 gap-4">
-          <h2 className="text-lg font-medium text-zinc-800 dark:text-zinc-200 shrink-0">
-            {tabs.find(t => t.id === activeTab)?.name}
-          </h2>
+        <WorkspaceTopBar
+          navLayout={workspaceNav.navLayout}
+          canvasWidth={workspaceNav.canvasWidth}
+          dashboardGrid={workspaceNav.dashboardGrid}
+          isDark={isDark}
+          activeTabMeta={activeTabMeta}
+          filteredTabs={filteredTabs}
+          quickInspectInput={quickInspectInput}
+          onQuickInspectInputChange={setQuickInspectInput}
+          onSubmitQuickInspect={() => {
+            if (quickInspectInput.trim()) {
+              inspectIp(quickInspectInput.trim(), 'Header Quick IP Inspect');
+              setQuickInspectInput('');
+            }
+          }}
+          socAuthInitialized={socAuthStatus.initialized}
+          socProtectionEnabled={socAuthStatus.protectionEnabled}
+          socUser={socUser}
+          onOpenSocAuthOrCases={() => (socUser ? setActiveTab('soccases') : openAuthModal())}
+          onOpenMobileMenu={() => setMobileMenuOpen(true)}
+          onSelectSearchTab={(tabId, target) => {
+            if (target) setGlobalTarget(target);
+            handleSelectNavTab(tabId);
+          }}
+          onChangeNavLayout={workspaceNav.setNavLayout}
+          onChangeCanvasWidth={workspaceNav.setCanvasWidth}
+          onChangeDashboardGrid={workspaceNav.setDashboardGrid}
+          onToggleTheme={toggleTheme}
+          onOpenCustomizer={openCustomizer}
+          onGoHome={() => handleSelectNavTab('dashboard')}
+        />
 
-          <GlobalHeaderSearch
+        {/* Secondary Horizontal Navigation Ribbon when Top Bar mode is active */}
+        {workspaceNav.navLayout === 'topbar' && (
+          <TopNavRibbon
             tabs={filteredTabs}
-            onSelectTab={(tabId, target) => {
-              if (target) setGlobalTarget(target);
-              setActiveTab(tabId);
-            }}
+            orderedCategories={workspaceNav.orderedCategories}
+            activeTab={activeTab}
+            pinnedTabIds={workspaceNav.pinnedTabIds}
+            secmonState={secmonBadgeState}
+            onSelectTab={handleSelectNavTab}
+            onNavigateSecmonSection={navigateToSecmonSection}
+            onTogglePinTab={workspaceNav.togglePinTab}
+            onOpenCustomizer={openCustomizer}
           />
+        )}
 
-          <div className="flex items-center gap-2 shrink-0">
-            <form
-              onSubmit={(e) => {
-                e.preventDefault();
-                if (quickInspectInput.trim()) {
-                  inspectIp(quickInspectInput.trim(), 'Header Quick IP Inspect');
-                  setQuickInspectInput('');
-                }
-              }}
-              className="hidden xl:flex items-center gap-1 bg-zinc-100 dark:bg-zinc-950 border border-zinc-200 dark:border-zinc-800 rounded-xl px-2 py-1 focus-within:border-emerald-500/50 transition-colors"
-            >
-              <Crosshair size={13} className="text-emerald-500 shrink-0" />
-              <input
-                type="text"
-                value={quickInspectInput}
-                onChange={(e) => setQuickInspectInput(e.target.value)}
-                placeholder="Quick inspect IP..."
-                aria-label="Quick inspect IP address"
-                className="w-32 bg-transparent text-xs font-mono text-zinc-800 dark:text-zinc-200 placeholder:text-zinc-400 focus:outline-none"
-              />
-              <button
-                type="submit"
-                className="px-1.5 py-0.5 rounded-md bg-emerald-600 hover:bg-emerald-500 text-white text-[10px] font-semibold transition-colors"
-              >
-                Go
-              </button>
-            </form>
-
-            <button
-              type="button"
-              onClick={() => (socUser ? setActiveTab('soccases') : openAuthModal())}
-              className={cn(
-                'px-3 py-1.5 rounded-xl border text-xs font-semibold inline-flex items-center gap-1.5 transition-colors',
-                socUser
-                  ? 'bg-emerald-500/12 border-emerald-500/35 text-emerald-700 dark:text-emerald-300'
-                  : !socAuthStatus.initialized
-                  ? 'bg-amber-500/12 border-amber-500/35 text-amber-700 dark:text-amber-300'
-                  : 'bg-zinc-100 dark:bg-zinc-800 border-zinc-200 dark:border-zinc-700 text-zinc-700 dark:text-zinc-200'
-              )}
-              title="SOC Operator Authentication & Access Control"
-            >
-              {socAuthStatus.protectionEnabled ? <Lock size={13} /> : <Unlock size={13} />}
-              {socUser
-                ? `${socUser.username} (${socUser.role})`
-                : !socAuthStatus.initialized
-                ? 'Claim Admin'
-                : 'SOC Sign In'}
-            </button>
-
-            <button
-              onClick={toggleTheme}
-              className="p-2 text-zinc-500 hover:text-zinc-900 dark:text-zinc-400 dark:hover:text-zinc-100 hover:bg-zinc-100 dark:hover:bg-zinc-800 rounded-lg transition-colors shrink-0"
-              title={isDark ? "Switch to Light Mode" : "Switch to Dark Mode"}
-            >
-              {isDark ? <Sun size={20} /> : <Moon size={20} />}
-            </button>
-          </div>
-        </header>
-        
-        <main className="flex-1 overflow-y-auto p-8">
-          <div className="max-w-5xl mx-auto">
+        <main className="flex-1 overflow-y-auto custom-scrollbar px-4 sm:px-6 lg:px-8 py-6">
+          <div className={cn(canvasContainerClass, 'transition-[max-width] duration-200')}>
             {activeTab === 'dashboard' && (
-              <div className="space-y-8">
-                <div className="bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 rounded-3xl p-8 relative flex flex-col lg:flex-row lg:items-center justify-between gap-4">
-                  <div className="absolute inset-0 overflow-hidden rounded-3xl pointer-events-none">
-                    <div className="absolute top-0 right-0 w-64 h-64 bg-emerald-500/5 blur-3xl rounded-full -mr-20 -mt-20"></div>
-                  </div>
+              <div className="space-y-6">
+                {/* Expansive Architectural Command Header */}
+                <div className="bg-white dark:bg-[#11161f] border border-slate-200/90 dark:border-slate-800/90 rounded-2xl p-6 space-y-5">
+                  <div className="flex flex-col xl:flex-row xl:items-center justify-between gap-4">
+                    <div className="space-y-1.5 min-w-0">
+                      <h3 className="text-2xl font-semibold tracking-tight text-slate-900 dark:text-slate-100">
+                        Security Operations Workspace
+                      </h3>
+                      <p className="text-slate-500 dark:text-slate-400 max-w-2xl text-sm">
+                        Unified telemetry across SIEM ingestion, SOAR automation, attack-surface monitoring, and reconnaissance tools. Drag widgets or switch layout modes anytime.
+                      </p>
+                    </div>
 
-                  <div className="relative z-10">
-                    <h3 className="text-2xl font-semibold mb-2">Security Dashboard</h3>
-                    <p className="text-zinc-500 dark:text-zinc-400 max-w-2xl text-sm">
-                      Drag any widget&apos;s top grip bar (or switch to Compact Reorder mode) to rearrange your workspace layout. Changes are saved automatically.
-                    </p>
-                  </div>
+                    <div className="flex flex-wrap items-center gap-2 shrink-0">
+                      <DashboardQuickActions onResultPanel={setQuickActionPanel} />
 
-                  <div className="relative z-20 flex flex-wrap items-center gap-2.5 shrink-0">
-                    <DashboardQuickActions onResultPanel={setQuickActionPanel} />
-
-                    {isCustomWidgetOrder && (
                       <button
                         type="button"
-                        onClick={handleResetWidgetOrderOnly}
-                        className="px-3.5 py-2.5 bg-zinc-100 dark:bg-zinc-800 hover:bg-zinc-200 dark:hover:bg-zinc-700 text-zinc-700 dark:text-zinc-300 rounded-xl text-xs font-semibold flex items-center gap-1.5 transition-colors border border-zinc-200 dark:border-zinc-700"
-                        title="Restore default widget order"
+                        onClick={() =>
+                          workspaceNav.setDashboardGrid(
+                            workspaceNav.dashboardGrid === 'expansive' ? 'single' : 'expansive'
+                          )
+                        }
+                        className="hidden xl:inline-flex items-center gap-1.5 px-3 py-2 bg-slate-100 dark:bg-slate-800/90 hover:bg-slate-200/80 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-200 rounded-lg text-xs font-semibold border border-slate-200 dark:border-slate-700/80 transition-colors whitespace-nowrap"
+                        title="Toggle between 2-column expansive grid and single-column stack"
                       >
-                        <RotateCcw size={14} /> Reset Order
+                        {workspaceNav.dashboardGrid === 'expansive' ? (
+                          <Columns2 size={14} />
+                        ) : (
+                          <Minimize2 size={14} />
+                        )}
+                        <span>{workspaceNav.dashboardGrid === 'expansive' ? '2-Col Grid' : 'Single Stack'}</span>
                       </button>
-                    )}
 
-                    <button
-                      type="button"
-                      onClick={() => setIsCompactReorder(prev => !prev)}
-                      className={cn(
-                        "px-4 py-2.5 rounded-xl text-xs font-bold flex items-center gap-2 transition-all border",
-                        isCompactReorder
-                          ? "bg-amber-500 hover:bg-amber-400 text-zinc-950 border-amber-400 shadow-md"
-                          : "bg-zinc-100 dark:bg-zinc-800 hover:bg-zinc-200 dark:hover:bg-zinc-700 text-zinc-800 dark:text-zinc-200 border-zinc-200 dark:border-zinc-700"
+                      {isCustomWidgetOrder && (
+                        <button
+                          type="button"
+                          onClick={handleResetWidgetOrderOnly}
+                          className="px-3 py-2 bg-slate-100 dark:bg-slate-800/90 hover:bg-slate-200/80 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-300 rounded-lg text-xs font-semibold flex items-center gap-1.5 transition-colors border border-slate-200 dark:border-slate-700/80 whitespace-nowrap"
+                          title="Restore default widget order"
+                        >
+                          <RotateCcw size={14} />
+                          <span>Reset Order</span>
+                        </button>
                       )}
-                    >
-                      {isCompactReorder ? <Check size={15} /> : <ArrowUpDown size={15} />}
-                      {isCompactReorder ? 'Done Reordering' : 'Reorder Widgets'}
-                    </button>
 
-                    <button
-                      type="button"
-                      onClick={() => setIsCustomizerOpen(true)}
-                      className="px-4 py-2.5 bg-emerald-600 hover:bg-emerald-500 text-white rounded-xl text-xs font-bold flex items-center gap-2 shadow-md transition-all"
-                    >
-                      <Sliders size={15} /> Add / Remove Services
-                    </button>
+                      <button
+                        type="button"
+                        onClick={() => setIsCompactReorder(prev => !prev)}
+                        className={cn(
+                          "px-3.5 py-2 rounded-lg text-xs font-semibold flex items-center gap-1.5 transition-colors border whitespace-nowrap",
+                          isCompactReorder
+                            ? "bg-amber-500 hover:bg-amber-400 text-slate-950 border-amber-400"
+                            : "bg-slate-100 dark:bg-slate-800/90 hover:bg-slate-200/80 dark:hover:bg-slate-800 text-slate-800 dark:text-slate-200 border-slate-200 dark:border-slate-700/80"
+                        )}
+                      >
+                        {isCompactReorder ? <Check size={14} /> : <ArrowUpDown size={14} />}
+                        <span>{isCompactReorder ? 'Done Reordering' : 'Reorder'}</span>
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={() => openCustomizer('layout')}
+                        className="px-4 py-2 bg-emerald-600 hover:bg-emerald-500 text-white rounded-lg text-xs font-semibold flex items-center gap-1.5 transition-colors whitespace-nowrap"
+                      >
+                        <Sliders size={14} />
+                        <span>Customize Workspace</span>
+                      </button>
+                    </div>
                   </div>
+
+                  {/* Pinned Quick-Launch Strip + Canvas Density Summary */}
+                  {quickJumpTabs.length > 0 && (
+                    <div className="pt-4 border-t border-slate-200/80 dark:border-slate-800/80 flex items-center justify-between gap-4 flex-wrap">
+                      <div className="flex items-center gap-2 flex-wrap">
+                        <span className="text-xs font-medium text-slate-400 dark:text-slate-500 mr-1">
+                          Quick launch:
+                        </span>
+                        {quickJumpTabs.map((tab) => {
+                          const Icon = tab.icon;
+                          return (
+                            <button
+                              key={`hero-jump-${tab.id}`}
+                              type="button"
+                              onClick={() => handleSelectNavTab(tab.id)}
+                              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-slate-100/90 dark:bg-slate-900 hover:bg-emerald-500/10 hover:text-emerald-700 dark:hover:text-emerald-400 text-slate-700 dark:text-slate-300 border border-slate-200/80 dark:border-slate-800 text-xs font-medium transition-colors whitespace-nowrap"
+                            >
+                              <Icon size={13} className="opacity-80" />
+                              <span>{tab.name}</span>
+                            </button>
+                          );
+                        })}
+                      </div>
+
+                      <div className="hidden sm:flex items-center gap-2 text-xs text-slate-500 dark:text-slate-400">
+                        <span className="tabular-nums">{orderedEnabledWidgets.length} active widgets</span>
+                        <span aria-hidden="true">·</span>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            workspaceNav.setCanvasWidth(
+                              workspaceNav.canvasWidth === 'full' ? 'wide' : 'full'
+                            )
+                          }
+                          className="inline-flex items-center gap-1 hover:text-emerald-600 dark:hover:text-emerald-400 transition-colors"
+                        >
+                          <Maximize2 size={12} />
+                          <span>
+                            {workspaceNav.canvasWidth === 'full' ? 'Full-bleed canvas' : 'Expand full width'}
+                          </span>
+                        </button>
+                      </div>
+                    </div>
+                  )}
                 </div>
 
                 {quickActionPanel && (
@@ -997,17 +997,17 @@ function AppContent({
                 )}
 
                 {isCompactReorder && orderedEnabledWidgets.length > 0 && (
-                  <div className="bg-amber-500/10 border border-amber-500/30 rounded-2xl px-4 py-3 flex items-center justify-between gap-4 text-xs text-amber-700 dark:text-amber-300">
+                  <div className="bg-amber-500/10 border border-amber-500/30 rounded-xl px-4 py-3 flex items-center justify-between gap-4 text-xs text-amber-800 dark:text-amber-300">
                     <div className="flex items-center gap-2">
                       <ArrowUpDown size={15} className="shrink-0" />
                       <span>
-                        <strong>Compact Reorder Mode active:</strong> Drag and drop any widget card below to set your preferred Dashboard order.
+                        <strong>Compact Reorder Mode active:</strong> Drag and drop any widget row below or toggle Half/Full width to organize your Dashboard.
                       </span>
                     </div>
                     <button
                       type="button"
                       onClick={() => setIsCompactReorder(false)}
-                      className="px-3 py-1 bg-amber-500 text-zinc-950 font-bold rounded-lg shrink-0 hover:bg-amber-400 transition-colors"
+                      className="px-3 py-1 bg-amber-500 text-slate-950 font-semibold rounded-lg shrink-0 hover:bg-amber-400 transition-colors"
                     >
                       Done
                     </button>
@@ -1015,13 +1015,13 @@ function AppContent({
                 )}
 
                 {orderedEnabledWidgets.length === 0 ? (
-                  <div className="bg-white dark:bg-zinc-900 border border-dashed border-zinc-300 dark:border-zinc-700 rounded-3xl p-10 text-center space-y-4">
-                    <LayoutDashboard size={32} className="mx-auto text-zinc-400" />
+                  <div className="bg-white dark:bg-[#11161f] border border-dashed border-slate-300 dark:border-slate-700 rounded-2xl p-10 text-center space-y-4">
+                    <LayoutDashboard size={32} className="mx-auto text-slate-400" />
                     <div>
-                      <h4 className="font-semibold text-base text-zinc-800 dark:text-zinc-200">
+                      <h4 className="font-semibold text-base text-slate-800 dark:text-slate-200">
                         No Dashboard Widgets Active
                       </h4>
-                      <p className="text-xs text-zinc-500 dark:text-zinc-400 mt-1">
+                      <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">
                         All widgets are currently hidden. Enable widgets or restore the default layout to customize your workspace.
                       </p>
                     </div>
@@ -1029,21 +1029,29 @@ function AppContent({
                       <button
                         type="button"
                         onClick={handleResetWidgets}
-                        className="px-4 py-2 bg-emerald-600 hover:bg-emerald-500 text-white rounded-xl text-xs font-bold transition-colors"
+                        className="px-4 py-2 bg-emerald-600 hover:bg-emerald-500 text-white rounded-lg text-xs font-semibold transition-colors"
                       >
                         Restore Default Widgets
                       </button>
                       <button
                         type="button"
-                        onClick={() => setIsCustomizerOpen(true)}
-                        className="px-4 py-2 bg-zinc-100 dark:bg-zinc-800 hover:bg-zinc-200 dark:hover:bg-zinc-700 text-zinc-700 dark:text-zinc-200 rounded-xl text-xs font-semibold transition-colors"
+                        onClick={() => openCustomizer('widgets')}
+                        className="px-4 py-2 bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 rounded-lg text-xs font-semibold transition-colors"
                       >
-                        Open Widget Manager
+                        Open Widget Studio
                       </button>
                     </div>
                   </div>
                 ) : (
-                  <div className={isCompactReorder ? 'space-y-3' : 'space-y-6'}>
+                  <div
+                    className={
+                      isCompactReorder
+                        ? 'space-y-3'
+                        : workspaceNav.dashboardGrid === 'expansive'
+                        ? 'grid grid-cols-1 xl:grid-cols-12 gap-6 items-start'
+                        : 'space-y-6'
+                    }
+                  >
                     {orderedEnabledWidgets.map((widget, idx) => (
                       <DashboardWidgetFrame
                         key={widget.id}
@@ -1056,6 +1064,9 @@ function AppContent({
                         isCompactReorder={isCompactReorder}
                         isDragging={draggedWidgetId === widget.id}
                         dropPosition={widgetDropTarget?.id === widget.id ? widgetDropTarget.position : null}
+                        spanMode={workspaceNav.widgetSpans[widget.id] ?? 'full'}
+                        showSpanToggle={workspaceNav.dashboardGrid === 'expansive'}
+                        onToggleSpan={workspaceNav.toggleWidgetSpan}
                         onDragStart={handleWidgetDragStart}
                         onDragOver={handleWidgetDragOver}
                         onDragLeave={handleWidgetDragLeave}
@@ -1073,19 +1084,40 @@ function AppContent({
               </div>
             )}
 
-            {/* Customizer Modal */}
+            {/* Workspace & Menu Studio Modal */}
             <DashboardCustomizer
-              allTabs={tabs}
+              allTabs={resolvedTabs}
               enabledTabIds={enabledTabIds}
               onToggleTab={handleToggleTab}
               onResetTabs={handleResetTabs}
               onSelectAllTabs={handleSelectAllTabs}
               enabledWidgetIds={enabledWidgetIds}
               widgetOrder={widgetOrder}
+              widgetSpans={workspaceNav.widgetSpans}
               onToggleWidget={handleToggleWidget}
+              onToggleWidgetSpan={workspaceNav.toggleWidgetSpan}
               onReorderWidgets={handleReorderWidgets}
               onResetWidgets={handleResetWidgets}
               onSelectAllWidgets={handleSelectAllWidgets}
+              navLayout={workspaceNav.navLayout}
+              onChangeNavLayout={workspaceNav.setNavLayout}
+              canvasWidth={workspaceNav.canvasWidth}
+              onChangeCanvasWidth={workspaceNav.setCanvasWidth}
+              dashboardGrid={workspaceNav.dashboardGrid}
+              onChangeDashboardGrid={workspaceNav.setDashboardGrid}
+              isDark={isDark}
+              onToggleTheme={toggleTheme}
+              pinnedTabIds={workspaceNav.pinnedTabIds}
+              onTogglePinTab={workspaceNav.togglePinTab}
+              orderedCategories={workspaceNav.orderedCategories}
+              customCategories={workspaceNav.customCategories}
+              onAddCustomCategory={workspaceNav.addCustomCategory}
+              onDeleteCustomCategory={workspaceNav.deleteCustomCategory}
+              onMoveCategoryOrder={workspaceNav.moveCategoryOrder}
+              onAssignTabCategory={workspaceNav.assignTabCategory}
+              onApplyPreset={handleApplyWorkspacePreset}
+              onResetMenuStructure={workspaceNav.resetMenuStructure}
+              initialSection={customizerSection}
               isOpen={isCustomizerOpen}
               onClose={() => setIsCustomizerOpen(false)}
             />
