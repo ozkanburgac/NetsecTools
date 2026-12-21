@@ -317,14 +317,28 @@ export function SecurityMonitorProvider({
       : [];
     const missing = SECMON_PANELS.map((p) => p.id).filter((id) => !savedOrder.includes(id));
     const prepended = missing.filter((id) => id === 'asset_monitor');
-    const appended = missing.filter((id) => id !== 'asset_monitor');
+    const afterAsset = missing.filter((id) => id === 'threat_timeline');
+    const appended = missing.filter((id) => id !== 'asset_monitor' && id !== 'threat_timeline');
+    let mergedOrder: SecMonPanelId[] = [...prepended, ...savedOrder, ...appended];
+    if (afterAsset.length > 0) {
+      const assetIdx = mergedOrder.indexOf('asset_monitor');
+      if (assetIdx >= 0) {
+        mergedOrder = [
+          ...mergedOrder.slice(0, assetIdx + 1),
+          ...afterAsset,
+          ...mergedOrder.slice(assetIdx + 1),
+        ];
+      } else {
+        mergedOrder = [...afterAsset, ...mergedOrder];
+      }
+    }
     const hidden = Array.isArray(saved.hiddenPanels)
       ? saved.hiddenPanels.filter((id): id is SecMonPanelId => validIds.has(id))
       : [];
     return {
       ...DEFAULT_SECMON_UI_CONFIG,
       ...saved,
-      panelOrder: [...prepended, ...savedOrder, ...appended],
+      panelOrder: mergedOrder,
       hiddenPanels: hidden,
     };
   });

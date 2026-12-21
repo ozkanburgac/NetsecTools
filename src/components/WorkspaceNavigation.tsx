@@ -25,6 +25,8 @@ import {
   Folder,
   ChevronsUpDown,
   LayoutGrid,
+  Building2,
+  Clock,
 } from 'lucide-react';
 import { clsx } from 'clsx';
 import { twMerge } from 'tailwind-merge';
@@ -33,11 +35,15 @@ import type {
   NavLayoutMode,
   CanvasWidthMode,
   DashboardGridMode,
+  UiDensityMode,
+  CorporateProfile,
 } from '../hooks/useWorkspaceNavigation';
 
 function cn(...inputs: (string | undefined | null | false)[]) {
   return twMerge(clsx(inputs));
 }
+
+export type CustomizerSection = 'corporate' | 'layout' | 'menu' | 'widgets';
 
 export interface NavTabDefinition {
   id: string;
@@ -59,8 +65,99 @@ export interface SecMonBadgeState {
   highestNewEventSeverity: string | null;
 }
 
+/* ============================================================================
+ * CORPORATE GOVERNANCE & CLASSIFICATION BAR
+ * Slim top compliance banner with organization context and real UTC/local SOC clock
+ * ========================================================================== */
+
+interface CorporateGovernanceBarProps {
+  profile: CorporateProfile;
+  socUser: { username: string; role: string } | null;
+  onEditProfile: () => void;
+}
+
+export function CorporateGovernanceBar({
+  profile,
+  socUser,
+  onEditProfile,
+}: CorporateGovernanceBarProps) {
+  const [now, setNow] = useState(() => new Date());
+
+  useEffect(() => {
+    const timer = setInterval(() => setNow(new Date()), 1000);
+    return () => clearInterval(timer);
+  }, []);
+
+  if (!profile.showClassificationBar) return null;
+
+  const formattedClock = profile.utcClock
+    ? `${now.toISOString().slice(0, 10)} ${now.toISOString().slice(11, 19)} UTC`
+    : `${now.toLocaleDateString()} ${now.toLocaleTimeString([], { hour12: false })}`;
+
+  const classificationColor =
+    profile.classification === 'Restricted'
+      ? 'text-red-600 dark:text-red-400'
+      : profile.classification === 'Confidential'
+      ? 'text-amber-700 dark:text-amber-400'
+      : profile.classification === 'Internal'
+      ? 'text-blue-700 dark:text-blue-400'
+      : 'text-slate-600 dark:text-slate-400';
+
+  return (
+    <div
+      data-testid="corporate-governance-bar"
+      className="h-7 px-4 sm:px-6 bg-slate-100 dark:bg-[#070a0f] border-b border-slate-200 dark:border-slate-800/90 flex items-center justify-between gap-4 text-[11px] text-slate-600 dark:text-slate-400 shrink-0 select-none"
+    >
+      <div className="flex items-center gap-2 min-w-0">
+        <span className={cn('font-semibold tracking-wide shrink-0', classificationColor)}>
+          {profile.classification.toUpperCase()}
+        </span>
+        <span className="text-slate-300 dark:text-slate-700" aria-hidden="true">·</span>
+        <span className="font-medium text-slate-800 dark:text-slate-200 truncate">
+          {profile.organizationName}
+        </span>
+        <span className="hidden md:inline text-slate-300 dark:text-slate-700" aria-hidden="true">·</span>
+        <span className="hidden md:inline text-slate-500 dark:text-slate-400 truncate">
+          {profile.department}
+        </span>
+        <span className="hidden sm:inline text-slate-300 dark:text-slate-700" aria-hidden="true">·</span>
+        <span className="hidden sm:inline font-mono text-slate-500 dark:text-slate-400 shrink-0">
+          {profile.environment}
+        </span>
+      </div>
+
+      <div className="flex items-center gap-3 shrink-0">
+        {socUser && (
+          <span className="hidden lg:inline text-slate-500 dark:text-slate-400 whitespace-nowrap">
+            Operator: <strong className="font-medium text-slate-700 dark:text-slate-200">{socUser.username}</strong> ({socUser.role})
+          </span>
+        )}
+        <span className="inline-flex items-center gap-1.5 font-mono tabular-nums text-slate-600 dark:text-slate-300 whitespace-nowrap">
+          <Clock size={11} className="text-slate-400" />
+          {formattedClock}
+        </span>
+        <button
+          type="button"
+          onClick={onEditProfile}
+          className="hidden sm:inline-flex items-center gap-1 text-slate-500 hover:text-blue-600 dark:hover:text-blue-400 transition-colors whitespace-nowrap"
+          title="Configure organization profile and classification banner"
+        >
+          <Building2 size={11} />
+          <span>Org Settings</span>
+        </button>
+      </div>
+    </div>
+  );
+}
+
+/* ============================================================================
+ * ADAPTIVE WORKSPACE SIDEBAR & COMPACT ICON RAIL
+ * ========================================================================== */
+
 export interface WorkspaceSidebarProps {
   navLayout: NavLayoutMode;
+  uiDensity: UiDensityMode;
+  corporateProfile: CorporateProfile;
   sidebarWidth: number;
   onResizeSidebar: (width: number) => void;
   onChangeNavLayout: (mode: NavLayoutMode) => void;
@@ -68,14 +165,14 @@ export interface WorkspaceSidebarProps {
   orderedCategories: string[];
   customCategories: string[];
   activeTab: string;
-  secmonActiveSection: 'asset_monitor' | 'ports' | 'alerts';
+  secmonActiveSection: 'asset_monitor' | 'threat_timeline' | 'ports' | 'alerts';
   pinnedTabIds: string[];
   collapsedCategories: string[];
   secmonState: SecMonBadgeState;
   mobileOpen: boolean;
   onCloseMobile: () => void;
   onSelectTab: (tabId: string) => void;
-  onNavigateSecmonSection: (section: 'asset_monitor' | 'ports' | 'alerts') => void;
+  onNavigateSecmonSection: (section: 'asset_monitor' | 'threat_timeline' | 'ports' | 'alerts') => void;
   onTogglePinTab: (tabId: string) => void;
   onToggleCategoryCollapse: (category: string) => void;
   onExpandAllCategories: () => void;
@@ -83,11 +180,13 @@ export interface WorkspaceSidebarProps {
   onReorderCategories: (dragged: string, target: string) => void;
   onReorderTab: (draggedTabId: string, targetTabId: string) => void;
   onMoveTabToCategory: (tabId: string, category: string, defaultCategory: string) => void;
-  onOpenCustomizer: (initialSection?: 'layout' | 'menu' | 'widgets') => void;
+  onOpenCustomizer: (initialSection?: CustomizerSection) => void;
 }
 
 export function WorkspaceSidebar({
   navLayout,
+  uiDensity,
+  corporateProfile,
   sidebarWidth,
   onResizeSidebar,
   onChangeNavLayout,
@@ -121,7 +220,9 @@ export function WorkspaceSidebar({
   const [openRailCategory, setOpenRailCategory] = useState<string | null>(null);
   const railFlyoutRef = useRef<HTMLDivElement>(null);
 
-  // Close rail flyout on outside click or Escape
+  const isCompact = uiDensity === 'compact';
+  const navItemPad = isCompact ? 'py-1.5 text-xs' : 'py-2 text-[13px]';
+
   useEffect(() => {
     if (!openRailCategory) return;
     const onDown = (e: MouseEvent) => {
@@ -140,7 +241,6 @@ export function WorkspaceSidebar({
     };
   }, [openRailCategory]);
 
-  // Smooth drag-resize handler for sidebar right edge
   useEffect(() => {
     if (!isResizing) return;
     const handleMouseMove = (e: MouseEvent) => {
@@ -199,7 +299,7 @@ export function WorkspaceSidebar({
               ? 'bg-red-500/15 text-red-600 dark:text-red-400'
               : secmonState.highestNewEventSeverity === 'High'
               ? 'bg-amber-500/15 text-amber-700 dark:text-amber-300'
-              : 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-400'
+              : 'bg-blue-500/15 text-blue-700 dark:text-blue-400'
           )}
         >
           {secmonState.newEventsSinceLastAccessCount > 99
@@ -227,11 +327,10 @@ export function WorkspaceSidebar({
     return null;
   };
 
-  // Full Expanded Sidebar Content (shared by desktop sidebar and mobile drawer)
   const renderExpandedSidebarContent = (isMobileDrawer = false) => (
-    <div className="flex flex-col h-full bg-white dark:bg-[#0e1218] text-slate-900 dark:text-slate-100 select-none">
-      {/* Brand Bar */}
-      <div className="h-16 px-4 flex items-center justify-between border-b border-slate-200/90 dark:border-slate-800/90 shrink-0">
+    <div className="flex flex-col h-full bg-white dark:bg-[#0d1117] text-slate-900 dark:text-slate-100 select-none">
+      {/* Corporate Brand Lockup */}
+      <div className="h-14 px-4 flex items-center justify-between border-b border-slate-200 dark:border-slate-800/90 shrink-0">
         <button
           type="button"
           onClick={() => {
@@ -240,12 +339,17 @@ export function WorkspaceSidebar({
           }}
           className="flex items-center gap-2.5 text-left min-w-0 group"
         >
-          <div className="w-8 h-8 rounded-lg bg-emerald-600 dark:bg-emerald-500/15 border border-emerald-500/30 flex items-center justify-center text-white dark:text-emerald-400 shrink-0">
-            <Shield size={18} />
+          <div className="w-8 h-8 rounded-lg bg-slate-900 dark:bg-blue-600/20 border border-slate-800 dark:border-blue-500/35 flex items-center justify-center text-white dark:text-blue-400 shrink-0">
+            <Shield size={17} />
           </div>
-          <span className="font-semibold text-[15px] tracking-tight text-slate-900 dark:text-slate-100 whitespace-nowrap truncate">
-            NetSec Tool
-          </span>
+          <div className="min-w-0">
+            <div className="font-semibold text-sm tracking-tight text-slate-900 dark:text-slate-100 whitespace-nowrap truncate leading-tight">
+              NetSec Enterprise
+            </div>
+            <div className="text-[11px] text-slate-500 dark:text-slate-400 truncate leading-tight">
+              {corporateProfile.department}
+            </div>
+          </div>
         </button>
 
         <div className="flex items-center gap-1 shrink-0">
@@ -253,26 +357,26 @@ export function WorkspaceSidebar({
             <button
               type="button"
               onClick={() => onChangeNavLayout('rail')}
-              className="p-1.5 rounded-lg text-slate-400 hover:text-slate-900 dark:hover:text-slate-100 hover:bg-slate-100 dark:hover:bg-slate-800/80 transition-colors"
+              className="p-1.5 rounded-md text-slate-400 hover:text-slate-900 dark:hover:text-slate-100 hover:bg-slate-100 dark:hover:bg-slate-800/80 transition-colors"
               title="Collapse to compact icon rail"
               aria-label="Collapse sidebar to icon rail"
             >
-              <PanelLeftClose size={17} />
+              <PanelLeftClose size={16} />
             </button>
           ) : (
             <button
               type="button"
               onClick={onCloseMobile}
-              className="p-1.5 rounded-lg text-slate-400 hover:text-slate-900 dark:hover:text-slate-100 hover:bg-slate-100 dark:hover:bg-slate-800/80 transition-colors"
+              className="p-1.5 rounded-md text-slate-400 hover:text-slate-900 dark:hover:text-slate-100 hover:bg-slate-100 dark:hover:bg-slate-800/80 transition-colors"
               aria-label="Close navigation menu"
             >
-              <X size={18} />
+              <X size={17} />
             </button>
           )}
         </div>
       </div>
 
-      {/* Inline Quick Filter & Expand/Collapse Controls */}
+      {/* Inline Quick Filter & Collapse Control */}
       <div className="px-3 pt-3 pb-2 space-y-2 shrink-0">
         <div className="relative">
           <Search size={13} className="absolute left-2.5 top-2.5 text-slate-400 pointer-events-none" />
@@ -280,9 +384,9 @@ export function WorkspaceSidebar({
             type="text"
             value={menuFilter}
             onChange={(e) => setMenuFilter(e.target.value)}
-            placeholder="Filter menu tools..."
-            aria-label="Filter navigation tools"
-            className="w-full pl-8 pr-7 py-1.5 bg-slate-100/90 dark:bg-slate-900/90 border border-slate-200/80 dark:border-slate-800 rounded-lg text-xs text-slate-800 dark:text-slate-200 placeholder:text-slate-400 focus:outline-none focus:border-emerald-500/60 transition-colors"
+            placeholder="Filter modules..."
+            aria-label="Filter navigation modules"
+            className="w-full pl-8 pr-7 py-1.5 bg-slate-50 dark:bg-[#11161f] border border-slate-200 dark:border-slate-800 rounded-md text-xs text-slate-800 dark:text-slate-200 placeholder:text-slate-400 focus:outline-none focus:border-blue-500/70 transition-colors"
           />
           {menuFilter && (
             <button
@@ -297,24 +401,28 @@ export function WorkspaceSidebar({
         </div>
 
         <div className="flex items-center justify-between px-1 text-[11px] text-slate-500 dark:text-slate-400">
-          <span className="tabular-nums">{visibleTabs.length} modules</span>
-          <div className="flex items-center gap-2">
-            <button
-              type="button"
-              onClick={allCollapsed ? onExpandAllCategories : onCollapseAllCategories}
-              className="hover:text-slate-900 dark:hover:text-slate-200 transition-colors inline-flex items-center gap-1"
-              title={allCollapsed ? 'Expand all categories' : 'Collapse all categories'}
-            >
-              <ChevronsUpDown size={12} />
-              {allCollapsed ? 'Expand all' : 'Collapse all'}
-            </button>
-          </div>
+          <span className="tabular-nums font-mono">{visibleTabs.length} modules</span>
+          <button
+            type="button"
+            onClick={allCollapsed ? onExpandAllCategories : onCollapseAllCategories}
+            className="hover:text-slate-900 dark:hover:text-slate-200 transition-colors inline-flex items-center gap-1"
+            title={allCollapsed ? 'Expand all groups' : 'Collapse all groups'}
+          >
+            <ChevronsUpDown size={12} />
+            {allCollapsed ? 'Expand all' : 'Collapse all'}
+          </button>
         </div>
       </div>
 
       {/* Scrollable Navigation Tree */}
-      <nav className="flex-1 px-3 pb-4 space-y-4 overflow-y-auto custom-scrollbar" aria-label="Main navigation">
-        {/* Pinned Favorites Section */}
+      <nav
+        className={cn(
+          'flex-1 px-3 pb-4 overflow-y-auto custom-scrollbar',
+          isCompact ? 'space-y-3' : 'space-y-4'
+        )}
+        aria-label="Primary navigation"
+      >
+        {/* Pinned Favorites */}
         {!filterLower && pinnedTabs.length > 0 && (
           <div className="space-y-0.5">
             <div className="px-2 py-1 flex items-center justify-between">
@@ -338,9 +446,10 @@ export function WorkspaceSidebar({
                       if (isMobileDrawer) onCloseMobile();
                     }}
                     className={cn(
-                      'w-full flex items-center gap-2.5 pl-2.5 pr-7 py-2 rounded-lg text-[13px] transition-colors duration-150 text-left',
+                      'w-full flex items-center gap-2.5 pl-2.5 pr-7 rounded-md transition-colors duration-150 text-left',
+                      navItemPad,
                       isActive
-                        ? 'bg-emerald-500/12 text-emerald-700 dark:text-emerald-400 font-semibold'
+                        ? 'bg-blue-600/10 text-blue-700 dark:text-blue-400 font-semibold'
                         : 'text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800/70 hover:text-slate-950 dark:hover:text-white font-medium'
                     )}
                   >
@@ -358,7 +467,7 @@ export function WorkspaceSidebar({
                     aria-label={`Unpin ${tab.name}`}
                     className="absolute right-1.5 p-1 rounded text-amber-500 opacity-0 group-hover/item:opacity-100 hover:bg-slate-200/70 dark:hover:bg-slate-700/70 transition-opacity"
                   >
-                    <Star size={12} className="fill-amber-500" />
+                    <Star size={11} className="fill-amber-500" />
                   </button>
                 </div>
               );
@@ -367,22 +476,22 @@ export function WorkspaceSidebar({
           </div>
         )}
 
-        {/* Dynamic Ordered Categories (Built-in + User Custom Groups) */}
+        {/* Dynamic Ordered Categories */}
         {orderedCategories.map((cat) => {
           const categoryTabs = visibleTabs.filter((t) => t.category === cat);
           const isCustomGroup = customCategories.includes(cat);
           const isCollapsed = !filterLower && collapsedCategories.includes(cat);
 
-          // Dedicated standalone menu block for Security Monitoring Service
           if (cat === 'Security Monitoring Service' && categoryTabs.some((t) => t.id === 'secmon')) {
             const secmonItems: Array<{
-              id: 'asset_monitor' | 'ports' | 'alerts';
+              id: 'asset_monitor' | 'threat_timeline' | 'ports' | 'alerts';
               label: string;
               icon: React.ComponentType<{ size?: number; className?: string }>;
               testId?: string;
               showThreatCount?: boolean;
             }> = [
               { id: 'asset_monitor', label: 'Target & Port Monitor', icon: Crosshair, testId: 'sidebar-tab-secmon' },
+              { id: 'threat_timeline', label: 'Forensic Event Timeline', icon: Clock, testId: 'sidebar-secmon-timeline' },
               { id: 'ports', label: 'Port Matrix & Scope', icon: Server, testId: 'sidebar-secmon-ports' },
               { id: 'alerts', label: 'Live Threat Alerts', icon: ShieldAlert, testId: 'sidebar-secmon-alerts', showThreatCount: true },
             ];
@@ -417,8 +526,8 @@ export function WorkspaceSidebar({
                   setDragOverCategory(null);
                 }}
                 className={cn(
-                  'py-2.5 px-2 rounded-xl border border-slate-200/80 dark:border-slate-800/90 bg-slate-50/70 dark:bg-slate-900/45 space-y-1 transition-colors',
-                  dragOverCategory === cat && 'border-emerald-500 bg-emerald-500/5'
+                  'py-2 px-2 rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50/80 dark:bg-[#11161f]/70 space-y-1 transition-colors',
+                  dragOverCategory === cat && 'border-blue-500 bg-blue-500/5'
                 )}
               >
                 <button
@@ -432,20 +541,20 @@ export function WorkspaceSidebar({
                     ) : (
                       <ChevronDown size={13} className="text-slate-400 shrink-0" />
                     )}
-                    <Activity size={13} className="text-emerald-600 dark:text-emerald-400 shrink-0" />
+                    <Activity size={13} className="text-blue-600 dark:text-blue-400 shrink-0" />
                     <span className="text-xs font-semibold tracking-tight text-slate-800 dark:text-slate-200 truncate">
                       Security Monitoring
                     </span>
                   </div>
                   <span
                     className={cn(
-                      'text-[11px] font-mono tabular-nums shrink-0',
+                      'text-[10px] font-mono font-medium tabular-nums shrink-0',
                       secmonState.isMonitoring && secmonState.isSseConnected
                         ? 'text-emerald-600 dark:text-emerald-400'
                         : 'text-slate-400 dark:text-slate-500'
                     )}
                   >
-                    {secmonState.isMonitoring && secmonState.isSseConnected ? 'Live' : 'Standby'}
+                    {secmonState.isMonitoring && secmonState.isSseConnected ? 'Active' : 'Standby'}
                   </span>
                 </button>
 
@@ -464,9 +573,10 @@ export function WorkspaceSidebar({
                             if (isMobileDrawer) onCloseMobile();
                           }}
                           className={cn(
-                            'w-full flex items-center gap-2.5 px-2.5 py-2 rounded-lg text-[13px] transition-colors duration-150 text-left',
+                            'w-full flex items-center gap-2.5 px-2.5 rounded-md transition-colors duration-150 text-left',
+                            navItemPad,
                             isCurrent
-                              ? 'bg-emerald-500/12 text-emerald-700 dark:text-emerald-400 font-semibold'
+                              ? 'bg-blue-600/10 text-blue-700 dark:text-blue-400 font-semibold'
                               : 'text-slate-600 dark:text-slate-400 hover:bg-slate-200/60 dark:hover:bg-slate-800/70 hover:text-slate-950 dark:hover:text-slate-100 font-medium'
                           )}
                         >
@@ -477,7 +587,7 @@ export function WorkspaceSidebar({
                               data-testid="secmon-tab-badge"
                               aria-label={`${secmonState.totalUnacknowledgedThreats} unacknowledged threats`}
                               className={cn(
-                                'ml-auto inline-flex items-center px-1.5 py-0.5 rounded text-[10px] font-mono font-bold tabular-nums shrink-0 whitespace-nowrap',
+                                'ml-auto inline-flex items-center px-1.5 py-0.5 rounded text-[10px] font-mono font-semibold tabular-nums shrink-0 whitespace-nowrap',
                                 secmonState.highestUnackSeverity === 'Critical'
                                   ? 'bg-red-500/15 text-red-600 dark:text-red-400'
                                   : secmonState.highestUnackSeverity === 'High'
@@ -506,10 +616,7 @@ export function WorkspaceSidebar({
             <div
               key={cat}
               onDragOver={(e) => {
-                if (draggedCategory && draggedCategory !== cat) {
-                  e.preventDefault();
-                  setDragOverCategory(cat);
-                } else if (draggedTabId) {
+                if ((draggedCategory && draggedCategory !== cat) || draggedTabId) {
                   e.preventDefault();
                   setDragOverCategory(cat);
                 }
@@ -536,7 +643,7 @@ export function WorkspaceSidebar({
               }}
               className={cn(
                 'space-y-0.5 rounded-lg transition-colors',
-                dragOverCategory === cat && 'bg-emerald-500/8 ring-1 ring-emerald-500/40 p-1'
+                dragOverCategory === cat && 'bg-blue-500/8 ring-1 ring-blue-500/40 p-1'
               )}
             >
               <button
@@ -552,7 +659,7 @@ export function WorkspaceSidebar({
                 }}
                 onClick={() => onToggleCategoryCollapse(cat)}
                 className="w-full px-2 py-1 flex items-center justify-between gap-2 text-left group/cat hover:text-slate-800 dark:hover:text-slate-200 transition-colors"
-                title="Click to collapse/expand · Drag to reorder group"
+                title="Click to collapse or expand · Drag to reorder group"
               >
                 <span className="flex items-center gap-1.5 text-[11px] font-semibold text-slate-500 dark:text-slate-400 group-hover/cat:text-slate-800 dark:group-hover/cat:text-slate-200 truncate">
                   {isCollapsed ? (
@@ -560,7 +667,7 @@ export function WorkspaceSidebar({
                   ) : (
                     <ChevronDown size={12} className="shrink-0 opacity-70" />
                   )}
-                  {isCustomGroup && <Folder size={11} className="text-emerald-500 shrink-0" />}
+                  {isCustomGroup && <Folder size={11} className="text-blue-500 shrink-0" />}
                   <span className="truncate">{cat}</span>
                 </span>
                 <span className="text-[10px] font-mono tabular-nums text-slate-400 shrink-0">
@@ -572,7 +679,7 @@ export function WorkspaceSidebar({
                 <div className="space-y-0.5">
                   {categoryTabs.length === 0 ? (
                     <div className="px-3 py-2 text-[11px] text-slate-400 italic">
-                      Drag any tool here or assign via Menu Studio
+                      Drag any module here or assign via Workspace Studio
                     </div>
                   ) : (
                     categoryTabs.map((tab) => {
@@ -620,8 +727,8 @@ export function WorkspaceSidebar({
                             setDragOverCategory(null);
                           }}
                           className={cn(
-                            'group/item relative flex items-center rounded-lg',
-                            isDropOver && 'ring-1 ring-emerald-500/70 bg-emerald-500/5'
+                            'group/item relative flex items-center rounded-md',
+                            isDropOver && 'ring-1 ring-blue-500/70 bg-blue-500/5'
                           )}
                         >
                           <button
@@ -632,9 +739,10 @@ export function WorkspaceSidebar({
                               if (isMobileDrawer) onCloseMobile();
                             }}
                             className={cn(
-                              'w-full flex items-center gap-2.5 pl-2.5 pr-7 py-2 rounded-lg text-[13px] transition-colors duration-150 text-left',
+                              'w-full flex items-center gap-2.5 pl-2.5 pr-7 rounded-md transition-colors duration-150 text-left',
+                              navItemPad,
                               isActive
-                                ? 'bg-emerald-500/12 text-emerald-700 dark:text-emerald-400 font-semibold'
+                                ? 'bg-blue-600/10 text-blue-700 dark:text-blue-400 font-semibold'
                                 : 'text-slate-600 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800/70 hover:text-slate-950 dark:hover:text-slate-100 font-medium'
                             )}
                           >
@@ -658,7 +766,7 @@ export function WorkspaceSidebar({
                                 : 'text-slate-400 opacity-0 group-hover/item:opacity-100 hover:text-amber-500'
                             )}
                           >
-                            <Star size={12} className={isPinned ? 'fill-amber-500' : ''} />
+                            <Star size={11} className={isPinned ? 'fill-amber-500' : ''} />
                           </button>
                         </div>
                       );
@@ -672,11 +780,11 @@ export function WorkspaceSidebar({
 
         {visibleTabs.length === 0 && (
           <div className="px-3 py-6 text-center text-xs text-slate-400 space-y-2">
-            <p>No menu items match &ldquo;{menuFilter}&rdquo;.</p>
+            <p>No modules match &ldquo;{menuFilter}&rdquo;.</p>
             <button
               type="button"
               onClick={() => setMenuFilter('')}
-              className="text-emerald-600 dark:text-emerald-400 font-medium hover:underline"
+              className="text-blue-600 dark:text-blue-400 font-medium hover:underline"
             >
               Clear filter
             </button>
@@ -684,10 +792,10 @@ export function WorkspaceSidebar({
         )}
       </nav>
 
-      {/* Bottom Dock: Quick Layout Modes + Menu Studio */}
-      <div className="p-3 border-t border-slate-200/90 dark:border-slate-800/90 space-y-2 shrink-0">
+      {/* Bottom Dock: Quick Layout Modes + Workspace Studio */}
+      <div className="p-3 border-t border-slate-200 dark:border-slate-800/90 space-y-2 shrink-0">
         {!isMobileDrawer && (
-          <div className="flex items-center justify-between gap-1 p-1 rounded-lg bg-slate-100 dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800">
+          <div className="flex items-center justify-between gap-1 p-1 rounded-md bg-slate-100 dark:bg-[#11161f] border border-slate-200 dark:border-slate-800">
             {(
               [
                 { mode: 'sidebar' as const, icon: PanelLeft, label: 'Sidebar' },
@@ -700,14 +808,14 @@ export function WorkspaceSidebar({
                 type="button"
                 onClick={() => onChangeNavLayout(mode)}
                 className={cn(
-                  'flex-1 py-1.5 px-2 rounded-md text-[11px] font-medium flex items-center justify-center gap-1.5 transition-colors whitespace-nowrap',
+                  'flex-1 py-1 px-2 rounded text-[11px] font-medium flex items-center justify-center gap-1 transition-colors whitespace-nowrap',
                   navLayout === mode
-                    ? 'bg-white dark:bg-slate-800 text-slate-900 dark:text-white shadow-xs'
+                    ? 'bg-white dark:bg-slate-800 text-blue-700 dark:text-blue-400 shadow-xs'
                     : 'text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200'
                 )}
                 title={`Switch navigation to ${label}`}
               >
-                <ModeIcon size={13} />
+                <ModeIcon size={12} />
                 <span>{label}</span>
               </button>
             ))}
@@ -720,36 +828,34 @@ export function WorkspaceSidebar({
             onOpenCustomizer('menu');
             if (isMobileDrawer) onCloseMobile();
           }}
-          className="w-full px-3 py-2 bg-slate-100 hover:bg-slate-200/80 dark:bg-slate-800/70 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-200 rounded-lg text-xs font-semibold flex items-center justify-center gap-2 transition-colors border border-slate-200/80 dark:border-slate-700/70"
+          className="w-full px-3 py-2 bg-slate-100 hover:bg-slate-200/80 dark:bg-slate-800/70 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-200 rounded-md text-xs font-semibold flex items-center justify-center gap-2 transition-colors border border-slate-200 dark:border-slate-700/70"
         >
-          <Sliders size={14} />
+          <Sliders size={13} />
           <span>Customize Menu &amp; Layout</span>
         </button>
       </div>
     </div>
   );
 
-  // Compact Icon Rail (Desktop only)
+  // Compact Icon Rail
   const renderIconRail = () => (
     <aside
       ref={railFlyoutRef}
       aria-label="Compact navigation rail"
-      className="hidden lg:flex w-[68px] flex-col items-center bg-white dark:bg-[#0e1218] border-r border-slate-200/90 dark:border-slate-800/90 shrink-0 relative z-30"
+      className="hidden lg:flex w-[64px] flex-col items-center bg-white dark:bg-[#0d1117] border-r border-slate-200 dark:border-slate-800/90 shrink-0 relative z-30"
     >
-      {/* Brand + Expand */}
-      <div className="h-16 w-full flex items-center justify-center border-b border-slate-200/90 dark:border-slate-800/90">
+      <div className="h-14 w-full flex items-center justify-center border-b border-slate-200 dark:border-slate-800/90">
         <button
           type="button"
           onClick={() => onChangeNavLayout('sidebar')}
           title="Expand full sidebar"
           aria-label="Expand sidebar"
-          className="w-9 h-9 rounded-lg bg-emerald-600 dark:bg-emerald-500/15 border border-emerald-500/30 flex items-center justify-center text-white dark:text-emerald-400 hover:scale-105 transition-transform"
+          className="w-8 h-8 rounded-lg bg-slate-900 dark:bg-blue-600/20 border border-slate-800 dark:border-blue-500/35 flex items-center justify-center text-white dark:text-blue-400 hover:opacity-90 transition-opacity"
         >
-          <Shield size={18} />
+          <Shield size={17} />
         </button>
       </div>
 
-      {/* Pinned Quick Icons */}
       <div className="flex-1 w-full py-3 px-2 flex flex-col items-center gap-1.5 overflow-y-auto custom-scrollbar">
         {pinnedTabs.map((tab) => {
           const Icon = tab.icon;
@@ -766,13 +872,13 @@ export function WorkspaceSidebar({
               title={tab.name}
               aria-label={tab.name}
               className={cn(
-                'relative w-10 h-10 rounded-xl flex items-center justify-center transition-colors',
+                'relative w-10 h-10 rounded-lg flex items-center justify-center transition-colors',
                 isActive
-                  ? 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-400'
+                  ? 'bg-blue-600/12 text-blue-700 dark:text-blue-400'
                   : 'text-slate-500 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800/80 hover:text-slate-900 dark:hover:text-white'
               )}
             >
-              <Icon size={18} />
+              <Icon size={17} />
               {tab.id === 'secmon' && secmonState.totalUnacknowledgedThreats > 0 && (
                 <span className="absolute -top-0.5 -right-0.5 min-w-[16px] h-4 px-1 rounded-full bg-red-600 text-white text-[9px] font-mono font-bold flex items-center justify-center tabular-nums">
                   {secmonState.totalUnacknowledgedThreats > 9 ? '9+' : secmonState.totalUnacknowledgedThreats}
@@ -784,7 +890,6 @@ export function WorkspaceSidebar({
 
         <div className="w-7 h-px bg-slate-200 dark:bg-slate-800 my-1.5" />
 
-        {/* Category Flyout Triggers */}
         {orderedCategories.map((cat) => {
           const catTabs = tabs.filter((t) => t.category === cat);
           if (catTabs.length === 0) return null;
@@ -800,22 +905,21 @@ export function WorkspaceSidebar({
                 title={`${cat} (${catTabs.length})`}
                 aria-label={`Open ${cat} menu`}
                 className={cn(
-                  'w-10 h-10 rounded-xl flex items-center justify-center transition-colors',
+                  'w-10 h-10 rounded-lg flex items-center justify-center transition-colors',
                   isOpen || hasActive
-                    ? 'bg-slate-100 dark:bg-slate-800 text-emerald-600 dark:text-emerald-400'
+                    ? 'bg-slate-100 dark:bg-slate-800 text-blue-600 dark:text-blue-400'
                     : 'text-slate-500 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800/80 hover:text-slate-900 dark:hover:text-white'
                 )}
               >
-                <FirstIcon size={17} />
+                <FirstIcon size={16} />
               </button>
             </div>
           );
         })}
       </div>
 
-      {/* Floating Flyout Panel for Active Rail Category */}
       {openRailCategory && (
-        <div className="fixed left-[74px] top-20 z-50 w-64 bg-white dark:bg-[#11161f] border border-slate-200 dark:border-slate-800 rounded-xl shadow-2xl p-2 space-y-1 max-h-[75vh] overflow-y-auto custom-scrollbar">
+        <div className="fixed left-[70px] top-24 z-50 w-64 bg-white dark:bg-[#11161f] border border-slate-200 dark:border-slate-800 rounded-xl shadow-2xl p-2 space-y-1 max-h-[75vh] overflow-y-auto custom-scrollbar">
           <div className="px-2.5 py-1.5 flex items-center justify-between border-b border-slate-100 dark:border-slate-800 mb-1">
             <span className="text-xs font-semibold text-slate-900 dark:text-slate-100 truncate">
               {openRailCategory}
@@ -843,9 +947,9 @@ export function WorkspaceSidebar({
                       setOpenRailCategory(null);
                     }}
                     className={cn(
-                      'w-full flex items-center gap-2.5 pl-2.5 pr-7 py-2 rounded-lg text-xs transition-colors text-left',
+                      'w-full flex items-center gap-2.5 pl-2.5 pr-7 py-2 rounded-md text-xs transition-colors text-left',
                       isActive
-                        ? 'bg-emerald-500/12 text-emerald-700 dark:text-emerald-400 font-semibold'
+                        ? 'bg-blue-600/10 text-blue-700 dark:text-blue-400 font-semibold'
                         : 'text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800/80 font-medium'
                     )}
                   >
@@ -869,14 +973,13 @@ export function WorkspaceSidebar({
         </div>
       )}
 
-      {/* Rail Bottom Actions */}
-      <div className="p-2 border-t border-slate-200/90 dark:border-slate-800/90 flex flex-col items-center gap-1.5">
+      <div className="p-2 border-t border-slate-200 dark:border-slate-800/90 flex flex-col items-center gap-1.5">
         <button
           type="button"
           onClick={() => onChangeNavLayout('topbar')}
           title="Switch to Top Ribbon navigation"
           aria-label="Switch to Top Ribbon navigation"
-          className="w-10 h-9 rounded-lg flex items-center justify-center text-slate-400 hover:text-slate-900 dark:hover:text-white hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors"
+          className="w-10 h-9 rounded-md flex items-center justify-center text-slate-400 hover:text-slate-900 dark:hover:text-white hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors"
         >
           <PanelTop size={16} />
         </button>
@@ -885,7 +988,7 @@ export function WorkspaceSidebar({
           onClick={() => onOpenCustomizer('menu')}
           title="Customize Menu & Layout"
           aria-label="Customize Menu & Layout"
-          className="w-10 h-9 rounded-lg flex items-center justify-center text-slate-400 hover:text-emerald-600 dark:hover:text-emerald-400 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors"
+          className="w-10 h-9 rounded-md flex items-center justify-center text-slate-400 hover:text-blue-600 dark:hover:text-blue-400 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors"
         >
           <Sliders size={16} />
         </button>
@@ -895,14 +998,12 @@ export function WorkspaceSidebar({
 
   return (
     <>
-      {/* Desktop Sidebar or Icon Rail */}
       {navLayout === 'sidebar' && (
         <aside
           style={{ width: `${sidebarWidth}px` }}
-          className="hidden lg:flex flex-col shrink-0 relative border-r border-slate-200/90 dark:border-slate-800/90 z-20"
+          className="hidden lg:flex flex-col shrink-0 relative border-r border-slate-200 dark:border-slate-800/90 z-20"
         >
           {renderExpandedSidebarContent(false)}
-          {/* Draggable Right-Edge Resize Handle */}
           <div
             role="separator"
             aria-orientation="vertical"
@@ -911,9 +1012,7 @@ export function WorkspaceSidebar({
             onMouseDown={() => setIsResizing(true)}
             className={cn(
               'absolute top-0 right-0 bottom-0 w-1.5 cursor-col-resize transition-colors z-30',
-              isResizing
-                ? 'bg-emerald-500/70'
-                : 'hover:bg-emerald-500/40 bg-transparent'
+              isResizing ? 'bg-blue-500/70' : 'hover:bg-blue-500/40 bg-transparent'
             )}
           />
         </aside>
@@ -921,7 +1020,6 @@ export function WorkspaceSidebar({
 
       {navLayout === 'rail' && renderIconRail()}
 
-      {/* Mobile / Narrow Viewport Slide-Over Navigation Drawer */}
       {mobileOpen && (
         <div className="fixed inset-0 z-50 lg:hidden flex">
           <div
@@ -940,7 +1038,6 @@ export function WorkspaceSidebar({
 
 /* ============================================================================
  * TOP RIBBON NAVIGATION BAR (Used when navLayout === 'topbar')
- * Gives 100% horizontal viewport width with Pinned shortcuts + Category dropdowns
  * ========================================================================== */
 
 interface TopNavRibbonProps {
@@ -950,9 +1047,9 @@ interface TopNavRibbonProps {
   pinnedTabIds: string[];
   secmonState: SecMonBadgeState;
   onSelectTab: (tabId: string) => void;
-  onNavigateSecmonSection: (section: 'asset_monitor' | 'ports' | 'alerts') => void;
+  onNavigateSecmonSection: (section: 'asset_monitor' | 'threat_timeline' | 'ports' | 'alerts') => void;
   onTogglePinTab: (tabId: string) => void;
-  onOpenCustomizer: (section?: 'layout' | 'menu' | 'widgets') => void;
+  onOpenCustomizer: (section?: CustomizerSection) => void;
 }
 
 export function TopNavRibbon({
@@ -998,7 +1095,7 @@ export function TopNavRibbon({
   return (
     <div
       ref={ribbonRef}
-      className="hidden lg:flex items-center justify-between gap-4 px-6 h-11 bg-slate-50/90 dark:bg-[#0c1016] border-b border-slate-200/90 dark:border-slate-800/90 relative z-20 shrink-0"
+      className="hidden lg:flex items-center justify-between gap-4 px-6 h-10 bg-slate-50 dark:bg-[#0b0f15] border-b border-slate-200 dark:border-slate-800/90 relative z-20 shrink-0"
     >
       <div className="flex items-center gap-1 min-w-0 overflow-x-auto custom-scrollbar">
         {categoriesWithTabs.map(({ cat, items }) => {
@@ -1030,15 +1127,15 @@ export function TopNavRibbon({
                   }
                 }}
                 className={cn(
-                  'px-3 py-1.5 rounded-lg text-xs font-medium inline-flex items-center gap-1.5 transition-colors whitespace-nowrap shrink-0',
+                  'px-3 py-1 rounded-md text-xs font-medium inline-flex items-center gap-1.5 transition-colors whitespace-nowrap shrink-0',
                   isGroupActive || isOpen
-                    ? 'bg-emerald-500/12 text-emerald-700 dark:text-emerald-400 font-semibold'
+                    ? 'bg-blue-600/10 text-blue-700 dark:text-blue-400 font-semibold'
                     : 'text-slate-600 dark:text-slate-400 hover:text-slate-950 dark:hover:text-slate-100 hover:bg-slate-200/60 dark:hover:bg-slate-800/70'
                 )}
               >
                 <span>{shortLabel}</span>
                 {cat === 'Security Monitoring Service' && secmonState.totalUnacknowledgedThreats > 0 && (
-                  <span className="px-1 py-0.2 rounded bg-red-500/15 text-red-600 dark:text-red-400 font-mono text-[10px] font-bold tabular-nums">
+                  <span className="px-1 rounded bg-red-500/15 text-red-600 dark:text-red-400 font-mono text-[10px] font-bold tabular-nums">
                     {secmonState.totalUnacknowledgedThreats}
                   </span>
                 )}
@@ -1051,9 +1148,8 @@ export function TopNavRibbon({
         })}
       </div>
 
-      {/* Dropdown Mega-Popover */}
       {openCategory && (
-        <div className="absolute left-6 top-11 mt-1 z-50 bg-white dark:bg-[#11161f] border border-slate-200 dark:border-slate-800 rounded-xl shadow-2xl p-3 min-w-[280px] max-w-xl">
+        <div className="absolute left-6 top-10 mt-1 z-50 bg-white dark:bg-[#11161f] border border-slate-200 dark:border-slate-800 rounded-xl shadow-2xl p-3 min-w-[280px] max-w-xl">
           <div className="flex items-center justify-between pb-2 mb-2 border-b border-slate-100 dark:border-slate-800">
             <span className="text-xs font-semibold text-slate-900 dark:text-slate-100">
               {openCategory}
@@ -1072,6 +1168,7 @@ export function TopNavRibbon({
               {(
                 [
                   { id: 'asset_monitor' as const, label: 'Target & Port Monitor', icon: Crosshair },
+                  { id: 'threat_timeline' as const, label: 'Forensic Event Timeline', icon: Clock },
                   { id: 'ports' as const, label: 'Port Matrix & Scope', icon: Server },
                   { id: 'alerts' as const, label: 'Live Threat Alerts', icon: ShieldAlert },
                 ] as const
@@ -1083,7 +1180,7 @@ export function TopNavRibbon({
                     onNavigateSecmonSection(id);
                     setOpenCategory(null);
                   }}
-                  className="flex items-center gap-2.5 px-3 py-2 rounded-lg text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-emerald-500/10 hover:text-emerald-700 dark:hover:text-emerald-400 transition-colors text-left"
+                  className="flex items-center gap-2.5 px-3 py-2 rounded-md text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-blue-600/10 hover:text-blue-700 dark:hover:text-blue-400 transition-colors text-left"
                 >
                   <Icon size={14} />
                   <span>{label}</span>
@@ -1108,9 +1205,9 @@ export function TopNavRibbon({
                           setOpenCategory(null);
                         }}
                         className={cn(
-                          'w-full flex items-center gap-2.5 pl-2.5 pr-7 py-2 rounded-lg text-xs transition-colors text-left',
+                          'w-full flex items-center gap-2.5 pl-2.5 pr-7 py-2 rounded-md text-xs transition-colors text-left',
                           isActive
-                            ? 'bg-emerald-500/12 text-emerald-700 dark:text-emerald-400 font-semibold'
+                            ? 'bg-blue-600/10 text-blue-700 dark:text-blue-400 font-semibold'
                             : 'text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800/80 font-medium'
                         )}
                       >
@@ -1140,23 +1237,24 @@ export function TopNavRibbon({
       <button
         type="button"
         onClick={() => onOpenCustomizer('menu')}
-        className="text-xs font-medium text-slate-500 dark:text-slate-400 hover:text-emerald-600 dark:hover:text-emerald-400 inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 transition-colors"
+        className="text-xs font-medium text-slate-500 dark:text-slate-400 hover:text-blue-600 dark:hover:text-blue-400 inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 transition-colors"
       >
         <Sliders size={13} />
-        <span>Edit Menu</span>
+        <span>Configure Menu</span>
       </button>
     </div>
   );
 }
 
 /* ============================================================================
- * WORKSPACE TOP HEADER BAR (Clean 3-Zone Enterprise SaaS Bar)
+ * WORKSPACE TOP HEADER BAR
  * ========================================================================== */
 
 export interface WorkspaceTopBarProps {
   navLayout: NavLayoutMode;
   canvasWidth: CanvasWidthMode;
   dashboardGrid: DashboardGridMode;
+  uiDensity: UiDensityMode;
   isDark: boolean;
   activeTabMeta: NavTabDefinition | undefined;
   filteredTabs: NavTabDefinition[];
@@ -1172,8 +1270,9 @@ export interface WorkspaceTopBarProps {
   onChangeNavLayout: (mode: NavLayoutMode) => void;
   onChangeCanvasWidth: (mode: CanvasWidthMode) => void;
   onChangeDashboardGrid: (mode: DashboardGridMode) => void;
+  onChangeUiDensity: (mode: UiDensityMode) => void;
   onToggleTheme: () => void;
-  onOpenCustomizer: (section?: 'layout' | 'menu' | 'widgets') => void;
+  onOpenCustomizer: (section?: CustomizerSection) => void;
   onGoHome: () => void;
 }
 
@@ -1181,6 +1280,7 @@ export function WorkspaceTopBar({
   navLayout,
   canvasWidth,
   dashboardGrid,
+  uiDensity,
   isDark,
   activeTabMeta,
   filteredTabs,
@@ -1196,6 +1296,7 @@ export function WorkspaceTopBar({
   onChangeNavLayout,
   onChangeCanvasWidth,
   onChangeDashboardGrid,
+  onChangeUiDensity,
   onToggleTheme,
   onOpenCustomizer,
   onGoHome,
@@ -1222,13 +1323,13 @@ export function WorkspaceTopBar({
   }, [layoutMenuOpen]);
 
   return (
-    <header className="h-16 border-b border-slate-200/90 dark:border-slate-800/90 bg-white/95 dark:bg-[#0e1218]/95 backdrop-blur-sm flex items-center justify-between px-4 sm:px-6 lg:px-8 gap-4 shrink-0 z-20">
-      {/* Left Zone: Mobile Menu Trigger + Brand (in topbar mode) + Breadcrumb Trail */}
+    <header className="h-14 border-b border-slate-200 dark:border-slate-800/90 bg-white dark:bg-[#0d1117] flex items-center justify-between px-4 sm:px-6 lg:px-8 gap-4 shrink-0 z-20">
+      {/* Left: Mobile Trigger + Brand (topbar mode) + Contextual Breadcrumbs */}
       <div className="flex items-center gap-3 min-w-0">
         <button
           type="button"
           onClick={onOpenMobileMenu}
-          className="lg:hidden p-2 rounded-lg text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors shrink-0"
+          className="lg:hidden p-2 rounded-md text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors shrink-0"
           aria-label="Open navigation menu"
         >
           <Menu size={18} />
@@ -1238,21 +1339,21 @@ export function WorkspaceTopBar({
           <button
             type="button"
             onClick={onGoHome}
-            className="hidden lg:flex items-center gap-2.5 pr-3 mr-1 border-r border-slate-200 dark:border-slate-800 shrink-0"
+            className="hidden lg:flex items-center gap-2 pr-3 mr-1 border-r border-slate-200 dark:border-slate-800 shrink-0"
           >
-            <div className="w-7 h-7 rounded-lg bg-emerald-600 dark:bg-emerald-500/15 border border-emerald-500/30 flex items-center justify-center text-white dark:text-emerald-400">
-              <Shield size={16} />
+            <div className="w-7 h-7 rounded-md bg-slate-900 dark:bg-blue-600/20 border border-slate-800 dark:border-blue-500/35 flex items-center justify-center text-white dark:text-blue-400">
+              <Shield size={15} />
             </div>
             <span className="font-semibold text-sm tracking-tight text-slate-900 dark:text-slate-100 whitespace-nowrap">
-              NetSec Tool
+              NetSec Enterprise
             </span>
           </button>
         )}
 
-        <div className="flex items-center gap-2 min-w-0 text-sm">
+        <nav aria-label="Breadcrumb" className="flex items-center gap-2 min-w-0 text-sm">
           {activeTabMeta?.category && (
             <>
-              <span className="hidden md:inline text-slate-400 dark:text-slate-500 truncate max-w-[180px] whitespace-nowrap">
+              <span className="hidden md:inline text-slate-500 dark:text-slate-400 truncate max-w-[180px] whitespace-nowrap">
                 {activeTabMeta.category}
               </span>
               <span className="hidden md:inline text-slate-300 dark:text-slate-700" aria-hidden="true">
@@ -1263,24 +1364,24 @@ export function WorkspaceTopBar({
           <h2 className="font-semibold text-[15px] text-slate-900 dark:text-slate-100 truncate whitespace-nowrap">
             {activeTabMeta?.name || 'Dashboard Overview'}
           </h2>
-        </div>
+        </nav>
       </div>
 
-      {/* Center Zone: Global Smart Search (⌘K) */}
+      {/* Center: Global Command Search */}
       <div className="flex-1 flex justify-center max-w-lg min-w-0">
         <GlobalHeaderSearch tabs={filteredTabs} onSelectTab={onSelectSearchTab} />
       </div>
 
-      {/* Right Zone: Quick IP Inspect + Workspace Layout Control + SOC Auth */}
+      {/* Right: Quick IP Inspect + Workspace Popover + Operator Access + Theme */}
       <div className="flex items-center gap-2 shrink-0">
         <form
           onSubmit={(e) => {
             e.preventDefault();
             onSubmitQuickInspect();
           }}
-          className="hidden 2xl:flex items-center gap-1.5 bg-slate-100 dark:bg-slate-900 border border-slate-200/90 dark:border-slate-800 rounded-lg px-2.5 py-1.5 focus-within:border-emerald-500/60 transition-colors"
+          className="hidden 2xl:flex items-center gap-1.5 bg-slate-50 dark:bg-[#11161f] border border-slate-200 dark:border-slate-800 rounded-md px-2.5 py-1.5 focus-within:border-blue-500/70 transition-colors"
         >
-          <Crosshair size={13} className="text-emerald-600 dark:text-emerald-400 shrink-0" />
+          <Crosshair size={13} className="text-blue-600 dark:text-blue-400 shrink-0" />
           <input
             type="text"
             value={quickInspectInput}
@@ -1291,25 +1392,25 @@ export function WorkspaceTopBar({
           />
           <button
             type="submit"
-            className="px-2 py-0.5 rounded bg-emerald-600 hover:bg-emerald-500 text-white text-[11px] font-semibold transition-colors whitespace-nowrap"
+            className="px-2 py-0.5 rounded bg-blue-600 hover:bg-blue-500 text-white text-[11px] font-semibold transition-colors whitespace-nowrap"
           >
-            Go
+            Inspect
           </button>
         </form>
 
-        {/* Workspace Layout & Appearance Quick Popover */}
+        {/* Workspace Display Popover */}
         <div ref={layoutMenuRef} className="relative">
           <button
             type="button"
             data-testid="workspace-layout-trigger"
             onClick={() => setLayoutMenuOpen((prev) => !prev)}
             className={cn(
-              'px-2.5 py-2 rounded-lg border text-xs font-medium inline-flex items-center gap-1.5 transition-colors whitespace-nowrap',
+              'px-2.5 py-1.5 rounded-md border text-xs font-medium inline-flex items-center gap-1.5 transition-colors whitespace-nowrap',
               layoutMenuOpen
-                ? 'bg-emerald-500/12 border-emerald-500/40 text-emerald-700 dark:text-emerald-300'
-                : 'bg-slate-100/80 dark:bg-slate-900 border-slate-200/90 dark:border-slate-800 text-slate-700 dark:text-slate-300 hover:bg-slate-200/70 dark:hover:bg-slate-800'
+                ? 'bg-blue-600/10 border-blue-500/40 text-blue-700 dark:text-blue-300'
+                : 'bg-slate-50 dark:bg-[#11161f] border-slate-200 dark:border-slate-800 text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'
             )}
-            title="Workspace layout, menu mode & display settings"
+            title="Workspace layout, density & corporate settings"
           >
             <LayoutGrid size={14} />
             <span className="hidden sm:inline">Workspace</span>
@@ -1318,7 +1419,7 @@ export function WorkspaceTopBar({
           {layoutMenuOpen && (
             <div
               data-testid="workspace-layout-popover"
-              className="absolute right-0 top-11 z-50 w-72 bg-white dark:bg-[#11161f] border border-slate-200 dark:border-slate-800 rounded-xl shadow-2xl p-3.5 space-y-3.5 text-xs"
+              className="absolute right-0 top-10 z-50 w-72 bg-white dark:bg-[#11161f] border border-slate-200 dark:border-slate-800 rounded-xl shadow-2xl p-3.5 space-y-3.5 text-xs"
             >
               <div className="flex items-center justify-between pb-2 border-b border-slate-100 dark:border-slate-800">
                 <span className="font-semibold text-slate-900 dark:text-slate-100">
@@ -1327,19 +1428,18 @@ export function WorkspaceTopBar({
                 <button
                   type="button"
                   onClick={onToggleTheme}
-                  className="inline-flex items-center gap-1.5 px-2 py-1 rounded-md bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200 hover:bg-slate-200 dark:hover:bg-slate-700 transition-colors"
+                  className="inline-flex items-center gap-1.5 px-2 py-1 rounded bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200 hover:bg-slate-200 dark:hover:bg-slate-700 transition-colors"
                 >
-                  {isDark ? <Sun size={13} /> : <Moon size={13} />}
+                  {isDark ? <Sun size={12} /> : <Moon size={12} />}
                   <span>{isDark ? 'Light' : 'Dark'}</span>
                 </button>
               </div>
 
-              {/* Navigation Mode */}
               <div className="space-y-1.5">
                 <div className="text-[11px] font-medium text-slate-500 dark:text-slate-400">
-                  Navigation Menu Style
+                  Navigation Style
                 </div>
-                <div className="grid grid-cols-3 gap-1 p-1 bg-slate-100 dark:bg-slate-900 rounded-lg">
+                <div className="grid grid-cols-3 gap-1 p-1 bg-slate-100 dark:bg-[#0b0f15] rounded-md">
                   {(
                     [
                       { id: 'sidebar' as const, label: 'Sidebar', icon: PanelLeft },
@@ -1352,25 +1452,24 @@ export function WorkspaceTopBar({
                       type="button"
                       onClick={() => onChangeNavLayout(id)}
                       className={cn(
-                        'py-1.5 px-2 rounded-md text-[11px] font-medium flex flex-col items-center gap-1 transition-colors',
+                        'py-1.5 px-2 rounded text-[11px] font-medium flex flex-col items-center gap-1 transition-colors',
                         navLayout === id
-                          ? 'bg-white dark:bg-slate-800 text-emerald-700 dark:text-emerald-400 shadow-xs'
+                          ? 'bg-white dark:bg-slate-800 text-blue-700 dark:text-blue-400 shadow-xs'
                           : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200'
                       )}
                     >
-                      <Icon size={14} />
+                      <Icon size={13} />
                       <span>{label}</span>
                     </button>
                   ))}
                 </div>
               </div>
 
-              {/* Canvas Width */}
               <div className="space-y-1.5">
                 <div className="text-[11px] font-medium text-slate-500 dark:text-slate-400">
-                  Content Canvas Width
+                  Canvas Width
                 </div>
-                <div className="grid grid-cols-3 gap-1 p-1 bg-slate-100 dark:bg-slate-900 rounded-lg">
+                <div className="grid grid-cols-3 gap-1 p-1 bg-slate-100 dark:bg-[#0b0f15] rounded-md">
                   {(
                     [
                       { id: 'focused' as const, label: 'Focused' },
@@ -1383,9 +1482,9 @@ export function WorkspaceTopBar({
                       type="button"
                       onClick={() => onChangeCanvasWidth(id)}
                       className={cn(
-                        'py-1.5 px-2 rounded-md text-[11px] font-medium transition-colors whitespace-nowrap',
+                        'py-1.5 px-2 rounded text-[11px] font-medium transition-colors whitespace-nowrap',
                         canvasWidth === id
-                          ? 'bg-white dark:bg-slate-800 text-emerald-700 dark:text-emerald-400 shadow-xs'
+                          ? 'bg-white dark:bg-slate-800 text-blue-700 dark:text-blue-400 shadow-xs'
                           : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200'
                       )}
                     >
@@ -1395,67 +1494,113 @@ export function WorkspaceTopBar({
                 </div>
               </div>
 
-              {/* Dashboard Grid Mode */}
-              <div className="space-y-1.5">
-                <div className="text-[11px] font-medium text-slate-500 dark:text-slate-400">
-                  Dashboard Grid
+              <div className="grid grid-cols-2 gap-2">
+                <div className="space-y-1">
+                  <div className="text-[11px] font-medium text-slate-500 dark:text-slate-400">
+                    Dashboard Grid
+                  </div>
+                  <div className="grid grid-cols-2 gap-1 p-1 bg-slate-100 dark:bg-[#0b0f15] rounded-md">
+                    <button
+                      type="button"
+                      onClick={() => onChangeDashboardGrid('expansive')}
+                      title="2-Column Grid"
+                      className={cn(
+                        'py-1 rounded text-[11px] font-medium flex items-center justify-center transition-colors',
+                        dashboardGrid === 'expansive'
+                          ? 'bg-white dark:bg-slate-800 text-blue-700 dark:text-blue-400 shadow-xs'
+                          : 'text-slate-500 dark:text-slate-400'
+                      )}
+                    >
+                      <Maximize2 size={12} />
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => onChangeDashboardGrid('single')}
+                      title="Single Stack"
+                      className={cn(
+                        'py-1 rounded text-[11px] font-medium flex items-center justify-center transition-colors',
+                        dashboardGrid === 'single'
+                          ? 'bg-white dark:bg-slate-800 text-blue-700 dark:text-blue-400 shadow-xs'
+                          : 'text-slate-500 dark:text-slate-400'
+                      )}
+                    >
+                      <Minimize2 size={12} />
+                    </button>
+                  </div>
                 </div>
-                <div className="grid grid-cols-2 gap-1 p-1 bg-slate-100 dark:bg-slate-900 rounded-lg">
-                  <button
-                    type="button"
-                    onClick={() => onChangeDashboardGrid('expansive')}
-                    className={cn(
-                      'py-1.5 px-2 rounded-md text-[11px] font-medium flex items-center justify-center gap-1.5 transition-colors',
-                      dashboardGrid === 'expansive'
-                        ? 'bg-white dark:bg-slate-800 text-emerald-700 dark:text-emerald-400 shadow-xs'
-                        : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200'
-                    )}
-                  >
-                    <Maximize2 size={12} />
-                    <span>2-Col Grid</span>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => onChangeDashboardGrid('single')}
-                    className={cn(
-                      'py-1.5 px-2 rounded-md text-[11px] font-medium flex items-center justify-center gap-1.5 transition-colors',
-                      dashboardGrid === 'single'
-                        ? 'bg-white dark:bg-slate-800 text-emerald-700 dark:text-emerald-400 shadow-xs'
-                        : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200'
-                    )}
-                  >
-                    <Minimize2 size={12} />
-                    <span>Single Stack</span>
-                  </button>
+
+                <div className="space-y-1">
+                  <div className="text-[11px] font-medium text-slate-500 dark:text-slate-400">
+                    UI Density
+                  </div>
+                  <div className="grid grid-cols-2 gap-1 p-1 bg-slate-100 dark:bg-[#0b0f15] rounded-md">
+                    <button
+                      type="button"
+                      onClick={() => onChangeUiDensity('standard')}
+                      className={cn(
+                        'py-1 rounded text-[10px] font-medium transition-colors',
+                        uiDensity === 'standard'
+                          ? 'bg-white dark:bg-slate-800 text-blue-700 dark:text-blue-400 shadow-xs'
+                          : 'text-slate-500 dark:text-slate-400'
+                      )}
+                    >
+                      Std
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => onChangeUiDensity('compact')}
+                      className={cn(
+                        'py-1 rounded text-[10px] font-medium transition-colors',
+                        uiDensity === 'compact'
+                          ? 'bg-white dark:bg-slate-800 text-blue-700 dark:text-blue-400 shadow-xs'
+                          : 'text-slate-500 dark:text-slate-400'
+                      )}
+                    >
+                      Dense
+                    </button>
+                  </div>
                 </div>
               </div>
 
-              <button
-                type="button"
-                onClick={() => {
-                  setLayoutMenuOpen(false);
-                  onOpenCustomizer('layout');
-                }}
-                className="w-full py-2 px-3 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white font-semibold flex items-center justify-center gap-1.5 transition-colors"
-              >
-                <Sliders size={13} />
-                <span>Open Menu &amp; Workspace Studio</span>
-              </button>
+              <div className="grid grid-cols-2 gap-1.5 pt-1">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setLayoutMenuOpen(false);
+                    onOpenCustomizer('corporate');
+                  }}
+                  className="py-2 px-2.5 rounded-md border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800/80 hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-200 font-semibold flex items-center justify-center gap-1.5 transition-colors"
+                >
+                  <Building2 size={12} />
+                  <span>Corporate</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setLayoutMenuOpen(false);
+                    onOpenCustomizer('menu');
+                  }}
+                  className="py-2 px-2.5 rounded-md bg-blue-600 hover:bg-blue-500 text-white font-semibold flex items-center justify-center gap-1.5 transition-colors"
+                >
+                  <Sliders size={12} />
+                  <span>Menu Studio</span>
+                </button>
+              </div>
             </div>
           )}
         </div>
 
-        {/* SOC Operator Access Button */}
+        {/* Operator RBAC Access Button */}
         <button
           type="button"
           onClick={onOpenSocAuthOrCases}
           className={cn(
-            'px-3 py-2 rounded-lg border text-xs font-semibold inline-flex items-center gap-1.5 transition-colors whitespace-nowrap shrink-0',
+            'px-3 py-1.5 rounded-md border text-xs font-semibold inline-flex items-center gap-1.5 transition-colors whitespace-nowrap shrink-0',
             socUser
-              ? 'bg-emerald-500/12 border-emerald-500/35 text-emerald-700 dark:text-emerald-300'
+              ? 'bg-blue-600/10 border-blue-500/35 text-blue-700 dark:text-blue-300'
               : !socAuthInitialized
-              ? 'bg-amber-500/12 border-amber-500/35 text-amber-700 dark:text-amber-300'
-              : 'bg-slate-100/80 dark:bg-slate-900 border-slate-200/90 dark:border-slate-800 text-slate-700 dark:text-slate-200 hover:bg-slate-200/70 dark:hover:bg-slate-800'
+              ? 'bg-amber-500/10 border-amber-500/35 text-amber-700 dark:text-amber-300'
+              : 'bg-slate-50 dark:bg-[#11161f] border-slate-200 dark:border-slate-800 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800'
           )}
           title="SOC Operator Authentication & Access Control"
         >
@@ -1464,20 +1609,20 @@ export function WorkspaceTopBar({
             {socUser
               ? `${socUser.username} (${socUser.role})`
               : !socAuthInitialized
-              ? 'Claim Admin'
-              : 'SOC Sign In'}
+              ? 'Initialize Admin'
+              : 'Operator Sign In'}
           </span>
         </button>
 
-        {/* Direct Theme Toggle */}
+        {/* Theme Switch */}
         <button
           type="button"
           onClick={onToggleTheme}
-          className="p-2 text-slate-500 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-100 hover:bg-slate-100 dark:hover:bg-slate-800 rounded-lg transition-colors shrink-0"
+          className="p-2 text-slate-500 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-100 hover:bg-slate-100 dark:hover:bg-slate-800 rounded-md transition-colors shrink-0"
           title={isDark ? 'Switch to Light Mode' : 'Switch to Dark Mode'}
           aria-label={isDark ? 'Switch to Light Mode' : 'Switch to Dark Mode'}
         >
-          {isDark ? <Sun size={18} /> : <Moon size={18} />}
+          {isDark ? <Sun size={17} /> : <Moon size={17} />}
         </button>
       </div>
     </header>

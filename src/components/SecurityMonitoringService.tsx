@@ -35,6 +35,7 @@ import {
   Trash2,
   Power,
   Target,
+  Clock,
 } from 'lucide-react';
 import { useToast } from './Toast';
 import {
@@ -51,6 +52,7 @@ import {
 import SecMonScopeManager from './SecMonScopeManager';
 import SecMonCustomizeDrawer from './SecMonCustomizeDrawer';
 import SecMonAssetMonitorPanel from './SecMonAssetMonitorPanel';
+import SecMonThreatTimeline from './SecMonThreatTimeline';
 import type { DriftSoarSandboxPayload } from './SecMonDriftMonitorPanel';
 
 const QUICK_THREAT_SIMULATIONS = [
@@ -445,6 +447,15 @@ export default function SecurityMonitoringService({
       case 'asset_monitor':
         return (
           <SecMonAssetMonitorPanel
+            onSendToSoarSandbox={onSendToSoarSandbox}
+            onNavigateTab={onNavigateTab}
+          />
+        );
+
+      case 'threat_timeline':
+        return (
+          <SecMonThreatTimeline
+            compact={isCompact}
             onSendToSoarSandbox={onSendToSoarSandbox}
             onNavigateTab={onNavigateTab}
           />
@@ -1397,6 +1408,27 @@ export default function SecurityMonitoringService({
         <div className="flex items-center gap-2 flex-wrap">
           <button
             type="button"
+            onClick={() => {
+              if (uiConfig.hiddenPanels.includes('threat_timeline')) {
+                togglePanelVisibility('threat_timeline');
+              }
+              setCollapsedPanels((prev) => ({ ...prev, threat_timeline: false }));
+              window.setTimeout(() => {
+                document
+                  .getElementById('secmon-panel-threat_timeline')
+                  ?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+              }, 40);
+            }}
+            data-testid="jump-secmon-timeline-btn"
+            className="px-3.5 py-2 rounded-xl font-bold text-xs bg-blue-600 hover:bg-blue-500 text-white flex items-center gap-1.5 transition-colors"
+            title="Jump to the Chronological Threat Event Timeline for forensic auditing"
+          >
+            <Clock size={14} />
+            Audit Timeline
+          </button>
+
+          <button
+            type="button"
             onClick={() => setIsCustomizerOpen((prev) => !prev)}
             data-testid="open-secmon-customizer-btn"
             className={`px-3.5 py-2 rounded-xl font-bold text-xs flex items-center gap-1.5 transition-colors border ${
@@ -1495,7 +1527,10 @@ export default function SecurityMonitoringService({
             const dropPos = dropTargetPanel?.id === panelId ? dropTargetPanel.position : null;
             const fullWidthInSplit =
               uiConfig.layoutMode === 'split' &&
-              (panelId === 'asset_monitor' || panelId === 'scope' || panelId === 'alerts');
+              (panelId === 'asset_monitor' ||
+                panelId === 'threat_timeline' ||
+                panelId === 'scope' ||
+                panelId === 'alerts');
 
             return (
               <section

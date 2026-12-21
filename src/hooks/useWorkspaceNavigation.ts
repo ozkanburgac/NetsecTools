@@ -4,6 +4,27 @@ export type NavLayoutMode = 'sidebar' | 'rail' | 'topbar';
 export type CanvasWidthMode = 'focused' | 'wide' | 'full';
 export type DashboardGridMode = 'expansive' | 'single';
 export type WidgetSpanMode = 'full' | 'half';
+export type UiDensityMode = 'standard' | 'compact';
+export type CorporateEnvironment = 'Production' | 'Staging' | 'Disaster Recovery' | 'Air-Gapped';
+export type DataClassification = 'Internal' | 'Confidential' | 'Restricted' | 'Public';
+
+export interface CorporateProfile {
+  organizationName: string;
+  department: string;
+  environment: CorporateEnvironment;
+  classification: DataClassification;
+  showClassificationBar: boolean;
+  utcClock: boolean;
+}
+
+export const DEFAULT_CORPORATE_PROFILE: CorporateProfile = {
+  organizationName: 'Enterprise Security Operations',
+  department: 'Cyber Defense & SIEM',
+  environment: 'Production',
+  classification: 'Confidential',
+  showClassificationBar: true,
+  utcClock: true,
+};
 
 export interface WorkspacePreset {
   id: string;
@@ -51,7 +72,7 @@ export const DEFAULT_WIDGET_SPANS: Record<string, WidgetSpanMode> = {
 export const WORKSPACE_PRESETS: WorkspacePreset[] = [
   {
     id: 'full_suite',
-    name: 'Full Security Suite',
+    name: 'Full Enterprise Suite',
     description: 'All 32 security modules active with expansive 1480px workspace and 2-column telemetry grid.',
     enabledTabIds: [
       'dashboard', 'metadefender', 'secmon', 'syslogsiem', 'soccases', 'soarhub', 'threathistory', 'networkmap', 'reportgen',
@@ -79,8 +100,8 @@ export const WORKSPACE_PRESETS: WorkspacePreset[] = [
   },
   {
     id: 'threat_hunt',
-    name: 'Threat Hunting & OSINT',
-    description: 'Streamlined for threat intelligence, IOC enrichment, CVE triage, PCAP forensics, and dark-web recon.',
+    name: 'Threat Intelligence & Forensics',
+    description: 'Streamlined for threat intelligence, IOC enrichment, CVE triage, PCAP forensics, and external recon.',
     enabledTabIds: [
       'dashboard', 'osint', 'threatintel', 'iocdb', 'threatgeomap', 'cve',
       'pcap', 'webanalysis', 'dns', 'fingerprint', 'metadefender', 'settings',
@@ -92,7 +113,7 @@ export const WORKSPACE_PRESETS: WorkspacePreset[] = [
   },
   {
     id: 'network_recon',
-    name: 'Attack Surface & Recon',
+    name: 'Attack Surface & Compliance Audit',
     description: 'Curated for port discovery, Nmap/ZMap sweeps, vulnerability auditing, topology mapping, and IP subnetting.',
     enabledTabIds: [
       'dashboard', 'secmon', 'nmap', 'zmap', 'portscan', 'networkmap',
@@ -116,6 +137,8 @@ const STORAGE_KEYS = {
   customCategories: 'netsec_custom_categories_v1',
   categoryOrder: 'netsec_category_order_v1',
   tabCategoryOverrides: 'netsec_tab_category_overrides_v1',
+  uiDensity: 'netsec_ui_density_v1',
+  corporateProfile: 'netsec_corporate_profile_v1',
 } as const;
 
 function readJsonStorage<T>(key: string, fallback: T): T {
@@ -189,6 +212,20 @@ export function useWorkspaceNavigation() {
     return {};
   });
 
+  const [uiDensity, setUiDensityState] = useState<UiDensityMode>(() => {
+    const saved = localStorage.getItem(STORAGE_KEYS.uiDensity);
+    if (saved === 'standard' || saved === 'compact') return saved;
+    return 'standard';
+  });
+
+  const [corporateProfile, setCorporateProfileState] = useState<CorporateProfile>(() => {
+    const parsed = readJsonStorage<Partial<CorporateProfile>>(STORAGE_KEYS.corporateProfile, {});
+    return {
+      ...DEFAULT_CORPORATE_PROFILE,
+      ...(parsed && typeof parsed === 'object' ? parsed : {}),
+    };
+  });
+
   // Sync to localStorage
   useEffect(() => {
     try { localStorage.setItem(STORAGE_KEYS.navLayout, navLayout); } catch {}
@@ -230,6 +267,14 @@ export function useWorkspaceNavigation() {
     try { localStorage.setItem(STORAGE_KEYS.tabCategoryOverrides, JSON.stringify(tabCategoryOverrides)); } catch {}
   }, [tabCategoryOverrides]);
 
+  useEffect(() => {
+    try { localStorage.setItem(STORAGE_KEYS.uiDensity, uiDensity); } catch {}
+  }, [uiDensity]);
+
+  useEffect(() => {
+    try { localStorage.setItem(STORAGE_KEYS.corporateProfile, JSON.stringify(corporateProfile)); } catch {}
+  }, [corporateProfile]);
+
   const setNavLayout = useCallback((mode: NavLayoutMode) => setNavLayoutState(mode), []);
 
   const setSidebarWidth = useCallback((width: number) => {
@@ -239,6 +284,20 @@ export function useWorkspaceNavigation() {
 
   const setCanvasWidth = useCallback((mode: CanvasWidthMode) => setCanvasWidthState(mode), []);
   const setDashboardGrid = useCallback((mode: DashboardGridMode) => setDashboardGridState(mode), []);
+  const setUiDensity = useCallback((mode: UiDensityMode) => setUiDensityState(mode), []);
+
+  const updateCorporateProfile = useCallback((patch: Partial<CorporateProfile>) => {
+    setCorporateProfileState((prev) => ({
+      ...prev,
+      ...patch,
+      organizationName:
+        patch.organizationName !== undefined
+          ? patch.organizationName.slice(0, 64)
+          : prev.organizationName,
+      department:
+        patch.department !== undefined ? patch.department.slice(0, 48) : prev.department,
+    }));
+  }, []);
 
   const toggleWidgetSpan = useCallback((widgetId: string) => {
     setWidgetSpansState((prev) => ({
@@ -347,6 +406,7 @@ export function useWorkspaceNavigation() {
     setCustomCategoriesState([]);
     setCategoryOrderState([...DEFAULT_CATEGORIES]);
     setTabCategoryOverridesState({});
+    setUiDensityState('standard');
   }, []);
 
   // Build deduplicated ordered list of all active categories (built-in + custom)
@@ -367,6 +427,10 @@ export function useWorkspaceNavigation() {
     setCanvasWidth,
     dashboardGrid,
     setDashboardGrid,
+    uiDensity,
+    setUiDensity,
+    corporateProfile,
+    updateCorporateProfile,
     widgetSpans,
     toggleWidgetSpan,
     pinnedTabIds,

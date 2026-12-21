@@ -286,7 +286,7 @@ export default function GlobalHeaderSearch({ tabs, onSelectTab }: GlobalHeaderSe
           data-testid="global-header-search-input"
           aria-label="Global quick search"
           placeholder="Search modules or lookup IP, domain, CVE... (⌘K)"
-          className="w-full pl-9 pr-12 py-2 bg-slate-100/90 dark:bg-slate-900 border border-slate-200/90 dark:border-slate-800 rounded-lg text-xs text-slate-800 dark:text-slate-200 placeholder:text-slate-400 focus:outline-none focus:border-emerald-500/70 transition-colors font-sans"
+          className="w-full pl-9 pr-12 py-2 bg-slate-100/90 dark:bg-slate-900 border border-slate-200/90 dark:border-slate-800 rounded-md text-xs text-slate-800 dark:text-slate-200 placeholder:text-slate-400 focus:outline-none focus:border-blue-500/70 transition-colors font-sans"
         />
         {query ? (
           <button
@@ -315,9 +315,9 @@ export default function GlobalHeaderSearch({ tabs, onSelectTab }: GlobalHeaderSe
         >
           {/* Entity Badge Header */}
           {query.trim() && (
-            <div className="p-3 bg-zinc-50 dark:bg-zinc-800/40 flex items-center justify-between gap-2">
-              <span className="text-[11px] font-semibold text-zinc-500">Detected Query Entity:</span>
-              <span className="text-[11px] font-semibold font-mono text-emerald-600 dark:text-emerald-400">
+            <div className="p-3 bg-slate-50 dark:bg-slate-900/60 flex items-center justify-between gap-2">
+              <span className="text-[11px] font-semibold text-slate-500">Detected Query Entity:</span>
+              <span className="text-[11px] font-semibold font-mono text-blue-600 dark:text-blue-400">
                 {detectedEntity.label}
               </span>
             </div>
@@ -326,17 +326,17 @@ export default function GlobalHeaderSearch({ tabs, onSelectTab }: GlobalHeaderSe
           {/* Quick Action Routing Suggestions Based on Entity Type */}
           {detectedEntity.type === 'ip' && (
             <div className="p-2 space-y-1">
-              <div className="px-2 py-1 text-[10px] font-bold uppercase text-zinc-400">
+              <div className="px-2 py-1 text-[10px] font-bold uppercase text-slate-400">
                 Targeted IP Routing Options for &quot;{query.trim()}&quot;
               </div>
               <button
                 type="button"
                 onClick={() => handleExecuteAction('ipcalc', query)}
-                className="w-full text-left p-2 rounded-xl hover:bg-emerald-500/10 hover:text-emerald-400 transition-colors flex items-center justify-between group"
+                className="w-full text-left p-2 rounded-lg hover:bg-blue-600/10 hover:text-blue-600 dark:hover:text-blue-400 transition-colors flex items-center justify-between group"
               >
                 <div className="flex items-center gap-2">
-                  <Calculator size={15} className="text-emerald-500" />
-                  <span className="font-semibold text-zinc-800 dark:text-zinc-200">
+                  <Calculator size={15} className="text-blue-500" />
+                  <span className="font-semibold text-slate-800 dark:text-slate-200">
                     Analyze in IP Calculator &amp; Geolocation
                   </span>
                 </div>
@@ -346,11 +346,11 @@ export default function GlobalHeaderSearch({ tabs, onSelectTab }: GlobalHeaderSe
               <button
                 type="button"
                 onClick={() => handleExecuteAction('portscan', query)}
-                className="w-full text-left p-2 rounded-xl hover:bg-emerald-500/10 hover:text-emerald-400 transition-colors flex items-center justify-between group"
+                className="w-full text-left p-2 rounded-lg hover:bg-blue-600/10 hover:text-blue-600 dark:hover:text-blue-400 transition-colors flex items-center justify-between group"
               >
                 <div className="flex items-center gap-2">
-                  <Server size={15} className="text-emerald-500" />
-                  <span className="font-semibold text-zinc-800 dark:text-zinc-200">
+                  <Server size={15} className="text-blue-500" />
+                  <span className="font-semibold text-slate-800 dark:text-slate-200">
                     Run TCP/UDP Port Scanner on {query.trim()}
                   </span>
                 </div>
@@ -360,11 +360,11 @@ export default function GlobalHeaderSearch({ tabs, onSelectTab }: GlobalHeaderSe
               <button
                 type="button"
                 onClick={() => handleExecuteAction('osint', query)}
-                className="w-full text-left p-2 rounded-xl hover:bg-emerald-500/10 hover:text-emerald-400 transition-colors flex items-center justify-between group"
+                className="w-full text-left p-2 rounded-lg hover:bg-blue-600/10 hover:text-blue-600 dark:hover:text-blue-400 transition-colors flex items-center justify-between group"
               >
                 <div className="flex items-center gap-2">
-                  <Radar size={15} className="text-cyan-400" />
-                  <span className="font-semibold text-zinc-800 dark:text-zinc-200">
+                  <Radar size={15} className="text-cyan-500" />
+                  <span className="font-semibold text-slate-800 dark:text-slate-200">
                     Query OSINT Intelligence Hub for {query.trim()}
                   </span>
                 </div>
@@ -375,17 +375,17 @@ export default function GlobalHeaderSearch({ tabs, onSelectTab }: GlobalHeaderSe
 
           {detectedEntity.type === 'domain' && (
             <div className="p-2 space-y-1">
-              <div className="px-2 py-1 text-[10px] font-bold uppercase text-zinc-400">
+              <div className="px-2 py-1 text-[10px] font-bold uppercase text-slate-400">
                 Targeted Domain Routing Options for &quot;{query.trim()}&quot;
               </div>
               <button
                 type="button"
                 onClick={() => handleExecuteAction('dns', query)}
-                className="w-full text-left p-2 rounded-xl hover:bg-emerald-500/10 hover:text-emerald-400 transition-colors flex items-center justify-between group"
+                className="w-full text-left p-2 rounded-lg hover:bg-blue-600/10 hover:text-blue-600 dark:hover:text-blue-400 transition-colors flex items-center justify-between group"
               >
                 <div className="flex items-center gap-2">
-                  <Globe size={15} className="text-blue-400" />
-                  <span className="font-semibold text-zinc-800 dark:text-zinc-200">
+                  <Globe size={15} className="text-blue-500" />
+                  <span className="font-semibold text-slate-800 dark:text-slate-200">
                     Lookup DNS Records for {query.trim()}
                   </span>
                 </div>
@@ -395,11 +395,11 @@ export default function GlobalHeaderSearch({ tabs, onSelectTab }: GlobalHeaderSe
               <button
                 type="button"
                 onClick={() => handleExecuteAction('webanalysis', query)}
-                className="w-full text-left p-2 rounded-xl hover:bg-emerald-500/10 hover:text-emerald-400 transition-colors flex items-center justify-between group"
+                className="w-full text-left p-2 rounded-lg hover:bg-blue-600/10 hover:text-blue-600 dark:hover:text-blue-400 transition-colors flex items-center justify-between group"
               >
                 <div className="flex items-center gap-2">
-                  <ShieldCheck size={15} className="text-purple-400" />
-                  <span className="font-semibold text-zinc-800 dark:text-zinc-200">
+                  <ShieldCheck size={15} className="text-indigo-500" />
+                  <span className="font-semibold text-slate-800 dark:text-slate-200">
                     Analyze Web Security Headers for {query.trim()}
                   </span>
                 </div>
@@ -409,11 +409,11 @@ export default function GlobalHeaderSearch({ tabs, onSelectTab }: GlobalHeaderSe
               <button
                 type="button"
                 onClick={() => handleExecuteAction('vulnscan', query)}
-                className="w-full text-left p-2 rounded-xl hover:bg-emerald-500/10 hover:text-emerald-400 transition-colors flex items-center justify-between group"
+                className="w-full text-left p-2 rounded-lg hover:bg-blue-600/10 hover:text-blue-600 dark:hover:text-blue-400 transition-colors flex items-center justify-between group"
               >
                 <div className="flex items-center gap-2">
-                  <ShieldAlert size={15} className="text-red-400" />
-                  <span className="font-semibold text-zinc-800 dark:text-zinc-200">
+                  <ShieldAlert size={15} className="text-red-500" />
+                  <span className="font-semibold text-slate-800 dark:text-slate-200">
                     Run WP Scan &amp; OWASP Assessment on {query.trim()}
                   </span>
                 </div>
@@ -424,17 +424,17 @@ export default function GlobalHeaderSearch({ tabs, onSelectTab }: GlobalHeaderSe
 
           {detectedEntity.type === 'cve' && (
             <div className="p-2 space-y-1">
-              <div className="px-2 py-1 text-[10px] font-bold uppercase text-zinc-400">
+              <div className="px-2 py-1 text-[10px] font-bold uppercase text-slate-400">
                 CVE Identifier Routing Options
               </div>
               <button
                 type="button"
                 onClick={() => handleExecuteAction('cve', query)}
-                className="w-full text-left p-2 rounded-xl hover:bg-emerald-500/10 hover:text-emerald-400 transition-colors flex items-center justify-between group"
+                className="w-full text-left p-2 rounded-lg hover:bg-blue-600/10 hover:text-blue-600 dark:hover:text-blue-400 transition-colors flex items-center justify-between group"
               >
                 <div className="flex items-center gap-2">
-                  <Database size={15} className="text-purple-400" />
-                  <span className="font-semibold text-zinc-800 dark:text-zinc-200">
+                  <Database size={15} className="text-indigo-500" />
+                  <span className="font-semibold text-slate-800 dark:text-slate-200">
                     Search {query.trim()} in CVE Database Index
                   </span>
                 </div>
@@ -482,7 +482,7 @@ export default function GlobalHeaderSearch({ tabs, onSelectTab }: GlobalHeaderSe
                     <div
                       key={item.id}
                       data-testid={`global-search-history-item-${idx}`}
-                      className="flex items-center justify-between gap-1 rounded-xl hover:bg-zinc-100 dark:hover:bg-zinc-800/80 transition-colors group pr-1.5"
+                      className="flex items-center justify-between gap-1 rounded-lg hover:bg-slate-100 dark:hover:bg-slate-800/80 transition-colors group pr-1.5"
                     >
                       <button
                         type="button"
@@ -493,13 +493,13 @@ export default function GlobalHeaderSearch({ tabs, onSelectTab }: GlobalHeaderSe
                       >
                         <Clock
                           size={13}
-                          className="text-zinc-400 group-hover:text-emerald-500 shrink-0 transition-colors"
+                          className="text-slate-400 group-hover:text-blue-500 shrink-0 transition-colors"
                         />
                         <div className="min-w-0 flex-1">
-                          <div className="font-mono text-xs font-medium text-zinc-800 dark:text-zinc-200 truncate">
+                          <div className="font-mono text-xs font-medium text-slate-800 dark:text-slate-200 truncate">
                             {item.query}
                           </div>
-                          <div className="text-[10px] text-zinc-500 dark:text-zinc-400 truncate font-mono tabular-nums">
+                          <div className="text-[10px] text-slate-500 dark:text-slate-400 truncate font-mono tabular-nums">
                             <span>{ENTITY_TYPE_LABELS[item.entityType]}</span>
                             <span className="mx-1" aria-hidden="true">·</span>
                             <span>{item.tabName}</span>
@@ -516,7 +516,7 @@ export default function GlobalHeaderSearch({ tabs, onSelectTab }: GlobalHeaderSe
                           onClick={(e) => handlePrefillHistoryItem(e, item.query)}
                           title="Edit query in search bar"
                           aria-label={`Edit ${item.query} in search bar`}
-                          className="p-1.5 rounded-lg text-zinc-400 hover:text-emerald-600 dark:hover:text-emerald-400 hover:bg-emerald-500/10 transition-colors"
+                          className="p-1.5 rounded-md text-slate-400 hover:text-blue-600 dark:hover:text-blue-400 hover:bg-blue-600/10 transition-colors"
                         >
                           <CornerDownLeft size={11} />
                         </button>
@@ -526,7 +526,7 @@ export default function GlobalHeaderSearch({ tabs, onSelectTab }: GlobalHeaderSe
                           onClick={(e) => handleRemoveHistoryItem(e, item.id)}
                           title="Remove from history"
                           aria-label={`Remove ${item.query} from search history`}
-                          className="p-1.5 rounded-lg text-zinc-400 hover:text-red-500 hover:bg-red-500/10 transition-colors"
+                          className="p-1.5 rounded-md text-slate-400 hover:text-red-500 hover:bg-red-500/10 transition-colors"
                         >
                           <X size={11} />
                         </button>
@@ -540,11 +540,11 @@ export default function GlobalHeaderSearch({ tabs, onSelectTab }: GlobalHeaderSe
 
           {/* Matching Tool Navigation Links */}
           <div className="p-2 space-y-1">
-            <div className="px-2 py-1 text-[10px] font-bold uppercase text-zinc-400">
+            <div className="px-2 py-1 text-[10px] font-bold uppercase text-slate-400">
               Available Tool Modules ({matchedTools.length})
             </div>
             {matchedTools.length === 0 ? (
-              <div className="p-3 text-center text-zinc-500 text-[11px]">
+              <div className="p-3 text-center text-slate-500 text-[11px]">
                 No tools match &quot;{query}&quot;
               </div>
             ) : (
@@ -555,17 +555,17 @@ export default function GlobalHeaderSearch({ tabs, onSelectTab }: GlobalHeaderSe
                     key={t.id}
                     type="button"
                     onClick={() => handleExecuteAction(t.id, query)}
-                    className="w-full text-left p-2 rounded-xl hover:bg-zinc-100 dark:hover:bg-zinc-800 transition-colors flex items-center justify-between group"
+                    className="w-full text-left p-2 rounded-lg hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors flex items-center justify-between group"
                   >
                     <div className="flex items-center gap-2.5">
-                      <div className="p-1.5 bg-zinc-100 dark:bg-zinc-800 rounded-lg text-zinc-600 dark:text-zinc-300 group-hover:text-emerald-400">
+                      <div className="p-1.5 bg-slate-100 dark:bg-slate-800 rounded-md text-slate-600 dark:text-slate-300 group-hover:text-blue-600 dark:group-hover:text-blue-400">
                         <Icon size={14} />
                       </div>
-                      <span className="font-semibold text-zinc-800 dark:text-zinc-200">
+                      <span className="font-semibold text-slate-800 dark:text-slate-200">
                         {t.name}
                       </span>
                     </div>
-                    <span className="text-[10px] text-zinc-400 group-hover:text-emerald-400 font-mono flex items-center gap-1">
+                    <span className="text-[10px] text-slate-400 group-hover:text-blue-600 dark:group-hover:text-blue-400 font-mono flex items-center gap-1">
                       Jump to <ArrowRight size={11} />
                     </span>
                   </button>

@@ -145,6 +145,7 @@ export interface ScopeScanReport {
 
 export type SecMonPanelId =
   | 'asset_monitor'
+  | 'threat_timeline'
   | 'scope'
   | 'notifications'
   | 'latency'
@@ -163,6 +164,11 @@ export const SECMON_PANELS: SecMonPanelMeta[] = [
     id: 'asset_monitor',
     label: 'Multi-Target IP & URL Continuous Monitor',
     description: 'Monitor multiple IP addresses and URLs in real time or custom intervals for active ports, defensive vulnerability posture, and CVE advisories.',
+  },
+  {
+    id: 'threat_timeline',
+    label: 'Chronological Threat Event Timeline (Forensic Audit)',
+    description: 'Unified chronological ledger correlating live alerts, attack-surface drift, perimeter scope scans, and historical threat logs with SHA-256 audit exports.',
   },
   {
     id: 'scope',
@@ -209,7 +215,7 @@ export interface SecMonUiConfig {
 }
 
 export const DEFAULT_SECMON_UI_CONFIG: SecMonUiConfig = {
-  panelOrder: ['asset_monitor', 'scope', 'notifications', 'latency', 'ports', 'scan_results', 'alerts'],
+  panelOrder: ['asset_monitor', 'threat_timeline', 'scope', 'notifications', 'latency', 'ports', 'scan_results', 'alerts'],
   hiddenPanels: [],
   density: 'comfortable',
   layoutMode: 'stack',

@@ -105,26 +105,26 @@ export default function DashboardWidgetFrame({
           : 'xl:col-span-12'
       } ${
         isDragging
-          ? 'opacity-45 scale-[0.99] ring-2 ring-emerald-500/70'
+          ? 'opacity-45 scale-[0.99] ring-2 ring-blue-500/70'
           : dropPosition
-          ? 'ring-2 ring-emerald-500/50'
+          ? 'ring-2 ring-blue-500/50'
           : ''
       }`}
     >
       {dropPosition === 'before' && (
         <div
           aria-hidden="true"
-          className="absolute -top-3 left-2 right-2 h-0.5 rounded-full bg-emerald-500 z-30 pointer-events-none"
+          className="absolute -top-3 left-2 right-2 h-0.5 rounded-full bg-blue-500 z-30 pointer-events-none"
         />
       )}
 
       {isCompactReorder ? (
         <div
           onMouseDown={armDrag}
-          className="group bg-white dark:bg-[#11161f] border border-slate-200 dark:border-slate-800 hover:border-emerald-500/50 rounded-xl p-4 flex items-center justify-between gap-4 cursor-grab active:cursor-grabbing"
+          className="group bg-white dark:bg-[#11161f] border border-slate-200 dark:border-slate-800 hover:border-blue-500/50 rounded-xl p-4 flex items-center justify-between gap-4 cursor-grab active:cursor-grabbing"
         >
           <div className="flex items-center gap-3 min-w-0">
-            <div className="p-2 rounded-lg bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 shrink-0">
+            <div className="p-2 rounded-md bg-blue-600/10 text-blue-600 dark:text-blue-400 shrink-0">
               <GripVertical size={17} />
             </div>
             <div className="min-w-0">
@@ -157,7 +157,7 @@ export default function DashboardWidgetFrame({
                 type="button"
                 onClick={() => onToggleSpan(widgetId)}
                 title={spanMode === 'full' ? 'Switch to half width' : 'Expand to full width'}
-                className="px-2 py-1 rounded-md text-[11px] font-medium text-slate-500 dark:text-slate-400 hover:text-emerald-600 dark:hover:text-emerald-400 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors whitespace-nowrap"
+                className="px-2 py-1 rounded text-[11px] font-medium text-slate-500 dark:text-slate-400 hover:text-blue-600 dark:hover:text-blue-400 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors whitespace-nowrap"
               >
                 {spanMode === 'full' ? 'Full' : 'Half'}
               </button>
@@ -168,7 +168,7 @@ export default function DashboardWidgetFrame({
               disabled={index === 0}
               title="Move widget up"
               aria-label={`Move ${title} up`}
-              className="p-1.5 rounded-lg text-slate-400 hover:text-emerald-600 dark:hover:text-emerald-400 hover:bg-slate-100 dark:hover:bg-slate-800 disabled:opacity-30 disabled:pointer-events-none transition-colors"
+              className="p-1.5 rounded text-slate-400 hover:text-blue-600 dark:hover:text-blue-400 hover:bg-slate-100 dark:hover:bg-slate-800 disabled:opacity-30 disabled:pointer-events-none transition-colors"
             >
               <ArrowUp size={15} />
             </button>
@@ -178,7 +178,7 @@ export default function DashboardWidgetFrame({
               disabled={index === total - 1}
               title="Move widget down"
               aria-label={`Move ${title} down`}
-              className="p-1.5 rounded-lg text-slate-400 hover:text-emerald-600 dark:hover:text-emerald-400 hover:bg-slate-100 dark:hover:bg-slate-800 disabled:opacity-30 disabled:pointer-events-none transition-colors"
+              className="p-1.5 rounded text-slate-400 hover:text-blue-600 dark:hover:text-blue-400 hover:bg-slate-100 dark:hover:bg-slate-800 disabled:opacity-30 disabled:pointer-events-none transition-colors"
             >
               <ArrowDown size={15} />
             </button>
@@ -187,7 +187,7 @@ export default function DashboardWidgetFrame({
               onClick={() => onHide(widgetId)}
               title="Hide widget from dashboard"
               aria-label={`Hide ${title}`}
-              className="p-1.5 rounded-lg text-slate-400 hover:text-red-500 hover:bg-red-500/10 transition-colors"
+              className="p-1.5 rounded text-slate-400 hover:text-red-500 hover:bg-red-500/10 transition-colors"
             >
               <EyeOff size={15} />
             </button>
@@ -199,12 +199,12 @@ export default function DashboardWidgetFrame({
             onMouseDown={armDrag}
             onMouseUp={disarmDrag}
             title="Drag to reorder dashboard widget"
-            className="group/handle flex items-center justify-between gap-3 px-3.5 py-2 rounded-xl bg-white dark:bg-[#11161f] border border-slate-200/90 dark:border-slate-800/90 hover:border-emerald-500/40 cursor-grab active:cursor-grabbing select-none transition-colors"
+            className="group/handle flex items-center justify-between gap-3 px-3.5 py-2 rounded-lg bg-white dark:bg-[#11161f] border border-slate-200 dark:border-slate-800 hover:border-blue-500/40 cursor-grab active:cursor-grabbing select-none transition-colors"
           >
             <div className="flex items-center gap-2 min-w-0">
               <GripVertical
                 size={14}
-                className="text-slate-400 group-hover/handle:text-emerald-500 shrink-0 transition-colors"
+                className="text-slate-400 group-hover/handle:text-blue-500 shrink-0 transition-colors"
               />
               <span className="text-[11px] font-mono tabular-nums text-slate-400 shrink-0">
                 {String(index + 1).padStart(2, '0')}
@@ -228,7 +228,7 @@ export default function DashboardWidgetFrame({
                   onClick={() => onToggleSpan(widgetId)}
                   title={spanMode === 'full' ? 'Use half-width column' : 'Expand to full row width'}
                   aria-label={`Toggle width for ${title}`}
-                  className="hidden xl:inline-flex items-center gap-1 px-2 py-1 rounded-md text-[11px] font-medium text-slate-500 dark:text-slate-400 hover:text-emerald-600 dark:hover:text-emerald-400 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors whitespace-nowrap"
+                  className="hidden xl:inline-flex items-center gap-1 px-2 py-1 rounded text-[11px] font-medium text-slate-500 dark:text-slate-400 hover:text-blue-600 dark:hover:text-blue-400 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors whitespace-nowrap"
                 >
                   {spanMode === 'full' ? <Columns2 size={12} /> : <Maximize2 size={12} />}
                   <span>{spanMode === 'full' ? 'Half' : 'Full'}</span>
@@ -240,7 +240,7 @@ export default function DashboardWidgetFrame({
                 disabled={index === 0}
                 title="Move widget up"
                 aria-label={`Move ${title} up`}
-                className="p-1 rounded-md text-slate-400 hover:text-emerald-600 dark:hover:text-emerald-400 hover:bg-slate-100 dark:hover:bg-slate-800 disabled:opacity-30 disabled:pointer-events-none transition-colors"
+                className="p-1 rounded text-slate-400 hover:text-blue-600 dark:hover:text-blue-400 hover:bg-slate-100 dark:hover:bg-slate-800 disabled:opacity-30 disabled:pointer-events-none transition-colors"
               >
                 <ArrowUp size={13} />
               </button>
@@ -250,7 +250,7 @@ export default function DashboardWidgetFrame({
                 disabled={index === total - 1}
                 title="Move widget down"
                 aria-label={`Move ${title} down`}
-                className="p-1 rounded-md text-slate-400 hover:text-emerald-600 dark:hover:text-emerald-400 hover:bg-slate-100 dark:hover:bg-slate-800 disabled:opacity-30 disabled:pointer-events-none transition-colors"
+                className="p-1 rounded text-slate-400 hover:text-blue-600 dark:hover:text-blue-400 hover:bg-slate-100 dark:hover:bg-slate-800 disabled:opacity-30 disabled:pointer-events-none transition-colors"
               >
                 <ArrowDown size={13} />
               </button>
@@ -259,7 +259,7 @@ export default function DashboardWidgetFrame({
                 onClick={() => onHide(widgetId)}
                 title="Hide widget from dashboard"
                 aria-label={`Hide ${title}`}
-                className="p-1 rounded-md text-slate-400 hover:text-red-500 hover:bg-red-500/10 transition-colors"
+                className="p-1 rounded text-slate-400 hover:text-red-500 hover:bg-red-500/10 transition-colors"
               >
                 <EyeOff size={13} />
               </button>
@@ -273,7 +273,7 @@ export default function DashboardWidgetFrame({
       {dropPosition === 'after' && (
         <div
           aria-hidden="true"
-          className="absolute -bottom-3 left-2 right-2 h-0.5 rounded-full bg-emerald-500 z-30 pointer-events-none"
+          className="absolute -bottom-3 left-2 right-2 h-0.5 rounded-full bg-blue-500 z-30 pointer-events-none"
         />
       )}
     </div>

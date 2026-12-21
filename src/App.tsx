@@ -79,11 +79,14 @@ import DashboardQuickActions, {
 import DashboardCustomizer, { ALL_DASHBOARD_WIDGETS } from './components/DashboardCustomizer';
 import DashboardWidgetFrame, { reorderIdList } from './components/DashboardWidgetFrame';
 import {
+  CorporateGovernanceBar,
   WorkspaceSidebar,
   WorkspaceTopBar,
   TopNavRibbon,
+  type CustomizerSection,
   type NavTabDefinition,
 } from './components/WorkspaceNavigation';
+import CorporateExecutiveStrip from './components/CorporateExecutiveStrip';
 import {
   useWorkspaceNavigation,
   type WorkspacePreset,
@@ -136,25 +139,25 @@ function AppContent({
   const { inspectIp } = useIpInspect();
   const [quickInspectInput, setQuickInspectInput] = useState('');
   const [globalTarget, setGlobalTarget] = useState<string | null>(null);
-  const [secmonActiveSection, setSecmonActiveSection] = useState<'asset_monitor' | 'ports' | 'alerts'>('asset_monitor');
+  const [secmonActiveSection, setSecmonActiveSection] = useState<'asset_monitor' | 'threat_timeline' | 'ports' | 'alerts'>('asset_monitor');
   const [isDark, setIsDark] = useState(true);
   const [tabOrder, setTabOrder] = useState<string[]>([]);
   const [coreToolsOrder, setCoreToolsOrder] = useState<string[]>([]);
 
   const [isCustomizerOpen, setIsCustomizerOpen] = useState(false);
-  const [customizerSection, setCustomizerSection] = useState<'layout' | 'menu' | 'widgets'>('menu');
+  const [customizerSection, setCustomizerSection] = useState<CustomizerSection>('menu');
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [quickActionPanel, setQuickActionPanel] = useState<QuickActionPanelData | null>(null);
   const [pendingSandboxPayload, setPendingSandboxPayload] = useState<IncomingSandboxPayload | null>(null);
 
   const workspaceNav = useWorkspaceNavigation();
 
-  const openCustomizer = (section: 'layout' | 'menu' | 'widgets' = 'menu') => {
+  const openCustomizer = (section: CustomizerSection = 'menu') => {
     setCustomizerSection(section);
     setIsCustomizerOpen(true);
   };
 
-  const navigateToSecmonSection = (section: 'asset_monitor' | 'ports' | 'alerts') => {
+  const navigateToSecmonSection = (section: 'asset_monitor' | 'threat_timeline' | 'ports' | 'alerts') => {
     setSecmonActiveSection(section);
     setActiveTab('secmon');
     window.setTimeout(() => {
@@ -725,14 +728,14 @@ function AppContent({
                     }
                   }}
                   className={cn(
-                    "group bg-white dark:bg-[#11161f] border border-slate-200/90 dark:border-slate-800/90 p-5 rounded-xl hover:border-emerald-500/50 transition-colors duration-150 text-left relative cursor-pointer flex flex-col justify-between gap-3",
-                    isCardDragging && "opacity-45 ring-2 ring-emerald-500 scale-[0.98]",
-                    isCardDropTarget && "border-emerald-500 ring-2 ring-emerald-500/40 bg-emerald-500/5"
+                    "group bg-white dark:bg-[#11161f] border border-slate-200/90 dark:border-slate-800/90 p-5 rounded-xl hover:border-blue-500/50 transition-colors duration-150 text-left relative cursor-pointer flex flex-col justify-between gap-3",
+                    isCardDragging && "opacity-45 ring-2 ring-blue-500 scale-[0.98]",
+                    isCardDropTarget && "border-blue-500 ring-2 ring-blue-500/40 bg-blue-500/5"
                   )}
                 >
                   <div
                     title="Drag card to reorder shortcut"
-                    className="absolute top-3 right-3 p-1 rounded-md text-slate-400 opacity-0 group-hover:opacity-100 hover:text-emerald-500 cursor-grab active:cursor-grabbing transition-opacity"
+                    className="absolute top-3 right-3 p-1 rounded-md text-slate-400 opacity-0 group-hover:opacity-100 hover:text-blue-500 cursor-grab active:cursor-grabbing transition-opacity"
                     onClick={(e) => e.stopPropagation()}
                   >
                     <GripVertical size={14} />
@@ -742,7 +745,7 @@ function AppContent({
                       <Icon size={20} className={tool.color} />
                     </div>
                     <div className="flex-1 min-w-0">
-                      <h4 className="font-semibold text-sm text-slate-900 dark:text-slate-100 group-hover:text-emerald-600 dark:group-hover:text-emerald-400 transition-colors flex items-center justify-between gap-1">
+                      <h4 className="font-semibold text-sm text-slate-900 dark:text-slate-100 group-hover:text-blue-600 dark:group-hover:text-blue-400 transition-colors flex items-center justify-between gap-1">
                         <span className="truncate">{tool.name}</span>
                         <ArrowRight size={15} className="shrink-0 opacity-0 group-hover:opacity-100 transition-opacity" />
                       </h4>
@@ -789,204 +792,216 @@ function AppContent({
   };
 
   return (
-    <div className="flex h-screen bg-slate-50 dark:bg-[#090c11] text-slate-900 dark:text-slate-100 font-sans overflow-hidden">
-      {/* Adaptive Left Navigation (Expanded Resizable Sidebar / Compact Icon Rail / Mobile Drawer) */}
-      <WorkspaceSidebar
-        navLayout={workspaceNav.navLayout}
-        sidebarWidth={workspaceNav.sidebarWidth}
-        onResizeSidebar={workspaceNav.setSidebarWidth}
-        onChangeNavLayout={workspaceNav.setNavLayout}
-        tabs={filteredTabs}
-        orderedCategories={workspaceNav.orderedCategories}
-        customCategories={workspaceNav.customCategories}
-        activeTab={activeTab}
-        secmonActiveSection={secmonActiveSection}
-        pinnedTabIds={workspaceNav.pinnedTabIds}
-        collapsedCategories={workspaceNav.collapsedCategories}
-        secmonState={secmonBadgeState}
-        mobileOpen={mobileMenuOpen}
-        onCloseMobile={() => setMobileMenuOpen(false)}
-        onSelectTab={handleSelectNavTab}
-        onNavigateSecmonSection={navigateToSecmonSection}
-        onTogglePinTab={workspaceNav.togglePinTab}
-        onToggleCategoryCollapse={workspaceNav.toggleCategoryCollapse}
-        onExpandAllCategories={workspaceNav.expandAllCategories}
-        onCollapseAllCategories={() =>
-          workspaceNav.collapseAllCategories(workspaceNav.orderedCategories)
-        }
-        onReorderCategories={workspaceNav.reorderCategories}
-        onReorderTab={handleReorderNavTab}
-        onMoveTabToCategory={workspaceNav.assignTabCategory}
-        onOpenCustomizer={openCustomizer}
+    <div className="flex flex-col h-screen bg-slate-50 dark:bg-[#090c11] text-slate-900 dark:text-slate-100 font-sans overflow-hidden">
+      {/* Enterprise Classification & Environment Governance Strip */}
+      <CorporateGovernanceBar
+        profile={workspaceNav.corporateProfile}
+        socUser={socUser}
+        onEditProfile={() => openCustomizer('corporate')}
       />
 
-      {/* Main Content Shell */}
-      <div className="flex-1 flex flex-col min-w-0 overflow-hidden">
-        <WorkspaceTopBar
+      <div className="flex flex-1 min-h-0 overflow-hidden">
+        {/* Adaptive Left Navigation (Expanded Resizable Sidebar / Compact Icon Rail / Mobile Drawer) */}
+        <WorkspaceSidebar
           navLayout={workspaceNav.navLayout}
-          canvasWidth={workspaceNav.canvasWidth}
-          dashboardGrid={workspaceNav.dashboardGrid}
-          isDark={isDark}
-          activeTabMeta={activeTabMeta}
-          filteredTabs={filteredTabs}
-          quickInspectInput={quickInspectInput}
-          onQuickInspectInputChange={setQuickInspectInput}
-          onSubmitQuickInspect={() => {
-            if (quickInspectInput.trim()) {
-              inspectIp(quickInspectInput.trim(), 'Header Quick IP Inspect');
-              setQuickInspectInput('');
-            }
-          }}
-          socAuthInitialized={socAuthStatus.initialized}
-          socProtectionEnabled={socAuthStatus.protectionEnabled}
-          socUser={socUser}
-          onOpenSocAuthOrCases={() => (socUser ? setActiveTab('soccases') : openAuthModal())}
-          onOpenMobileMenu={() => setMobileMenuOpen(true)}
-          onSelectSearchTab={(tabId, target) => {
-            if (target) setGlobalTarget(target);
-            handleSelectNavTab(tabId);
-          }}
+          uiDensity={workspaceNav.uiDensity}
+          corporateProfile={workspaceNav.corporateProfile}
+          sidebarWidth={workspaceNav.sidebarWidth}
+          onResizeSidebar={workspaceNav.setSidebarWidth}
           onChangeNavLayout={workspaceNav.setNavLayout}
-          onChangeCanvasWidth={workspaceNav.setCanvasWidth}
-          onChangeDashboardGrid={workspaceNav.setDashboardGrid}
-          onToggleTheme={toggleTheme}
+          tabs={filteredTabs}
+          orderedCategories={workspaceNav.orderedCategories}
+          customCategories={workspaceNav.customCategories}
+          activeTab={activeTab}
+          secmonActiveSection={secmonActiveSection}
+          pinnedTabIds={workspaceNav.pinnedTabIds}
+          collapsedCategories={workspaceNav.collapsedCategories}
+          secmonState={secmonBadgeState}
+          mobileOpen={mobileMenuOpen}
+          onCloseMobile={() => setMobileMenuOpen(false)}
+          onSelectTab={handleSelectNavTab}
+          onNavigateSecmonSection={navigateToSecmonSection}
+          onTogglePinTab={workspaceNav.togglePinTab}
+          onToggleCategoryCollapse={workspaceNav.toggleCategoryCollapse}
+          onExpandAllCategories={workspaceNav.expandAllCategories}
+          onCollapseAllCategories={() =>
+            workspaceNav.collapseAllCategories(workspaceNav.orderedCategories)
+          }
+          onReorderCategories={workspaceNav.reorderCategories}
+          onReorderTab={handleReorderNavTab}
+          onMoveTabToCategory={workspaceNav.assignTabCategory}
           onOpenCustomizer={openCustomizer}
-          onGoHome={() => handleSelectNavTab('dashboard')}
         />
 
-        {/* Secondary Horizontal Navigation Ribbon when Top Bar mode is active */}
-        {workspaceNav.navLayout === 'topbar' && (
-          <TopNavRibbon
-            tabs={filteredTabs}
-            orderedCategories={workspaceNav.orderedCategories}
-            activeTab={activeTab}
-            pinnedTabIds={workspaceNav.pinnedTabIds}
-            secmonState={secmonBadgeState}
-            onSelectTab={handleSelectNavTab}
-            onNavigateSecmonSection={navigateToSecmonSection}
-            onTogglePinTab={workspaceNav.togglePinTab}
+        {/* Main Content Shell */}
+        <div className="flex-1 flex flex-col min-w-0 overflow-hidden">
+          <WorkspaceTopBar
+            navLayout={workspaceNav.navLayout}
+            canvasWidth={workspaceNav.canvasWidth}
+            dashboardGrid={workspaceNav.dashboardGrid}
+            uiDensity={workspaceNav.uiDensity}
+            isDark={isDark}
+            activeTabMeta={activeTabMeta}
+            filteredTabs={filteredTabs}
+            quickInspectInput={quickInspectInput}
+            onQuickInspectInputChange={setQuickInspectInput}
+            onSubmitQuickInspect={() => {
+              if (quickInspectInput.trim()) {
+                inspectIp(quickInspectInput.trim(), 'Header Quick IP Inspect');
+                setQuickInspectInput('');
+              }
+            }}
+            socAuthInitialized={socAuthStatus.initialized}
+            socProtectionEnabled={socAuthStatus.protectionEnabled}
+            socUser={socUser}
+            onOpenSocAuthOrCases={() => (socUser ? setActiveTab('soccases') : openAuthModal())}
+            onOpenMobileMenu={() => setMobileMenuOpen(true)}
+            onSelectSearchTab={(tabId, target) => {
+              if (target) setGlobalTarget(target);
+              handleSelectNavTab(tabId);
+            }}
+            onChangeNavLayout={workspaceNav.setNavLayout}
+            onChangeCanvasWidth={workspaceNav.setCanvasWidth}
+            onChangeDashboardGrid={workspaceNav.setDashboardGrid}
+            onChangeUiDensity={workspaceNav.setUiDensity}
+            onToggleTheme={toggleTheme}
             onOpenCustomizer={openCustomizer}
+            onGoHome={() => handleSelectNavTab('dashboard')}
           />
-        )}
 
-        <main className="flex-1 overflow-y-auto custom-scrollbar px-4 sm:px-6 lg:px-8 py-6">
-          <div className={cn(canvasContainerClass, 'transition-[max-width] duration-200')}>
-            {activeTab === 'dashboard' && (
-              <div className="space-y-6">
-                {/* Expansive Architectural Command Header */}
-                <div className="bg-white dark:bg-[#11161f] border border-slate-200/90 dark:border-slate-800/90 rounded-2xl p-6 space-y-5">
-                  <div className="flex flex-col xl:flex-row xl:items-center justify-between gap-4">
-                    <div className="space-y-1.5 min-w-0">
-                      <h3 className="text-2xl font-semibold tracking-tight text-slate-900 dark:text-slate-100">
-                        Security Operations Workspace
-                      </h3>
-                      <p className="text-slate-500 dark:text-slate-400 max-w-2xl text-sm">
-                        Unified telemetry across SIEM ingestion, SOAR automation, attack-surface monitoring, and reconnaissance tools. Drag widgets or switch layout modes anytime.
-                      </p>
-                    </div>
+          {/* Secondary Horizontal Navigation Ribbon when Top Bar mode is active */}
+          {workspaceNav.navLayout === 'topbar' && (
+            <TopNavRibbon
+              tabs={filteredTabs}
+              orderedCategories={workspaceNav.orderedCategories}
+              activeTab={activeTab}
+              pinnedTabIds={workspaceNav.pinnedTabIds}
+              secmonState={secmonBadgeState}
+              onSelectTab={handleSelectNavTab}
+              onNavigateSecmonSection={navigateToSecmonSection}
+              onTogglePinTab={workspaceNav.togglePinTab}
+              onOpenCustomizer={openCustomizer}
+            />
+          )}
 
-                    <div className="flex flex-wrap items-center gap-2 shrink-0">
-                      <DashboardQuickActions onResultPanel={setQuickActionPanel} />
+          <main
+            className={cn(
+              'flex-1 overflow-y-auto custom-scrollbar',
+              workspaceNav.uiDensity === 'compact'
+                ? 'px-4 sm:px-5 py-4'
+                : 'px-4 sm:px-6 lg:px-8 py-6'
+            )}
+          >
+            <div className={cn(canvasContainerClass, 'transition-[max-width] duration-200')}>
+              {activeTab === 'dashboard' && (
+                <div className={workspaceNav.uiDensity === 'compact' ? 'space-y-4' : 'space-y-6'}>
+                  {/* Executive Security Posture Command Header & Live KPI Strip */}
+                  <CorporateExecutiveStrip
+                    corporateProfile={workspaceNav.corporateProfile}
+                    onNavigateTab={handleSelectNavTab}
+                    actionsSlot={
+                      <>
+                        <DashboardQuickActions onResultPanel={setQuickActionPanel} />
 
-                      <button
-                        type="button"
-                        onClick={() =>
-                          workspaceNav.setDashboardGrid(
-                            workspaceNav.dashboardGrid === 'expansive' ? 'single' : 'expansive'
-                          )
-                        }
-                        className="hidden xl:inline-flex items-center gap-1.5 px-3 py-2 bg-slate-100 dark:bg-slate-800/90 hover:bg-slate-200/80 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-200 rounded-lg text-xs font-semibold border border-slate-200 dark:border-slate-700/80 transition-colors whitespace-nowrap"
-                        title="Toggle between 2-column expansive grid and single-column stack"
-                      >
-                        {workspaceNav.dashboardGrid === 'expansive' ? (
-                          <Columns2 size={14} />
-                        ) : (
-                          <Minimize2 size={14} />
-                        )}
-                        <span>{workspaceNav.dashboardGrid === 'expansive' ? '2-Col Grid' : 'Single Stack'}</span>
-                      </button>
-
-                      {isCustomWidgetOrder && (
-                        <button
-                          type="button"
-                          onClick={handleResetWidgetOrderOnly}
-                          className="px-3 py-2 bg-slate-100 dark:bg-slate-800/90 hover:bg-slate-200/80 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-300 rounded-lg text-xs font-semibold flex items-center gap-1.5 transition-colors border border-slate-200 dark:border-slate-700/80 whitespace-nowrap"
-                          title="Restore default widget order"
-                        >
-                          <RotateCcw size={14} />
-                          <span>Reset Order</span>
-                        </button>
-                      )}
-
-                      <button
-                        type="button"
-                        onClick={() => setIsCompactReorder(prev => !prev)}
-                        className={cn(
-                          "px-3.5 py-2 rounded-lg text-xs font-semibold flex items-center gap-1.5 transition-colors border whitespace-nowrap",
-                          isCompactReorder
-                            ? "bg-amber-500 hover:bg-amber-400 text-slate-950 border-amber-400"
-                            : "bg-slate-100 dark:bg-slate-800/90 hover:bg-slate-200/80 dark:hover:bg-slate-800 text-slate-800 dark:text-slate-200 border-slate-200 dark:border-slate-700/80"
-                        )}
-                      >
-                        {isCompactReorder ? <Check size={14} /> : <ArrowUpDown size={14} />}
-                        <span>{isCompactReorder ? 'Done Reordering' : 'Reorder'}</span>
-                      </button>
-
-                      <button
-                        type="button"
-                        onClick={() => openCustomizer('layout')}
-                        className="px-4 py-2 bg-emerald-600 hover:bg-emerald-500 text-white rounded-lg text-xs font-semibold flex items-center gap-1.5 transition-colors whitespace-nowrap"
-                      >
-                        <Sliders size={14} />
-                        <span>Customize Workspace</span>
-                      </button>
-                    </div>
-                  </div>
-
-                  {/* Pinned Quick-Launch Strip + Canvas Density Summary */}
-                  {quickJumpTabs.length > 0 && (
-                    <div className="pt-4 border-t border-slate-200/80 dark:border-slate-800/80 flex items-center justify-between gap-4 flex-wrap">
-                      <div className="flex items-center gap-2 flex-wrap">
-                        <span className="text-xs font-medium text-slate-400 dark:text-slate-500 mr-1">
-                          Quick launch:
-                        </span>
-                        {quickJumpTabs.map((tab) => {
-                          const Icon = tab.icon;
-                          return (
-                            <button
-                              key={`hero-jump-${tab.id}`}
-                              type="button"
-                              onClick={() => handleSelectNavTab(tab.id)}
-                              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-slate-100/90 dark:bg-slate-900 hover:bg-emerald-500/10 hover:text-emerald-700 dark:hover:text-emerald-400 text-slate-700 dark:text-slate-300 border border-slate-200/80 dark:border-slate-800 text-xs font-medium transition-colors whitespace-nowrap"
-                            >
-                              <Icon size={13} className="opacity-80" />
-                              <span>{tab.name}</span>
-                            </button>
-                          );
-                        })}
-                      </div>
-
-                      <div className="hidden sm:flex items-center gap-2 text-xs text-slate-500 dark:text-slate-400">
-                        <span className="tabular-nums">{orderedEnabledWidgets.length} active widgets</span>
-                        <span aria-hidden="true">·</span>
                         <button
                           type="button"
                           onClick={() =>
-                            workspaceNav.setCanvasWidth(
-                              workspaceNav.canvasWidth === 'full' ? 'wide' : 'full'
+                            workspaceNav.setDashboardGrid(
+                              workspaceNav.dashboardGrid === 'expansive' ? 'single' : 'expansive'
                             )
                           }
-                          className="inline-flex items-center gap-1 hover:text-emerald-600 dark:hover:text-emerald-400 transition-colors"
+                          className="hidden xl:inline-flex items-center gap-1.5 px-2.5 py-1.5 bg-slate-100 dark:bg-slate-800/90 hover:bg-slate-200/80 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-200 rounded-md text-xs font-medium border border-slate-200 dark:border-slate-700/80 transition-colors whitespace-nowrap"
+                          title="Toggle between 2-column expansive grid and single-column stack"
                         >
-                          <Maximize2 size={12} />
-                          <span>
-                            {workspaceNav.canvasWidth === 'full' ? 'Full-bleed canvas' : 'Expand full width'}
-                          </span>
+                          {workspaceNav.dashboardGrid === 'expansive' ? (
+                            <Columns2 size={13} />
+                          ) : (
+                            <Minimize2 size={13} />
+                          )}
+                          <span>{workspaceNav.dashboardGrid === 'expansive' ? '2-Col Grid' : 'Single Stack'}</span>
                         </button>
-                      </div>
-                    </div>
-                  )}
-                </div>
+
+                        {isCustomWidgetOrder && (
+                          <button
+                            type="button"
+                            onClick={handleResetWidgetOrderOnly}
+                            className="px-2.5 py-1.5 bg-slate-100 dark:bg-slate-800/90 hover:bg-slate-200/80 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-300 rounded-md text-xs font-medium flex items-center gap-1.5 transition-colors border border-slate-200 dark:border-slate-700/80 whitespace-nowrap"
+                            title="Restore default widget order"
+                          >
+                            <RotateCcw size={13} />
+                            <span>Reset Order</span>
+                          </button>
+                        )}
+
+                        <button
+                          type="button"
+                          onClick={() => setIsCompactReorder(prev => !prev)}
+                          className={cn(
+                            "px-3 py-1.5 rounded-md text-xs font-medium flex items-center gap-1.5 transition-colors border whitespace-nowrap",
+                            isCompactReorder
+                              ? "bg-amber-500 hover:bg-amber-400 text-slate-950 border-amber-400"
+                              : "bg-slate-100 dark:bg-slate-800/90 hover:bg-slate-200/80 dark:hover:bg-slate-800 text-slate-800 dark:text-slate-200 border-slate-200 dark:border-slate-700/80"
+                          )}
+                        >
+                          {isCompactReorder ? <Check size={13} /> : <ArrowUpDown size={13} />}
+                          <span>{isCompactReorder ? 'Done Reordering' : 'Reorder'}</span>
+                        </button>
+
+                        <button
+                          type="button"
+                          onClick={() => openCustomizer('layout')}
+                          className="px-3.5 py-1.5 bg-blue-600 hover:bg-blue-500 text-white rounded-md text-xs font-semibold flex items-center gap-1.5 transition-colors whitespace-nowrap"
+                        >
+                          <Sliders size={13} />
+                          <span>Workspace Studio</span>
+                        </button>
+                      </>
+                    }
+                    quickLaunchSlot={
+                      quickJumpTabs.length > 0 ? (
+                        <>
+                          <div className="flex items-center gap-1.5 flex-wrap">
+                            <span className="text-[11px] font-medium text-slate-400 dark:text-slate-500 mr-1">
+                              Pinned workflows:
+                            </span>
+                            {quickJumpTabs.map((tab) => {
+                              const Icon = tab.icon;
+                              return (
+                                <button
+                                  key={`hero-jump-${tab.id}`}
+                                  type="button"
+                                  onClick={() => handleSelectNavTab(tab.id)}
+                                  className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md bg-slate-100/90 dark:bg-slate-900 hover:bg-blue-600/10 hover:text-blue-700 dark:hover:text-blue-400 text-slate-700 dark:text-slate-300 border border-slate-200/80 dark:border-slate-800 text-xs font-medium transition-colors whitespace-nowrap"
+                                >
+                                  <Icon size={12} className="opacity-80" />
+                                  <span>{tab.name}</span>
+                                </button>
+                              );
+                            })}
+                          </div>
+
+                          <div className="hidden sm:flex items-center gap-2 text-xs text-slate-500 dark:text-slate-400">
+                            <span className="tabular-nums">{orderedEnabledWidgets.length} active modules</span>
+                            <span aria-hidden="true">·</span>
+                            <button
+                              type="button"
+                              onClick={() =>
+                                workspaceNav.setCanvasWidth(
+                                  workspaceNav.canvasWidth === 'full' ? 'wide' : 'full'
+                                )
+                              }
+                              className="inline-flex items-center gap-1 hover:text-blue-600 dark:hover:text-blue-400 transition-colors"
+                            >
+                              <Maximize2 size={12} />
+                              <span>
+                                {workspaceNav.canvasWidth === 'full' ? 'Full-bleed canvas' : 'Expand full width'}
+                              </span>
+                            </button>
+                          </div>
+                        </>
+                      ) : undefined
+                    }
+                  />
 
                 {quickActionPanel && (
                   <QuickActionResultPanel
@@ -1029,14 +1044,14 @@ function AppContent({
                       <button
                         type="button"
                         onClick={handleResetWidgets}
-                        className="px-4 py-2 bg-emerald-600 hover:bg-emerald-500 text-white rounded-lg text-xs font-semibold transition-colors"
+                        className="px-4 py-2 bg-blue-600 hover:bg-blue-500 text-white rounded-md text-xs font-semibold transition-colors"
                       >
                         Restore Default Widgets
                       </button>
                       <button
                         type="button"
                         onClick={() => openCustomizer('widgets')}
-                        className="px-4 py-2 bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 rounded-lg text-xs font-semibold transition-colors"
+                        className="px-4 py-2 bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 rounded-md text-xs font-semibold transition-colors"
                       >
                         Open Widget Studio
                       </button>
@@ -1048,7 +1063,12 @@ function AppContent({
                       isCompactReorder
                         ? 'space-y-3'
                         : workspaceNav.dashboardGrid === 'expansive'
-                        ? 'grid grid-cols-1 xl:grid-cols-12 gap-6 items-start'
+                        ? cn(
+                            'grid grid-cols-1 xl:grid-cols-12 items-start',
+                            workspaceNav.uiDensity === 'compact' ? 'gap-4' : 'gap-6'
+                          )
+                        : workspaceNav.uiDensity === 'compact'
+                        ? 'space-y-4'
                         : 'space-y-6'
                     }
                   >
@@ -1105,6 +1125,10 @@ function AppContent({
               onChangeCanvasWidth={workspaceNav.setCanvasWidth}
               dashboardGrid={workspaceNav.dashboardGrid}
               onChangeDashboardGrid={workspaceNav.setDashboardGrid}
+              uiDensity={workspaceNav.uiDensity}
+              onChangeUiDensity={workspaceNav.setUiDensity}
+              corporateProfile={workspaceNav.corporateProfile}
+              onUpdateCorporateProfile={workspaceNav.updateCorporateProfile}
               isDark={isDark}
               onToggleTheme={toggleTheme}
               pinnedTabIds={workspaceNav.pinnedTabIds}
@@ -1211,8 +1235,9 @@ function AppContent({
                 onRestoreConfig={handleRestoreConfig}
               />
             )}
-          </div>
-        </main>
+            </div>
+          </main>
+        </div>
       </div>
     </div>
   );
