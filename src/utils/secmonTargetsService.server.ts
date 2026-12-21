@@ -6,6 +6,10 @@ import fs from "fs";
 import net from "net";
 import path from "path";
 import tls from "tls";
+import {
+  deleteTargetDriftAndBaseline,
+  evaluateTargetScanForDrift,
+} from "./secmonDriftService.server.ts";
 
 export type MonitorTargetType = "ip" | "url";
 export type MonitorMode = "realtime" | "interval";
@@ -673,6 +677,7 @@ export function deleteMonitoredTarget(id: string): boolean {
   cancelScanForTarget(id);
   const info = db.prepare("DELETE FROM monitored_targets WHERE id = ?").run(id);
   db.prepare("DELETE FROM target_scan_runs WHERE target_id = ?").run(id);
+  deleteTargetDriftAndBaseline(id);
   if (info.changes > 0) {
     activeScanProgressMap.delete(id);
     secmonTargetsEventBus.emit("targets_updated", { type: "deleted", targetId: id });
@@ -1686,6 +1691,25 @@ export async function runDefensiveScanForTarget(targetId: string): Promise<{
     activeScanProgressMap.delete(target.id);
 
     const updatedTarget = getMonitoredTargetById(target.id)!;
+    // Automatically capture initial baseline or detect attack surface drift (auto-feeds SIEM & SOAR)
+    try {
+      const driftEval = await evaluateTargetScanForDrift(updatedTarget, result);
+      if (driftEval.driftEvent) {
+        secmonTargetsEventBus.emit("target_drift_detected", {
+          target: updatedTarget,
+          drift: driftEval.driftEvent,
+          baseline: driftEval.baseline,
+        });
+      } else if (driftEval.baselineInitialized && driftEval.baseline) {
+        secmonTargetsEventBus.emit("targets_updated", {
+          type: "baseline_initialized",
+          targetId: updatedTarget.id,
+        });
+      }
+    } catch (driftErr) {
+      console.error(`[SecMon] Drift evaluation error for ${updatedTarget.value}:`, driftErr);
+    }
+
     secmonTargetsEventBus.emit("target_scan_complete", { target: updatedTarget, result });
     return { ok: true, target: updatedTarget, result };
   } catch (err: any) {

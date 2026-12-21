@@ -1353,6 +1353,404 @@ export function testSoarPlaybookCriteria(
   };
 }
 
+export interface SoarSimulatedActionPreview {
+  action: SoarActionType;
+  order: number;
+  status: "would_execute" | "would_skip" | "blocked_by_guardrail";
+  summary: string;
+  details: Record<string, string | number | boolean | string[] | null>;
+}
+
+export interface SoarPlaybookSimulationResult {
+  playbookId: string;
+  playbookName: string;
+  description: string;
+  enabled: boolean;
+  requireApproval: boolean;
+  triggerType: SoarTriggerType;
+  minSeverity: SoarSeverity;
+  conditionLogic: SoarConditionLogic;
+  conditionsCount: number;
+  matched: boolean;
+  wouldTriggerLive: boolean;
+  executionMode: "would_auto_execute" | "would_queue_approval" | "disabled_match" | "no_match";
+  checks: Array<{ label: string; passed: boolean; actual: string }>;
+  simulatedActions: SoarSimulatedActionPreview[];
+}
+
+export interface SoarSandboxSimulationResponse {
+  evaluatedAt: string;
+  durationMs: number;
+  dryRun: true;
+  normalizedPayload: {
+    triggerType: "alert" | "correlation" | "ioc_match";
+    severity: SoarSeverity;
+    title: string;
+    summary: string;
+    targetIp: string | null;
+    targetHost: string | null;
+    mitreTactic: string;
+  };
+  context: {
+    ipValid: boolean;
+    isPrivateIp: boolean;
+    geo: { country: string; city: string; region: string; lat: number | null; lon: number | null; timezone: string } | null;
+    rdns: string | null;
+    allowlistBlocked: boolean;
+    allowlistRule: string | null;
+    alreadyInEdl: boolean;
+    existingIocVerdict: string | null;
+    enabledWebhookChannels: Array<{ name: string; type: string; minSeverity: string }>;
+  };
+  summary: {
+    totalEvaluated: number;
+    matchedCount: number;
+    wouldAutoExecuteCount: number;
+    wouldQueueCount: number;
+    disabledMatchedCount: number;
+    noMatchCount: number;
+  };
+  results: SoarPlaybookSimulationResult[];
+}
+
+function normalizeIncomingAlertPayload(raw: Record<string, unknown>): {
+  triggerType: "alert" | "correlation" | "ioc_match";
+  severity: SoarSeverity;
+  title: string;
+  summary: string;
+  targetIp: string | null;
+  targetHost: string | null;
+  mitreTactic: string;
+} {
+  const rawTrigger = String(raw.triggerType ?? raw.eventType ?? raw.event_type ?? "alert")
+    .trim()
+    .toLowerCase();
+  const triggerType: "alert" | "correlation" | "ioc_match" =
+    rawTrigger === "correlation" || rawTrigger === "correlated"
+      ? "correlation"
+      : rawTrigger === "ioc_match" || rawTrigger === "ioc"
+      ? "ioc_match"
+      : "alert";
+
+  const rawSev = String(raw.severity ?? raw.level ?? "High").trim().toLowerCase();
+  const severity: SoarSeverity =
+    rawSev === "critical" || rawSev === "crit" || rawSev === "emerg"
+      ? "Critical"
+      : rawSev === "high" || rawSev === "err" || rawSev === "error"
+      ? "High"
+      : rawSev === "medium" || rawSev === "med" || rawSev === "warn" || rawSev === "warning"
+      ? "Medium"
+      : rawSev === "low" || rawSev === "info" || rawSev === "notice"
+      ? "Low"
+      : "High";
+
+  const title = String(raw.title ?? raw.ruleName ?? raw.rule_name ?? raw.alert ?? raw.signature ?? "Simulated SIEM Alert")
+    .trim()
+    .slice(0, 200) || "Simulated SIEM Alert";
+
+  const summary = String(raw.summary ?? raw.message ?? raw.description ?? raw.details ?? "Simulated incoming alert payload.")
+    .trim()
+    .slice(0, 1000) || "Simulated incoming alert payload.";
+
+  const candidateIp = String(raw.targetIp ?? raw.srcIp ?? raw.src_ip ?? raw.sourceIp ?? raw.source_ip ?? raw.ip ?? "").trim();
+  const targetIp = candidateIp && net.isIP(candidateIp) !== 0 ? candidateIp : null;
+
+  const candidateHost = String(raw.targetHost ?? raw.hostname ?? raw.host ?? raw.device ?? raw.sensor ?? "").trim();
+  const targetHost = candidateHost ? candidateHost.slice(0, 120) : null;
+
+  const mitreTactic = String(raw.mitreTactic ?? raw.mitre_tactic ?? raw.mitre ?? raw.tactic ?? raw.category ?? "")
+    .trim()
+    .slice(0, 120);
+
+  return {
+    triggerType,
+    severity,
+    title,
+    summary,
+    targetIp,
+    targetHost,
+    mitreTactic,
+  };
+}
+
+export async function simulateAlertAgainstPlaybooks(input: {
+  payload: Record<string, unknown>;
+  playbookIds?: string[];
+  includeDisabled?: boolean;
+  performLiveRdns?: boolean;
+}): Promise<SoarSandboxSimulationResponse> {
+  const startedAt = Date.now();
+  const normalizedPayload = normalizeIncomingAlertPayload(input.payload || {});
+  const targetIp = normalizedPayload.targetIp;
+  const ipValid = Boolean(targetIp && net.isIP(targetIp) !== 0);
+  const isPrivateIp = ipValid && targetIp ? isPrivateOrReservedIp(targetIp) : false;
+
+  const geoLookup = ipValid && !isPrivateIp && targetIp ? geoip.lookup(targetIp) : null;
+  const geo = geoLookup
+    ? {
+        country: geoLookup.country || "Unknown",
+        city: geoLookup.city || "",
+        region: geoLookup.region || "",
+        lat: Array.isArray(geoLookup.ll) && typeof geoLookup.ll[0] === "number" ? geoLookup.ll[0] : null,
+        lon: Array.isArray(geoLookup.ll) && typeof geoLookup.ll[1] === "number" ? geoLookup.ll[1] : null,
+        timezone: geoLookup.timezone || "Unknown",
+      }
+    : null;
+
+  const rdns =
+    input.performLiveRdns && ipValid && !isPrivateIp && targetIp
+      ? await lookupReverseDnsSafe(targetIp, 1200)
+      : null;
+
+  const allowCheck = ipValid && targetIp ? checkEdlAllowlist(targetIp) : { allowlisted: false, matchedRule: null };
+  const activeEdlRow =
+    ipValid && targetIp
+      ? (db.prepare("SELECT id FROM edl_entries WHERE ip = ? AND status = 'active'").get(targetIp) as { id: string } | undefined)
+      : undefined;
+  const alreadyInEdl = Boolean(activeEdlRow);
+
+  const existingIoc =
+    ipValid && targetIp
+      ? listIocRecords({ q: targetIp, type: "ip" }).find((r) => r.indicator.toLowerCase() === targetIp.toLowerCase()) || null
+      : null;
+
+  const allWebhooks = listWebhookChannels();
+  const enabledWebhooks = allWebhooks
+    .filter((w) => w.enabled)
+    .map((w) => ({ name: w.name, type: w.type, minSeverity: w.minSeverity }));
+
+  const edlCfg = getEdlFeedConfig();
+  const includeDisabled = input.includeDisabled !== false;
+  const selectedIdSet =
+    Array.isArray(input.playbookIds) && input.playbookIds.length > 0
+      ? new Set(input.playbookIds.map((id) => String(id)))
+      : null;
+
+  const playbooks = listSoarPlaybooks().filter((pb) => {
+    if (selectedIdSet) return selectedIdSet.has(pb.id);
+    return includeDisabled ? true : pb.enabled;
+  });
+
+  const locationStr = [geo?.city, geo?.region, geo?.country].filter(Boolean).join(", ") || "Unknown";
+
+  const results: SoarPlaybookSimulationResult[] = playbooks.map((pb) => {
+    const evalRes = evaluatePlaybookCriteriaCheck(pb, normalizedPayload);
+    const orderedActions = [...pb.actions].sort((a, b) => {
+      const rank = (x: SoarActionType) => (x === "enrich_ioc" ? 0 : x === "create_case" ? 1 : x === "add_to_edl" ? 2 : 3);
+      return rank(a) - rank(b);
+    });
+
+    const cfg = pb.actionConfig || {};
+    const simulatedActions: SoarSimulatedActionPreview[] = orderedActions.map((action, idx) => {
+      const order = idx + 1;
+      if (action === "enrich_ioc") {
+        if (!ipValid || !targetIp) {
+          return {
+            action,
+            order,
+            status: "would_skip",
+            summary: "Would skip: no valid IP address present in payload.",
+            details: { targetIp: null },
+          };
+        }
+        if (isPrivateIp) {
+          return {
+            action,
+            order,
+            status: "blocked_by_guardrail",
+            summary: `Would skip private/internal IP ${targetIp} (RFC1918 / reserved guard).`,
+            details: { targetIp, isPrivateIp: true },
+          };
+        }
+        const verdict =
+          cfg.enrichVerdict ||
+          (normalizedPayload.severity === "Critical" || normalizedPayload.severity === "High" ? "Malicious" : "Suspicious");
+        const confidence = cfg.enrichConfidence ?? (normalizedPayload.severity === "Critical" ? 92 : 82);
+        const tags = Array.from(
+          new Set([
+            "soar-enriched",
+            "siem-attacker",
+            ...(geo?.country ? [geo.country.toLowerCase()] : []),
+            ...(Array.isArray(cfg.enrichTags) ? cfg.enrichTags : []),
+          ])
+        );
+        return {
+          action,
+          order,
+          status: "would_execute",
+          summary: `${existingIoc ? "Would update existing" : "Would create"} IOC record for ${targetIp} as ${verdict} (${confidence}% confidence).`,
+          details: {
+            indicator: targetIp,
+            operation: existingIoc ? `Update (current: ${existingIoc.verdict})` : "Insert New IOC",
+            verdict,
+            confidence,
+            geoLocation: locationStr,
+            reverseDns: rdns || (cfg.enrichPerformRdns === false ? "Disabled" : "Resolved on execution"),
+            tags,
+          },
+        };
+      }
+
+      if (action === "create_case") {
+        const caseTitle = interpolateCaseTemplate(cfg.caseTitleTemplate || "[SOAR] {title}", {
+          title: normalizedPayload.title,
+          ip: targetIp || "",
+          host: normalizedPayload.targetHost || "",
+          severity: normalizedPayload.severity,
+          country: geo?.country || "Unknown",
+        });
+        const caseSeverity: SoarSeverity =
+          cfg.caseSeverity && cfg.caseSeverity !== "match_event" ? cfg.caseSeverity : normalizedPayload.severity;
+        const tags = Array.from(
+          new Set(["soar-playbook", normalizedPayload.triggerType, ...(Array.isArray(cfg.caseTags) ? cfg.caseTags : [])])
+        );
+        return {
+          action,
+          order,
+          status: "would_execute",
+          summary: `Would open ${caseSeverity} SOC Incident Case: "${caseTitle}"`,
+          details: {
+            caseTitle,
+            severity: caseSeverity,
+            assignee: cfg.caseAssignee || "Unassigned",
+            mitreTactic: normalizedPayload.mitreTactic || "Unspecified",
+            attachedIp: targetIp,
+            affectedHost: normalizedPayload.targetHost,
+            tags,
+          },
+        };
+      }
+
+      if (action === "add_to_edl") {
+        if (!ipValid || !targetIp) {
+          return {
+            action,
+            order,
+            status: "would_skip",
+            summary: "Would skip: no valid IP address present to add to Firewall EDL.",
+            details: { targetIp: null },
+          };
+        }
+        if (allowCheck.allowlisted) {
+          return {
+            action,
+            order,
+            status: "blocked_by_guardrail",
+            summary: `Blocked by EDL Safety Allowlist: ${allowCheck.matchedRule}`,
+            details: {
+              targetIp,
+              allowlistRule: allowCheck.matchedRule,
+            },
+          };
+        }
+        const ttlHours = cfg.edlTtlHours !== undefined ? cfg.edlTtlHours : edlCfg.defaultTtlHours;
+        return {
+          action,
+          order,
+          status: "would_execute",
+          summary: alreadyInEdl
+            ? `Would refresh existing active Firewall EDL entry for ${targetIp} (TTL: ${ttlHours === 0 ? "Permanent" : `${ttlHours}h`}).`
+            : `Would push ${targetIp} to live Firewall EDL blocklist (TTL: ${ttlHours === 0 ? "Permanent" : `${ttlHours}h`}).`,
+          details: {
+            ip: targetIp,
+            status: alreadyInEdl ? "Refresh Active Entry" : "Add New Blocklist Entry",
+            ttlHours: ttlHours === 0 ? "Permanent" : `${ttlHours}h`,
+            reason: `SOAR [${pb.name}]: ${normalizedPayload.title}`.slice(0, 160),
+          },
+        };
+      }
+
+      // notify_webhooks
+      if (enabledWebhooks.length === 0) {
+        return {
+          action,
+          order,
+          status: "would_skip",
+          summary: "Would skip: no enabled outbound webhook channels are configured.",
+          details: { activeChannels: 0 },
+        };
+      }
+      return {
+        action,
+        order,
+        status: "would_execute",
+        summary: `Would dispatch outbound alert to ${enabledWebhooks.length} enabled webhook channel(s).`,
+        details: {
+          activeChannels: enabledWebhooks.length,
+          channels: enabledWebhooks.map((w) => `${w.name} (${w.type})`),
+          headline: `[SOAR Executed] ${normalizedPayload.title}`.slice(0, 140),
+        },
+      };
+    });
+
+    const executionMode: SoarPlaybookSimulationResult["executionMode"] = !evalRes.matched
+      ? "no_match"
+      : !pb.enabled
+      ? "disabled_match"
+      : pb.requireApproval
+      ? "would_queue_approval"
+      : "would_auto_execute";
+
+    return {
+      playbookId: pb.id,
+      playbookName: pb.name,
+      description: pb.description,
+      enabled: pb.enabled,
+      requireApproval: pb.requireApproval,
+      triggerType: pb.triggerType,
+      minSeverity: pb.minSeverity,
+      conditionLogic: pb.conditionLogic,
+      conditionsCount: pb.conditions.length,
+      matched: evalRes.matched,
+      wouldTriggerLive: evalRes.matched && pb.enabled,
+      executionMode,
+      checks: evalRes.checks,
+      simulatedActions,
+    };
+  });
+
+  // Sort matched playbooks first (auto-execute -> approval queue -> disabled match -> no match)
+  const modeWeight: Record<SoarPlaybookSimulationResult["executionMode"], number> = {
+    would_auto_execute: 0,
+    would_queue_approval: 1,
+    disabled_match: 2,
+    no_match: 3,
+  };
+  results.sort((a, b) => modeWeight[a.executionMode] - modeWeight[b.executionMode]);
+
+  const matchedCount = results.filter((r) => r.matched).length;
+  const wouldAutoExecuteCount = results.filter((r) => r.executionMode === "would_auto_execute").length;
+  const wouldQueueCount = results.filter((r) => r.executionMode === "would_queue_approval").length;
+  const disabledMatchedCount = results.filter((r) => r.executionMode === "disabled_match").length;
+
+  return {
+    evaluatedAt: new Date().toISOString(),
+    durationMs: Math.max(1, Date.now() - startedAt),
+    dryRun: true,
+    normalizedPayload,
+    context: {
+      ipValid,
+      isPrivateIp,
+      geo,
+      rdns,
+      allowlistBlocked: allowCheck.allowlisted,
+      allowlistRule: allowCheck.matchedRule,
+      alreadyInEdl,
+      existingIocVerdict: existingIoc ? `${existingIoc.verdict} (${existingIoc.confidence}%)` : null,
+      enabledWebhookChannels: enabledWebhooks,
+    },
+    summary: {
+      totalEvaluated: results.length,
+      matchedCount,
+      wouldAutoExecuteCount,
+      wouldQueueCount,
+      disabledMatchedCount,
+      noMatchCount: results.length - matchedCount,
+    },
+    results,
+  };
+}
+
 async function executeActionsForQueueItem(item: SoarQueueItemRecord, actor: string): Promise<SoarActionOutcome[]> {
   const results: SoarActionOutcome[] = [];
   const pbRow = db.prepare("SELECT * FROM soar_playbooks WHERE id = ?").get(item.playbookId);
@@ -1597,6 +1995,89 @@ export async function evaluateSoarPlaybooksForEvent(evt: {
   ).run();
 
   return createdItems;
+}
+
+export async function triggerSpecificSoarPlaybookForEvent(input: {
+  playbookId: string;
+  triggerType: "alert" | "correlation" | "ioc_match";
+  severity: SoarSeverity;
+  title: string;
+  summary: string;
+  targetIp?: string | null;
+  targetHost?: string | null;
+  mitreTactic?: string;
+  executionMode?: "respect_playbook" | "force_approval" | "auto_execute";
+  excludeActions?: SoarActionType[];
+  actor?: string;
+}): Promise<SoarQueueItemRecord | null> {
+  const pbRow = db.prepare("SELECT * FROM soar_playbooks WHERE id = ?").get(input.playbookId);
+  if (!pbRow) return null;
+  const pb = mapPlaybookRow(pbRow);
+
+  const excluded = new Set(input.excludeActions || []);
+  const actionsToRun = pb.actions.filter((a) => !excluded.has(a));
+  if (actionsToRun.length === 0) return null;
+
+  const targetIp = input.targetIp && net.isIP(input.targetIp.trim()) ? input.targetIp.trim() : null;
+  const nowIso = new Date().toISOString();
+  const mode = input.executionMode || "respect_playbook";
+  const requireApproval =
+    mode === "force_approval" ? true : mode === "auto_execute" ? false : pb.requireApproval;
+
+  const id = `soar-${crypto.randomBytes(6).toString("hex")}`;
+  const initialStatus: SoarQueueStatus = requireApproval ? "pending" : "executed";
+  const actorLabel = String(input.actor || "Drift-Rule-Engine").slice(0, 64);
+
+  db.prepare(`
+    INSERT INTO soar_action_queue (
+      id, playbook_id, playbook_name, status, trigger_type, severity, title, summary,
+      target_ip, target_host, mitre_tactic, actions_json, execution_results_json, created_at, decided_by, decided_at
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '[]', ?, ?, ?)
+  `).run(
+    id,
+    pb.id,
+    pb.name,
+    initialStatus,
+    input.triggerType,
+    input.severity,
+    input.title.slice(0, 180),
+    input.summary.slice(0, 1000),
+    targetIp,
+    input.targetHost ? String(input.targetHost).slice(0, 120) : null,
+    String(input.mitreTactic || "").slice(0, 100),
+    JSON.stringify(actionsToRun),
+    nowIso,
+    requireApproval ? null : actorLabel,
+    requireApproval ? null : nowIso
+  );
+
+  db.prepare("UPDATE soar_playbooks SET hit_count = hit_count + 1, last_triggered_at = ? WHERE id = ?").run(
+    nowIso,
+    pb.id
+  );
+
+  let item = mapQueueRow(db.prepare("SELECT * FROM soar_action_queue WHERE id = ?").get(id));
+
+  if (!requireApproval) {
+    const outcomes = await executeActionsForQueueItem(item, actorLabel);
+    const anyErr = outcomes.some((o) => o.status === "error");
+    const finalStatus: SoarQueueStatus = anyErr && outcomes.every((o) => o.status === "error") ? "failed" : "executed";
+    db.prepare("UPDATE soar_action_queue SET status = ?, execution_results_json = ? WHERE id = ?").run(
+      finalStatus,
+      JSON.stringify(outcomes),
+      id
+    );
+    recordAuditEvent({
+      actor: actorLabel,
+      actorRole: "automation",
+      action: "soar.drift_rule.playbook_auto_execute",
+      resource: pb.name,
+      details: { queueId: id, targetIp, outcomes },
+    });
+    item = mapQueueRow(db.prepare("SELECT * FROM soar_action_queue WHERE id = ?").get(id));
+  }
+
+  return item;
 }
 
 export async function approveSoarQueueItem(

@@ -51,6 +51,7 @@ import {
 import SecMonScopeManager from './SecMonScopeManager';
 import SecMonCustomizeDrawer from './SecMonCustomizeDrawer';
 import SecMonAssetMonitorPanel from './SecMonAssetMonitorPanel';
+import type { DriftSoarSandboxPayload } from './SecMonDriftMonitorPanel';
 
 const QUICK_THREAT_SIMULATIONS = [
   {
@@ -132,7 +133,15 @@ function getAlertCardClass(alert: SecurityAlert) {
   }
 }
 
-export default function SecurityMonitoringService() {
+interface SecurityMonitoringServiceProps {
+  onSendToSoarSandbox?: (payload: DriftSoarSandboxPayload) => void;
+  onNavigateTab?: (tabId: string) => void;
+}
+
+export default function SecurityMonitoringService({
+  onSendToSoarSandbox,
+  onNavigateTab,
+}: SecurityMonitoringServiceProps = {}) {
   const { showToast } = useToast();
   const {
     ports,
@@ -434,7 +443,12 @@ export default function SecurityMonitoringService() {
   const renderPanelContent = (panelId: SecMonPanelId) => {
     switch (panelId) {
       case 'asset_monitor':
-        return <SecMonAssetMonitorPanel />;
+        return (
+          <SecMonAssetMonitorPanel
+            onSendToSoarSandbox={onSendToSoarSandbox}
+            onNavigateTab={onNavigateTab}
+          />
+        );
 
       case 'scope':
         return <SecMonScopeManager compact={isCompact} />;

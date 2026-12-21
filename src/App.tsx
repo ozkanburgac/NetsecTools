@@ -40,6 +40,7 @@ import IocDatabaseView from './components/IocDatabaseView';
 import SyslogSiemView from './components/SyslogSiemView';
 import SocCasesGovernanceView from './components/SocCasesGovernanceView';
 import SoarDefenseHubView from './components/SoarDefenseHubView';
+import type { IncomingSandboxPayload } from './components/SoarTestSandbox';
 import SiemOpsDashboardWidget from './components/SiemOpsDashboardWidget';
 import DashboardQuickActions, {
   QuickActionResultPanel,
@@ -102,6 +103,7 @@ function AppContent({
 
   const [isCustomizerOpen, setIsCustomizerOpen] = useState(false);
   const [quickActionPanel, setQuickActionPanel] = useState<QuickActionPanelData | null>(null);
+  const [pendingSandboxPayload, setPendingSandboxPayload] = useState<IncomingSandboxPayload | null>(null);
 
   const navigateToSecmonSection = (section: 'asset_monitor' | 'ports' | 'alerts') => {
     setSecmonActiveSection(section);
@@ -1090,7 +1092,15 @@ function AppContent({
 
             {/* Direct Tool / Service Views */}
             {activeTab === 'metadefender' && <MetaDefenderSandbox initialTarget={globalTarget} />}
-            {activeTab === 'secmon' && <SecurityMonitoringService />}
+            {activeTab === 'secmon' && (
+              <SecurityMonitoringService
+                onSendToSoarSandbox={(payload) => {
+                  setPendingSandboxPayload(payload);
+                  setActiveTab('soarhub');
+                }}
+                onNavigateTab={setActiveTab}
+              />
+            )}
             {activeTab === 'syslogsiem' && (
               <SyslogSiemView
                 onPivotTool={(tool, target) => {
@@ -1100,7 +1110,12 @@ function AppContent({
               />
             )}
             {activeTab === 'soccases' && <SocCasesGovernanceView />}
-            {activeTab === 'soarhub' && <SoarDefenseHubView />}
+            {activeTab === 'soarhub' && (
+              <SoarDefenseHubView
+                incomingSandboxPayload={pendingSandboxPayload}
+                onConsumeIncomingSandboxPayload={() => setPendingSandboxPayload(null)}
+              />
+            )}
             {activeTab === 'threathistory' && <ThreatHistoryView />}
             {activeTab === 'networkmap' && (
               <NetworkMap 

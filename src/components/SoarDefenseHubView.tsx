@@ -28,6 +28,8 @@ import {
   ArrowRight,
   Sliders,
   Pencil,
+  FlaskConical,
+  GitBranch,
 } from 'lucide-react';
 import { clsx } from 'clsx';
 import { useSocAuth } from '../context/SocAuthContext';
@@ -39,6 +41,8 @@ import SoarPlaybookBuilder, {
   type SoarSeverity,
   type SoarTriggerType,
 } from './SoarPlaybookBuilder';
+import SoarTestSandbox, { type IncomingSandboxPayload } from './SoarTestSandbox';
+import SoarDriftRuleEngine from './SoarDriftRuleEngine';
 
 type SoarQueueStatus = 'pending' | 'executed' | 'rejected' | 'failed';
 
@@ -196,12 +200,28 @@ function fmtDate(iso: string | null | undefined): string {
   return d.toLocaleString([], { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' });
 }
 
-export default function SoarDefenseHubView() {
+interface SoarDefenseHubViewProps {
+  incomingSandboxPayload?: IncomingSandboxPayload | null;
+  onConsumeIncomingSandboxPayload?: () => void;
+}
+
+export default function SoarDefenseHubView({
+  incomingSandboxPayload,
+  onConsumeIncomingSandboxPayload,
+}: SoarDefenseHubViewProps = {}) {
   const { authFetch } = useSocAuth();
   const { inspectIp } = useIpInspect();
   const { showToast } = useToast();
 
-  const [subTab, setSubTab] = useState<'approvals' | 'edl' | 'mitre' | 'ops'>('approvals');
+  const [subTab, setSubTab] = useState<'approvals' | 'drift_rules' | 'sandbox' | 'edl' | 'mitre' | 'ops'>(() =>
+    incomingSandboxPayload ? 'sandbox' : 'approvals'
+  );
+
+  useEffect(() => {
+    if (incomingSandboxPayload) {
+      setSubTab('sandbox');
+    }
+  }, [incomingSandboxPayload]);
   const [loading, setLoading] = useState(true);
   const [busyKey, setBusyKey] = useState<string | null>(null);
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
@@ -213,6 +233,7 @@ export default function SoarDefenseHubView() {
   const [queueFilter, setQueueFilter] = useState<'pending' | 'executed' | 'rejected' | 'all'>('pending');
   const [showNewPlaybook, setShowNewPlaybook] = useState(false);
   const [editingPlaybook, setEditingPlaybook] = useState<SoarPlaybook | null>(null);
+  const [sandboxFocusPlaybookId, setSandboxFocusPlaybookId] = useState<string | null>(null);
 
   // EDL state
   const [edlEntries, setEdlEntries] = useState<EdlEntry[]>([]);
@@ -696,12 +717,26 @@ export default function SoarDefenseHubView() {
         <div className="flex flex-wrap items-center gap-2">
           <button
             type="button"
+            onClick={() => setSubTab('sandbox')}
+            className={clsx(
+              'px-3 py-2 rounded-xl border text-xs font-semibold inline-flex items-center gap-1.5 transition-colors whitespace-nowrap',
+              subTab === 'sandbox'
+                ? 'bg-emerald-600 border-emerald-500 text-white'
+                : 'bg-emerald-500/15 hover:bg-emerald-500/25 border-emerald-500/35 text-emerald-700 dark:text-emerald-300'
+            )}
+          >
+            <FlaskConical size={13} />
+            Playbook Test Sandbox
+          </button>
+          <button
+            type="button"
             disabled={busyKey !== null}
             onClick={handleSimulateTrigger}
-            className="px-3 py-2 rounded-xl bg-amber-500/15 hover:bg-amber-500/25 border border-amber-500/35 text-amber-700 dark:text-amber-300 text-xs font-semibold inline-flex items-center gap-1.5 transition-colors disabled:opacity-50"
+            className="px-3 py-2 rounded-xl bg-amber-500/15 hover:bg-amber-500/25 border border-amber-500/35 text-amber-700 dark:text-amber-300 text-xs font-semibold inline-flex items-center gap-1.5 transition-colors disabled:opacity-50 whitespace-nowrap"
+            title="Queues a live sample SOAR approval action in the Approval Queue"
           >
             {busyKey === 'simulate' ? <Loader2 size={13} className="animate-spin" /> : <Play size={13} />}
-            Simulate SOAR Trigger
+            Simulate Live Trigger
           </button>
           <button
             type="button"
@@ -812,6 +847,8 @@ export default function SoarDefenseHubView() {
       <div className="flex flex-wrap items-center gap-1.5 border-b border-zinc-200 dark:border-zinc-800 pb-2">
         {([
           { id: 'approvals', label: 'Approvals & SOAR Playbooks', icon: Zap, badge: queueCounts.pending },
+          { id: 'drift_rules', label: 'Drift Routing Rules', icon: GitBranch, badge: 0 },
+          { id: 'sandbox', label: 'Playbook Test Sandbox', icon: FlaskConical, badge: playbooks.filter((p) => !p.enabled).length },
           { id: 'edl', label: 'Firewall EDL Blocklist', icon: ShieldBan, badge: activeEdlCount },
           { id: 'mitre', label: 'MITRE ATT&CK Matrix', icon: Grid3X3, badge: mitre?.summary.gapCount || 0 },
           { id: 'ops', label: 'Digest Emails & Backups', icon: Mail, badge: 0 },
@@ -1154,10 +1191,22 @@ export default function SoarDefenseHubView() {
                       type="button"
                       disabled={busyKey !== null}
                       onClick={() => {
+                        setSandboxFocusPlaybookId(pb.id);
+                        setSubTab('sandbox');
+                      }}
+                      className="px-2.5 py-1.5 rounded-lg border border-emerald-500/35 bg-emerald-500/10 hover:bg-emerald-500/20 text-[11px] font-semibold text-emerald-700 dark:text-emerald-300 inline-flex items-center gap-1 transition-colors whitespace-nowrap"
+                    >
+                      <FlaskConical size={11} />
+                      Test in Sandbox
+                    </button>
+                    <button
+                      type="button"
+                      disabled={busyKey !== null}
+                      onClick={() => {
                         setEditingPlaybook(pb);
                         setShowNewPlaybook(true);
                       }}
-                      className="px-2.5 py-1.5 rounded-lg border border-sky-500/35 bg-sky-500/10 hover:bg-sky-500/20 text-[11px] font-semibold text-sky-700 dark:text-sky-300 inline-flex items-center gap-1 transition-colors"
+                      className="px-2.5 py-1.5 rounded-lg border border-sky-500/35 bg-sky-500/10 hover:bg-sky-500/20 text-[11px] font-semibold text-sky-700 dark:text-sky-300 inline-flex items-center gap-1 transition-colors whitespace-nowrap"
                     >
                       <Pencil size={11} />
                       Edit Flow
@@ -1166,7 +1215,7 @@ export default function SoarDefenseHubView() {
                       type="button"
                       disabled={busyKey !== null}
                       onClick={() => void handleTogglePlaybook(pb, { requireApproval: !pb.requireApproval })}
-                      className="px-2.5 py-1.5 rounded-lg border border-zinc-200 dark:border-zinc-700 text-[11px] font-semibold text-zinc-700 dark:text-zinc-300 hover:bg-zinc-100 dark:hover:bg-zinc-800 transition-colors"
+                      className="px-2.5 py-1.5 rounded-lg border border-zinc-200 dark:border-zinc-700 text-[11px] font-semibold text-zinc-700 dark:text-zinc-300 hover:bg-zinc-100 dark:hover:bg-zinc-800 transition-colors whitespace-nowrap"
                     >
                       {pb.requireApproval ? 'Switch to Auto' : 'Require Approval'}
                     </button>
@@ -1175,7 +1224,7 @@ export default function SoarDefenseHubView() {
                       disabled={busyKey !== null}
                       onClick={() => void handleTogglePlaybook(pb, { enabled: !pb.enabled })}
                       className={clsx(
-                        'px-2.5 py-1.5 rounded-lg text-[11px] font-semibold border transition-colors',
+                        'px-2.5 py-1.5 rounded-lg text-[11px] font-semibold border transition-colors whitespace-nowrap',
                         pb.enabled
                           ? 'bg-emerald-500/15 border-emerald-500/35 text-emerald-600 dark:text-emerald-400'
                           : 'bg-zinc-100 dark:bg-zinc-800 border-zinc-200 dark:border-zinc-700 text-zinc-500'
@@ -1198,6 +1247,36 @@ export default function SoarDefenseHubView() {
             </div>
           </div>
         </div>
+      )}
+
+      {/* =================================================================== */}
+      {/* TAB 2: DRIFT INGESTION & CASE ROUTING CONFIGURATION RULE ENGINE     */}
+      {/* =================================================================== */}
+      {subTab === 'drift_rules' && (
+        <SoarDriftRuleEngine
+          playbooks={playbooks}
+          onRefreshHub={loadAll}
+        />
+      )}
+
+      {/* =================================================================== */}
+      {/* TAB 3: PLAYBOOK TEST SANDBOX (DRY-RUN ALERT SIMULATOR)              */}
+      {/* =================================================================== */}
+      {subTab === 'sandbox' && (
+        <SoarTestSandbox
+          playbooks={playbooks}
+          focusedPlaybookId={sandboxFocusPlaybookId}
+          onClearFocus={() => setSandboxFocusPlaybookId(null)}
+          onTogglePlaybook={handleTogglePlaybook}
+          onEditPlaybook={(pb) => {
+            setEditingPlaybook(pb);
+            setShowNewPlaybook(true);
+            setSubTab('approvals');
+          }}
+          busyKey={busyKey}
+          incomingPayload={incomingSandboxPayload}
+          onConsumeIncomingPayload={onConsumeIncomingSandboxPayload}
+        />
       )}
 
       {/* =================================================================== */}

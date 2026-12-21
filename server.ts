@@ -160,6 +160,7 @@ import {
   updateSoarPlaybook,
   deleteSoarPlaybook,
   testSoarPlaybookCriteria,
+  simulateAlertAgainstPlaybooks,
   listSoarActionQueue,
   evaluateSoarPlaybooksForEvent,
   approveSoarQueueItem,
@@ -171,6 +172,26 @@ import {
   sendExecutiveDigestEmailNow,
   buildFullSocBackupSnapshot,
 } from "./src/utils/soarDefenseService.server.ts";
+import {
+  listTargetBaselines,
+  pinTargetBaselineFromResult,
+  listDriftEvents,
+  getDriftEventById,
+  updateDriftEventStatus,
+  promoteDriftEventToSocCase,
+  createSimulatedDriftEvent,
+  deleteDriftEvent,
+  ingestUnroutedDriftEvents,
+  type DriftStatus,
+} from "./src/utils/secmonDriftService.server.ts";
+import {
+  listDriftRoutingRules,
+  listDriftRoutingRuns,
+  createDriftRoutingRule,
+  updateDriftRoutingRule,
+  deleteDriftRoutingRule,
+  evaluateAndRouteDriftEvent,
+} from "./src/utils/soarDriftRoutingService.server.ts";
 import express from "express";
 import cors from "cors";
 import geoip from "geoip-lite";
@@ -2607,6 +2628,277 @@ async function startServer() {
     }
   });
 
+  app.post("/api/soar/playbooks/simulate", async (req, res) => {
+    const access = requireSocRole(req, res, "analyst");
+    if (!access) return;
+    try {
+      let payloadObj: Record<string, unknown> = {};
+      if (typeof req.body?.rawJson === "string" && req.body.rawJson.trim()) {
+        if (req.body.rawJson.length > 16384) {
+          return res.status(400).json({ error: "Alert JSON payload exceeds the 16 KB sandbox limit." });
+        }
+        let parsed: unknown;
+        try {
+          parsed = JSON.parse(req.body.rawJson);
+        } catch (parseErr: any) {
+          return res.status(400).json({ error: `Invalid JSON payload: ${parseErr?.message || "parse error"}` });
+        }
+        if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+          return res.status(400).json({ error: "Alert JSON payload must be a JSON object." });
+        }
+        payloadObj = parsed as Record<string, unknown>;
+      } else if (req.body?.payload && typeof req.body.payload === "object" && !Array.isArray(req.body.payload)) {
+        payloadObj = req.body.payload as Record<string, unknown>;
+      } else {
+        return res.status(400).json({ error: "Provide an alert payload object or rawJson string to simulate." });
+      }
+
+      const playbookIds = Array.isArray(req.body?.playbookIds)
+        ? req.body.playbookIds.map((id: unknown) => String(id)).filter(Boolean).slice(0, 50)
+        : undefined;
+
+      const simulation = await simulateAlertAgainstPlaybooks({
+        payload: payloadObj,
+        playbookIds,
+        includeDisabled: req.body?.includeDisabled !== false,
+        performLiveRdns: Boolean(req.body?.performLiveRdns),
+      });
+
+      return res.json(simulation);
+    } catch (err: any) {
+      return res.status(500).json({ error: err?.message || "Failed to simulate alert payload against playbooks." });
+    }
+  });
+
+  // =========================================================================
+  // SOAR DRIFT INGESTION & CASE ROUTING CONFIGURATION RULE ENGINE
+  // =========================================================================
+
+  app.get("/api/soar/drift-rules", (_req, res) => {
+    try {
+      const rules = listDriftRoutingRules();
+      const runs = listDriftRoutingRuns(40);
+      const activeCases = listSocCases({})
+        .cases
+        .filter((c) => c.status === "open" || c.status === "investigating")
+        .slice(0, 80)
+        .map((c) => ({
+          id: c.id,
+          caseNumber: c.caseNumber,
+          title: c.title,
+          severity: c.severity,
+          status: c.status,
+          assignee: c.assignee,
+          affectedHosts: c.affectedHosts,
+        }));
+      const driftSnap = listDriftEvents({ limit: 30 });
+      const unroutedOpenDriftCount = driftSnap.events.filter(
+        (ev) => (ev.status === "open" || ev.status === "acknowledged") && !ev.socCaseId
+      ).length;
+      return res.json({
+        rules,
+        runs,
+        activeCases,
+        unroutedOpenDriftCount,
+        recentDriftEvents: driftSnap.events.slice(0, 15).map((ev) => ({
+          id: ev.id,
+          title: ev.title,
+          severity: ev.severity,
+          status: ev.status,
+          targetHostname: ev.targetHostname,
+          resolvedIp: ev.resolvedIp,
+          socCaseNumber: ev.socCaseNumber,
+          lastSeenAt: ev.lastSeenAt,
+        })),
+      });
+    } catch (err: any) {
+      return res.status(500).json({ error: err?.message || "Failed to load drift routing rules." });
+    }
+  });
+
+  app.post("/api/soar/drift-rules", (req, res) => {
+    const access = requireSocRole(req, res, "admin");
+    if (!access) return;
+    try {
+      const created = createDriftRoutingRule(req.body || {});
+      if (!created.ok || !created.rule) {
+        return res.status(400).json({ error: created.error || "Invalid drift routing rule configuration." });
+      }
+      recordAuditEvent({
+        actor: access.actor,
+        actorRole: access.actorRole,
+        action: "soar.drift_rule.create",
+        resource: created.rule.name,
+        details: {
+          ruleId: created.rule.id,
+          priority: created.rule.priority,
+          minSeverity: created.rule.minSeverity,
+          caseRoutingMode: created.rule.caseRoutingMode,
+          playbookCount: created.rule.playbookIds.length,
+        },
+        ipAddress: getReqClientIp(req),
+      });
+      return res.status(201).json({
+        rule: created.rule,
+        rules: listDriftRoutingRules(),
+      });
+    } catch (err: any) {
+      return res.status(400).json({ error: err?.message || "Failed to create drift routing rule." });
+    }
+  });
+
+  app.patch("/api/soar/drift-rules/:id", (req, res) => {
+    const access = requireSocRole(req, res, "admin");
+    if (!access) return;
+    try {
+      const updated = updateDriftRoutingRule(req.params.id, req.body || {});
+      if (!updated.ok || !updated.rule) {
+        return res.status(updated.error?.includes("not found") ? 404 : 400).json({
+          error: updated.error || "Failed to update drift routing rule.",
+        });
+      }
+      recordAuditEvent({
+        actor: access.actor,
+        actorRole: access.actorRole,
+        action: "soar.drift_rule.update",
+        resource: updated.rule.name,
+        details: {
+          ruleId: updated.rule.id,
+          enabled: updated.rule.enabled,
+          priority: updated.rule.priority,
+          caseRoutingMode: updated.rule.caseRoutingMode,
+        },
+        ipAddress: getReqClientIp(req),
+      });
+      return res.json({
+        rule: updated.rule,
+        rules: listDriftRoutingRules(),
+      });
+    } catch (err: any) {
+      return res.status(400).json({ error: err?.message || "Failed to update drift routing rule." });
+    }
+  });
+
+  app.delete("/api/soar/drift-rules/:id", (req, res) => {
+    const access = requireSocRole(req, res, "admin");
+    if (!access) return;
+    try {
+      const deleted = deleteDriftRoutingRule(req.params.id);
+      if (!deleted) return res.status(404).json({ error: "Drift routing rule not found." });
+      recordAuditEvent({
+        actor: access.actor,
+        actorRole: access.actorRole,
+        action: "soar.drift_rule.delete",
+        resource: req.params.id,
+        ipAddress: getReqClientIp(req),
+      });
+      return res.json({ deleted: true, rules: listDriftRoutingRules() });
+    } catch (err: any) {
+      return res.status(500).json({ error: err?.message || "Failed to delete drift routing rule." });
+    }
+  });
+
+  app.post("/api/soar/drift-rules/test", async (req, res) => {
+    const access = requireSocRole(req, res, "analyst");
+    if (!access) return;
+    try {
+      const driftId = typeof req.body?.driftId === "string" ? req.body.driftId.trim() : "";
+      let evalInput: Parameters<typeof evaluateAndRouteDriftEvent>[0];
+
+      if (driftId) {
+        const existing = getDriftEventById(driftId);
+        if (!existing) return res.status(404).json({ error: "Drift event not found." });
+        evalInput = {
+          driftId: existing.id,
+          targetValue: existing.targetValue,
+          targetHostname: existing.targetHostname,
+          targetLabel: existing.targetLabel,
+          resolvedIp: existing.resolvedIp,
+          severity: existing.severity,
+          title: existing.title,
+          summary: existing.summary,
+          mitreTactic: existing.mitreTactic,
+          diff: existing.diff,
+        };
+      } else {
+        const raw = req.body?.sample || {};
+        const sev =
+          raw.severity === "Critical" || raw.severity === "High" || raw.severity === "Medium" || raw.severity === "Low"
+            ? raw.severity
+            : "Critical";
+        const ports: number[] = Array.isArray(raw.newPorts)
+          ? raw.newPorts.map(Number).filter((p: number) => Number.isInteger(p) && p >= 1 && p <= 65535)
+          : [3389];
+        const cvss = raw.cvssScore !== null && raw.cvssScore !== undefined && Number.isFinite(Number(raw.cvssScore))
+          ? Number(raw.cvssScore)
+          : null;
+        const cveId = typeof raw.cveId === "string" ? raw.cveId.trim().slice(0, 32) : "";
+        const tlsReg = Boolean(raw.tlsRegression);
+        const host = String(raw.hostname || "edge-gateway.example.org").trim().slice(0, 120);
+        const ip = typeof raw.ip === "string" && net.isIP(raw.ip.trim()) !== 0 ? raw.ip.trim() : "203.0.113.45";
+
+        evalInput = {
+          driftId: "dry-run-sample",
+          targetValue: `https://${host}`,
+          targetHostname: host,
+          targetLabel: host,
+          resolvedIp: ip,
+          severity: sev,
+          title: String(raw.title || `Simulated ${sev} Drift on ${host}`).slice(0, 180),
+          summary: String(raw.summary || `Dry-run test of ${sev} drift routing rules on ${host}.`).slice(0, 500),
+          mitreTactic: cveId ? "Initial Access (T1190)" : "Initial Access (T1133)",
+          diff: {
+            newOpenPorts: ports.map((port) => ({
+              port,
+              service: port === 3389 ? "RDP" : port === 22 ? "SSH" : port === 6379 ? "Redis" : `TCP/${port}`,
+              risk: [23, 445, 3389, 6379, 9200, 27017].includes(port) ? "Critical" : "High",
+            })),
+            closedPorts: [],
+            newCves: cveId
+              ? [{ cveId, product: "detected-service", severity: sev, cvssScore: cvss, summary: "Dry-run CVE test." }]
+              : [],
+            newVulnerabilities: tlsReg
+              ? [{ id: "vuln-tls-untrusted", title: "TLS Certificate Trust Chain Failed", severity: "High", category: "TLS / PKI", evidence: "Dry-run test" }]
+              : [],
+            tlsRegressions: tlsReg ? ["TLS trust chain validation failed (dry-run)"] : [],
+          },
+        };
+      }
+
+      const outcome = await evaluateAndRouteDriftEvent(evalInput, { dryRun: true, actor: access.actor });
+      return res.json({ dryRun: true, evaluatedInput: evalInput, outcome });
+    } catch (err: any) {
+      return res.status(500).json({ error: err?.message || "Failed to dry-run drift routing rules." });
+    }
+  });
+
+  app.post("/api/soar/drift-rules/ingest", async (req, res) => {
+    const access = requireSocRole(req, res, "analyst");
+    if (!access) return;
+    try {
+      const driftId = typeof req.body?.driftId === "string" ? req.body.driftId.trim() : undefined;
+      const result = await ingestUnroutedDriftEvents({
+        driftId: driftId || undefined,
+        actor: access.actor,
+      });
+      recordAuditEvent({
+        actor: access.actor,
+        actorRole: access.actorRole,
+        action: "soar.drift_rule.ingest",
+        resource: driftId || `${result.evaluatedCount} open drift event(s)`,
+        details: { evaluatedCount: result.evaluatedCount, routedCount: result.routedCount },
+        ipAddress: getReqClientIp(req),
+      });
+      return res.json({
+        ...result,
+        rules: listDriftRoutingRules(),
+        runs: listDriftRoutingRuns(40),
+      });
+    } catch (err: any) {
+      return res.status(500).json({ error: err?.message || "Failed to ingest drift events." });
+    }
+  });
+
   app.patch("/api/soar/playbooks/:id", (req, res) => {
     const access = requireSocRole(req, res, "admin");
     if (!access) return;
@@ -3281,11 +3573,13 @@ async function startServer() {
     const onProgress = (data: unknown) => sendEvent("target_scan_progress", data);
     const onComplete = (data: unknown) => sendEvent("target_scan_complete", data);
     const onUpdated = (data: unknown) => sendEvent("targets_updated", data);
+    const onDrift = (data: unknown) => sendEvent("target_drift_detected", data);
 
     secmonTargetsEventBus.on("target_scan_started", onStarted);
     secmonTargetsEventBus.on("target_scan_progress", onProgress);
     secmonTargetsEventBus.on("target_scan_complete", onComplete);
     secmonTargetsEventBus.on("targets_updated", onUpdated);
+    secmonTargetsEventBus.on("target_drift_detected", onDrift);
 
     const heartbeat = setInterval(() => {
       try {
@@ -3301,6 +3595,7 @@ async function startServer() {
       secmonTargetsEventBus.off("target_scan_progress", onProgress);
       secmonTargetsEventBus.off("target_scan_complete", onComplete);
       secmonTargetsEventBus.off("targets_updated", onUpdated);
+      secmonTargetsEventBus.off("target_drift_detected", onDrift);
     });
   });
 
@@ -3507,6 +3802,182 @@ async function startServer() {
       return res.json({ history: listTargetScanHistory(req.params.id, limit) });
     } catch (err: any) {
       return res.status(500).json({ error: err?.message || "Failed to load scan history." });
+    }
+  });
+
+  // =========================================================================
+  // ATTACK SURFACE DRIFT & BASELINE TRACKING (SIEM + SOAR + SOC CASE BRIDGE)
+  // =========================================================================
+
+  app.get("/api/secmon/drift", (req, res) => {
+    try {
+      const status = typeof req.query.status === "string" ? req.query.status : "all";
+      const severity = typeof req.query.severity === "string" ? req.query.severity : "all";
+      const targetId = typeof req.query.targetId === "string" ? req.query.targetId : undefined;
+      const limit = Number(req.query.limit) || 60;
+      const driftData = listDriftEvents({ status, severity, targetId, limit });
+      const baselines = listTargetBaselines();
+      return res.json({
+        events: driftData.events,
+        counts: driftData.counts,
+        baselines,
+      });
+    } catch (err: any) {
+      return res.status(500).json({ error: err?.message || "Failed to load attack surface drift events." });
+    }
+  });
+
+  app.post("/api/secmon/targets/:id/baseline", (req, res) => {
+    const access = requireSocRole(req, res, "analyst");
+    if (!access) return;
+    try {
+      const target = getMonitoredTargetById(req.params.id);
+      if (!target) {
+        return res.status(404).json({ error: "Monitored target not found." });
+      }
+      if (!target.latestResult) {
+        return res.status(400).json({ error: "Run at least one scan on this target before pinning a baseline." });
+      }
+      const baseline = pinTargetBaselineFromResult(target, target.latestResult, access.actor);
+      recordAuditEvent({
+        actor: access.actor,
+        actorRole: access.actorRole,
+        action: "secmon.baseline.pin",
+        resource: target.value,
+        details: {
+          openPortsCount: baseline.openPorts.length,
+          cveCount: baseline.cveIds.length,
+          vulnCount: baseline.vulnIds.length,
+        },
+        ipAddress: getReqClientIp(req),
+      });
+      secmonTargetsEventBus.emit("targets_updated", { type: "baseline_pinned", targetId: target.id });
+      return res.json({
+        baseline,
+        baselines: listTargetBaselines(),
+      });
+    } catch (err: any) {
+      return res.status(500).json({ error: err?.message || "Failed to pin target baseline." });
+    }
+  });
+
+  app.post("/api/secmon/drift/simulate", async (req, res) => {
+    const access = requireSocRole(req, res, "analyst");
+    if (!access) return;
+    try {
+      const targetId = typeof req.body?.targetId === "string" ? req.body.targetId.trim() : "";
+      const target = targetId ? getMonitoredTargetById(targetId) : listMonitoredTargets()[0] || null;
+      const rawScenario = String(req.body?.scenario || "new_rdp_cve");
+      const scenario =
+        rawScenario === "exposed_db_port" || rawScenario === "tls_regression"
+          ? rawScenario
+          : "new_rdp_cve";
+      const event = await createSimulatedDriftEvent({
+        target,
+        scenario,
+        actor: access.actor,
+      });
+      secmonTargetsEventBus.emit("target_drift_detected", { target, drift: event });
+      const driftData = listDriftEvents({ limit: 60 });
+      return res.status(201).json({
+        event,
+        events: driftData.events,
+        counts: driftData.counts,
+        baselines: listTargetBaselines(),
+      });
+    } catch (err: any) {
+      return res.status(500).json({ error: err?.message || "Failed to simulate drift event." });
+    }
+  });
+
+  app.patch("/api/secmon/drift/:id", (req, res) => {
+    const access = requireSocRole(req, res, "analyst");
+    if (!access) return;
+    try {
+      const rawStatus = String(req.body?.status || "").trim();
+      const allowed: DriftStatus[] = ["open", "acknowledged", "accepted_baseline", "resolved"];
+      if (!allowed.includes(rawStatus as DriftStatus)) {
+        return res.status(400).json({ error: `Invalid drift status. Use one of: ${allowed.join(", ")}.` });
+      }
+      const status = rawStatus as DriftStatus;
+      const targetId = typeof req.body?.targetId === "string" ? req.body.targetId : "";
+      const latestTarget = targetId ? getMonitoredTargetById(targetId) : null;
+      const updated = updateDriftEventStatus(req.params.id, status, access.actor, latestTarget);
+      if (!updated.ok) {
+        return res.status(404).json({ error: updated.error || "Drift event not found." });
+      }
+      recordAuditEvent({
+        actor: access.actor,
+        actorRole: access.actorRole,
+        action: `secmon.drift.${status}`,
+        resource: updated.event?.targetValue || req.params.id,
+        details: { driftId: req.params.id, status },
+        ipAddress: getReqClientIp(req),
+      });
+      const driftData = listDriftEvents({ limit: 60 });
+      return res.json({
+        event: updated.event,
+        baseline: updated.baseline || null,
+        events: driftData.events,
+        counts: driftData.counts,
+        baselines: listTargetBaselines(),
+      });
+    } catch (err: any) {
+      return res.status(500).json({ error: err?.message || "Failed to update drift event." });
+    }
+  });
+
+  app.post("/api/secmon/drift/:id/promote-case", (req, res) => {
+    const access = requireSocRole(req, res, "analyst");
+    if (!access) return;
+    try {
+      const promoted = promoteDriftEventToSocCase(req.params.id, access.actor);
+      if (!promoted.ok) {
+        return res.status(400).json({ error: promoted.error || "Failed to promote drift event to SOC case." });
+      }
+      recordAuditEvent({
+        actor: access.actor,
+        actorRole: access.actorRole,
+        action: "secmon.drift.promote_case",
+        resource: promoted.caseNumber || promoted.caseId || req.params.id,
+        details: { driftId: req.params.id, alreadyLinked: Boolean(promoted.alreadyLinked) },
+        ipAddress: getReqClientIp(req),
+      });
+      const driftData = listDriftEvents({ limit: 60 });
+      return res.status(promoted.alreadyLinked ? 200 : 201).json({
+        event: promoted.event,
+        caseId: promoted.caseId,
+        caseNumber: promoted.caseNumber,
+        alreadyLinked: Boolean(promoted.alreadyLinked),
+        events: driftData.events,
+        counts: driftData.counts,
+      });
+    } catch (err: any) {
+      return res.status(500).json({ error: err?.message || "Failed to promote drift event to SOC case." });
+    }
+  });
+
+  app.delete("/api/secmon/drift/:id", (req, res) => {
+    const access = requireSocRole(req, res, "analyst");
+    if (!access) return;
+    try {
+      const deleted = deleteDriftEvent(req.params.id);
+      if (!deleted) return res.status(404).json({ error: "Drift event not found." });
+      recordAuditEvent({
+        actor: access.actor,
+        actorRole: access.actorRole,
+        action: "secmon.drift.delete",
+        resource: req.params.id,
+        ipAddress: getReqClientIp(req),
+      });
+      const driftData = listDriftEvents({ limit: 60 });
+      return res.json({
+        deleted: true,
+        events: driftData.events,
+        counts: driftData.counts,
+      });
+    } catch (err: any) {
+      return res.status(500).json({ error: err?.message || "Failed to delete drift event." });
     }
   });
 

@@ -21,6 +21,7 @@ import {
   CheckCircle2,
   Lock,
   Layers,
+  GitCompareArrows,
 } from 'lucide-react';
 import { clsx } from 'clsx';
 import { useSocAuth } from '../context/SocAuthContext';
@@ -31,6 +32,12 @@ import SecMonTargetProgressVisual, {
   type ScanStepProgress,
   type TargetScanProgress,
 } from './SecMonTargetProgressVisual';
+import SecMonDriftMonitorPanel, {
+  type AttackSurfaceDriftEvent,
+  type DriftCounts,
+  type DriftSoarSandboxPayload,
+  type TargetBaselineRecord,
+} from './SecMonDriftMonitorPanel';
 
 type MonitorTargetType = 'ip' | 'url';
 type MonitorMode = 'realtime' | 'interval';
@@ -170,14 +177,34 @@ function isSafeHttpsUrl(url: string): boolean {
   }
 }
 
-export default function SecMonAssetMonitorPanel() {
+interface SecMonAssetMonitorPanelProps {
+  onSendToSoarSandbox?: (payload: DriftSoarSandboxPayload) => void;
+  onNavigateTab?: (tabId: string) => void;
+}
+
+export default function SecMonAssetMonitorPanel({
+  onSendToSoarSandbox,
+  onNavigateTab,
+}: SecMonAssetMonitorPanelProps = {}) {
   const { authFetch } = useSocAuth();
   const { inspectIp } = useIpInspect();
   const { showToast } = useToast();
 
+  const [activeView, setActiveView] = useState<'targets' | 'drift'>('targets');
   const [targets, setTargets] = useState<MonitoredTargetRecord[]>([]);
   const [liveProgressById, setLiveProgressById] = useState<Record<string, TargetScanProgress>>({});
   const [loading, setLoading] = useState(true);
+  const [driftLoading, setDriftLoading] = useState(true);
+  const [driftEvents, setDriftEvents] = useState<AttackSurfaceDriftEvent[]>([]);
+  const [driftCounts, setDriftCounts] = useState<DriftCounts>({
+    open: 0,
+    criticalOpen: 0,
+    acknowledged: 0,
+    acceptedBaseline: 0,
+    resolved: 0,
+    total: 0,
+  });
+  const [baselines, setBaselines] = useState<TargetBaselineRecord[]>([]);
   const [sseLive, setSseLive] = useState(false);
   const [busyKey, setBusyKey] = useState<string | null>(null);
 
@@ -226,8 +253,25 @@ export default function SecMonAssetMonitorPanel() {
     }
   }, []);
 
+  const loadDrift = useCallback(async () => {
+    setDriftLoading(true);
+    try {
+      const resp = await fetch('/api/secmon/drift');
+      if (!resp.ok) return;
+      const data = await resp.json();
+      setDriftEvents(Array.isArray(data.events) ? data.events : []);
+      if (data.counts) setDriftCounts(data.counts);
+      setBaselines(Array.isArray(data.baselines) ? data.baselines : []);
+    } catch {
+      // ignore transient error
+    } finally {
+      setDriftLoading(false);
+    }
+  }, []);
+
   useEffect(() => {
     void loadTargets();
+    void loadDrift();
 
     const es = new EventSource('/api/secmon/targets/stream');
     es.addEventListener('connected', () => setSseLive(true));
@@ -278,8 +322,23 @@ export default function SecMonAssetMonitorPanel() {
         void loadTargets();
       }
     });
+    es.addEventListener('target_drift_detected', (ev) => {
+      void loadDrift();
+      try {
+        const d = JSON.parse((ev as MessageEvent).data);
+        if (d?.drift?.title) {
+          showToast(
+            `${d.drift.severity} Drift Detected: ${d.drift.title}`,
+            d.drift.severity === 'Critical' || d.drift.severity === 'High' ? 'warning' : 'info'
+          );
+        }
+      } catch {
+        // ignore
+      }
+    });
     es.addEventListener('targets_updated', () => {
       void loadTargets();
+      void loadDrift();
     });
     es.onerror = () => setSseLive(false);
 
@@ -287,7 +346,7 @@ export default function SecMonAssetMonitorPanel() {
       es.close();
       setSseLive(false);
     };
-  }, [loadTargets]);
+  }, [loadTargets, loadDrift, showToast]);
 
   const totals = useMemo(() => {
     let openPorts = 0;
@@ -470,60 +529,129 @@ export default function SecMonAssetMonitorPanel() {
 
   return (
     <div className="space-y-4">
-      {/* Live Summary Header */}
-      <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
-        <div className="flex flex-wrap items-center gap-2">
-          <span
+      {/* Sub-view Switcher: Monitored Targets vs Attack Surface Drift & Baselines */}
+      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-zinc-200 dark:border-zinc-800 pb-3">
+        <div className="inline-flex items-center gap-1 p-1 rounded-xl bg-zinc-100 dark:bg-zinc-950 border border-zinc-200 dark:border-zinc-800 w-fit">
+          <button
+            type="button"
+            onClick={() => setActiveView('targets')}
             className={clsx(
-              'inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-[11px] font-semibold border',
-              sseLive
-                ? 'bg-emerald-500/15 border-emerald-500/35 text-emerald-600 dark:text-emerald-400'
-                : 'bg-zinc-100 dark:bg-zinc-800 border-zinc-200 dark:border-zinc-700 text-zinc-500'
+              'px-3.5 py-1.5 rounded-lg text-xs font-semibold inline-flex items-center gap-2 whitespace-nowrap transition-colors',
+              activeView === 'targets'
+                ? 'bg-white dark:bg-zinc-800 text-zinc-900 dark:text-zinc-100 shadow-xs'
+                : 'text-zinc-600 dark:text-zinc-400 hover:text-zinc-900 dark:hover:text-zinc-200'
             )}
           >
-            <Radio size={12} className={sseLive ? 'animate-pulse' : ''} />
-            {sseLive ? 'Real-Time Stream Connected' : 'Connecting Stream...'}
-          </span>
-          <span className="px-2.5 py-1 rounded-lg text-[11px] font-mono bg-zinc-100 dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 text-zinc-700 dark:text-zinc-300">
-            Assets: {targets.length} ({totals.realtimeCount} real-time)
-          </span>
-          <span className="px-2.5 py-1 rounded-lg text-[11px] font-mono bg-zinc-100 dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 text-zinc-700 dark:text-zinc-300">
-            Open Ports: {totals.openPorts}
-          </span>
-          <span className="px-2.5 py-1 rounded-lg text-[11px] font-mono bg-amber-500/10 border border-amber-500/30 text-amber-600 dark:text-amber-300">
-            Posture Findings: {totals.vulns}
-          </span>
-          <span className="px-2.5 py-1 rounded-lg text-[11px] font-mono bg-rose-500/10 border border-rose-500/30 text-rose-600 dark:text-rose-300">
-            CVE Advisories: {totals.cves}
-          </span>
+            <Server size={13} />
+            <span>Monitored Targets</span>
+            <span className="font-mono text-[11px] text-zinc-500">{targets.length}</span>
+          </button>
+          <button
+            type="button"
+            data-testid="secmon-drift-tab"
+            onClick={() => setActiveView('drift')}
+            className={clsx(
+              'px-3.5 py-1.5 rounded-lg text-xs font-semibold inline-flex items-center gap-2 whitespace-nowrap transition-colors',
+              activeView === 'drift'
+                ? 'bg-white dark:bg-zinc-800 text-zinc-900 dark:text-zinc-100 shadow-xs'
+                : 'text-zinc-600 dark:text-zinc-400 hover:text-zinc-900 dark:hover:text-zinc-200'
+            )}
+          >
+            <GitCompareArrows size={13} />
+            <span>Attack Surface Drift</span>
+            {driftCounts.open > 0 && (
+              <span className="font-mono text-[11px] font-bold text-rose-600 dark:text-rose-400">
+                {driftCounts.open} open
+              </span>
+            )}
+          </button>
         </div>
 
-        <div className="flex items-center gap-2 shrink-0">
-          <button
-            type="button"
-            disabled={busyKey !== null || targets.length === 0}
-            onClick={() => void handleScanAll()}
-            className="px-3 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-white text-xs font-semibold inline-flex items-center gap-1.5 transition-colors"
-          >
-            {busyKey === 'scan-all' ? <Loader2 size={13} className="animate-spin" /> : <Play size={13} />}
-            Scan All Enabled
-          </button>
-          <button
-            type="button"
-            onClick={() => void loadTargets()}
-            className="p-1.5 rounded-xl border border-zinc-200 dark:border-zinc-700 bg-zinc-50 dark:bg-zinc-900 text-zinc-600 dark:text-zinc-300 hover:bg-zinc-100 dark:hover:bg-zinc-800"
-            title="Refresh monitored targets"
-          >
-            <RefreshCw size={14} className={loading ? 'animate-spin' : ''} />
-          </button>
+        <div className="flex flex-wrap items-center gap-2 text-xs text-zinc-500">
+          <span className={sseLive ? 'text-emerald-600 dark:text-emerald-400 font-medium' : 'text-zinc-500'}>
+            {sseLive ? 'Live Stream Connected' : 'Connecting Stream...'}
+          </span>
+          <span aria-hidden="true">·</span>
+          <span className="font-mono tabular-nums">{baselines.length} baselined</span>
+          <span aria-hidden="true">·</span>
+          <span className="font-mono tabular-nums">{totals.openPorts} open ports</span>
+          <span aria-hidden="true">·</span>
+          <span className="font-mono tabular-nums">{totals.cves} CVEs</span>
         </div>
       </div>
 
-      {/* Add Multiple IPs & URLs Form */}
-      <form
-        onSubmit={handleAddTargets}
-        className="rounded-xl border border-zinc-200 dark:border-zinc-800 bg-zinc-50/70 dark:bg-zinc-950/60 p-4 space-y-3"
-      >
+      {activeView === 'drift' ? (
+        <SecMonDriftMonitorPanel
+          events={driftEvents}
+          counts={driftCounts}
+          baselines={baselines}
+          targets={targets.map((t) => ({
+            id: t.id,
+            label: t.label,
+            value: t.value,
+            hostname: t.hostname,
+            hasLatestScan: Boolean(t.latestResult),
+          }))}
+          loading={driftLoading}
+          onRefresh={loadDrift}
+          onEventsChange={(next) => {
+            setDriftEvents(next.events);
+            setDriftCounts(next.counts);
+            if (next.baselines) setBaselines(next.baselines);
+          }}
+          onSendToSoarSandbox={onSendToSoarSandbox}
+          onNavigateTab={onNavigateTab}
+        />
+      ) : (
+        <>
+          {/* Live Action Toolbar */}
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div className="flex flex-wrap items-center gap-2 text-xs text-zinc-500">
+              <span className="font-mono tabular-nums">
+                {targets.length} target{targets.length === 1 ? '' : 's'} ({totals.realtimeCount} real-time)
+              </span>
+              <span aria-hidden="true">·</span>
+              <span className="font-mono tabular-nums">{totals.vulns} posture findings</span>
+              {driftCounts.open > 0 && (
+                <>
+                  <span aria-hidden="true">·</span>
+                  <button
+                    type="button"
+                    onClick={() => setActiveView('drift')}
+                    className="font-semibold text-rose-600 dark:text-rose-400 hover:underline"
+                  >
+                    {driftCounts.open} open drift alert{driftCounts.open === 1 ? '' : 's'}
+                  </button>
+                </>
+              )}
+            </div>
+
+            <div className="flex items-center gap-2 shrink-0">
+              <button
+                type="button"
+                disabled={busyKey !== null || targets.length === 0}
+                onClick={() => void handleScanAll()}
+                className="px-3 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-white text-xs font-semibold inline-flex items-center gap-1.5 transition-colors"
+              >
+                {busyKey === 'scan-all' ? <Loader2 size={13} className="animate-spin" /> : <Play size={13} />}
+                Scan All Enabled
+              </button>
+              <button
+                type="button"
+                onClick={() => void loadTargets()}
+                className="p-1.5 rounded-xl border border-zinc-200 dark:border-zinc-700 bg-zinc-50 dark:bg-zinc-900 text-zinc-600 dark:text-zinc-300 hover:bg-zinc-100 dark:hover:bg-zinc-800"
+                title="Refresh monitored targets"
+              >
+                <RefreshCw size={14} className={loading ? 'animate-spin' : ''} />
+              </button>
+            </div>
+          </div>
+
+          {/* Add Multiple IPs & URLs Form */}
+          <form
+            onSubmit={handleAddTargets}
+            className="rounded-xl border border-zinc-200 dark:border-zinc-800 bg-zinc-50/70 dark:bg-zinc-950/60 p-4 space-y-3"
+          >
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-3">
           <div className="lg:col-span-6 space-y-1">
             <label className="text-[11px] font-semibold text-zinc-600 dark:text-zinc-400">
@@ -1292,6 +1420,8 @@ export default function SecMonAssetMonitorPanel() {
             );
           })}
         </div>
+      )}
+        </>
       )}
     </div>
   );
