@@ -1346,53 +1346,65 @@ export default function ThreatHeatmapWidget({ onInvestigateIp }: ThreatHeatmapWi
 
       {/* KPI Metrics Row */}
       <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
-        <div className="bg-zinc-50 dark:bg-zinc-950 border border-zinc-200 dark:border-zinc-800 rounded-xl p-4 space-y-1">
-          <div className="text-[11px] font-medium text-zinc-500">Live Threat Indicators</div>
+        <div
+          style={{ '--kpi-delay': '0ms' } as React.CSSProperties}
+          className="kpi-metric-enter kpi-metric-card bg-slate-50 dark:bg-slate-950/80 border border-slate-200 dark:border-slate-800 hover:border-blue-500/40 rounded-xl p-4 space-y-1"
+        >
+          <div className="text-[11px] font-medium text-slate-500 dark:text-slate-400">Live Threat Indicators</div>
           <div
             data-testid="heatmap-kpi-total"
             className="text-xl font-bold font-mono tabular-nums text-red-600 dark:text-red-400"
           >
             {data ? (data.totalLiveIndicators ?? 0).toLocaleString() : '—'}
           </div>
-          <div className="text-[11px] text-zinc-500 font-mono tabular-nums">
+          <div className="text-[11px] text-slate-500 dark:text-slate-400 font-mono tabular-nums">
             {data ? `${(data.geolocatedIndicators ?? 0).toLocaleString()} sampled & mapped` : 'Loading feeds'}
           </div>
         </div>
 
-        <div className="bg-zinc-50 dark:bg-zinc-950 border border-zinc-200 dark:border-zinc-800 rounded-xl p-4 space-y-1">
-          <div className="text-[11px] font-medium text-zinc-500">Affected Countries</div>
+        <div
+          style={{ '--kpi-delay': '55ms' } as React.CSSProperties}
+          className="kpi-metric-enter kpi-metric-card bg-slate-50 dark:bg-slate-950/80 border border-slate-200 dark:border-slate-800 hover:border-blue-500/40 rounded-xl p-4 space-y-1"
+        >
+          <div className="text-[11px] font-medium text-slate-500 dark:text-slate-400">Affected Countries</div>
           <div
             data-testid="heatmap-kpi-countries"
-            className="text-xl font-bold font-mono tabular-nums text-zinc-900 dark:text-zinc-100"
+            className="text-xl font-bold font-mono tabular-nums text-slate-900 dark:text-slate-100"
           >
             {data ? (data.affectedCountriesCount ?? countriesList.length) : '—'}
           </div>
-          <div className="text-[11px] text-zinc-500 font-mono tabular-nums">
+          <div className="text-[11px] text-slate-500 dark:text-slate-400 font-mono tabular-nums">
             {data ? `${hotspotsList.length} thermal hotspot clusters` : 'Geolocating…'}
           </div>
         </div>
 
-        <div className="bg-zinc-50 dark:bg-zinc-950 border border-zinc-200 dark:border-zinc-800 rounded-xl p-4 space-y-1">
-          <div className="text-[11px] font-medium text-zinc-500">Top Origin Country</div>
+        <div
+          style={{ '--kpi-delay': '110ms' } as React.CSSProperties}
+          className="kpi-metric-enter kpi-metric-card bg-slate-50 dark:bg-slate-950/80 border border-slate-200 dark:border-slate-800 hover:border-blue-500/40 rounded-xl p-4 space-y-1"
+        >
+          <div className="text-[11px] font-medium text-slate-500 dark:text-slate-400">Top Origin Country</div>
           <div
             data-testid="heatmap-kpi-top-country"
-            className="text-xl font-bold text-zinc-900 dark:text-zinc-100 truncate"
+            className="text-xl font-bold text-slate-900 dark:text-slate-100 truncate"
           >
             {data?.topOriginCountry ? data.topOriginCountry.countryName : '—'}
           </div>
-          <div className="text-[11px] text-zinc-500 font-mono tabular-nums">
+          <div className="text-[11px] text-slate-500 dark:text-slate-400 font-mono tabular-nums">
             {data?.topOriginCountry
               ? `${data.topOriginCountry.countryCode} · ${data.topOriginCountry.attackCount} hits (${data.topOriginCountry.sharePct}%)`
               : 'Analyzing origins'}
           </div>
         </div>
 
-        <div className="bg-zinc-50 dark:bg-zinc-950 border border-zinc-200 dark:border-zinc-800 rounded-xl p-4 space-y-1">
-          <div className="text-[11px] font-medium text-zinc-500">Primary Attack Vector</div>
+        <div
+          style={{ '--kpi-delay': '165ms' } as React.CSSProperties}
+          className="kpi-metric-enter kpi-metric-card bg-slate-50 dark:bg-slate-950/80 border border-slate-200 dark:border-slate-800 hover:border-blue-500/40 rounded-xl p-4 space-y-1"
+        >
+          <div className="text-[11px] font-medium text-slate-500 dark:text-slate-400">Primary Attack Vector</div>
           <div className="text-lg font-bold text-amber-600 dark:text-amber-400 truncate">
             {data?.primaryVector ? data.primaryVector.label : '—'}
           </div>
-          <div className="text-[11px] text-zinc-500 font-mono tabular-nums">
+          <div className="text-[11px] text-slate-500 dark:text-slate-400 font-mono tabular-nums">
             {data?.primaryVector ? `${data.primaryVector.count.toLocaleString()} geolocated origins` : 'Aggregating'}
           </div>
         </div>

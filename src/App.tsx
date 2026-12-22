@@ -1165,7 +1165,14 @@ function AppContent({
                 }}
               />
             )}
-            {activeTab === 'soccases' && <SocCasesGovernanceView />}
+            {activeTab === 'soccases' && (
+              <SocCasesGovernanceView
+                onNavigateTab={(tabId, target) => {
+                  if (target) setGlobalTarget(target);
+                  setActiveTab(tabId);
+                }}
+              />
+            )}
             {activeTab === 'soarhub' && (
               <SoarDefenseHubView
                 incomingSandboxPayload={pendingSandboxPayload}

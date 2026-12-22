@@ -1,4 +1,5 @@
 import React, { useEffect, useState, useCallback } from 'react';
+import { motion, useReducedMotion } from 'motion/react';
 import {
   Briefcase,
   Radio,
@@ -30,12 +31,15 @@ interface CorporateExecutiveStripProps {
   quickLaunchSlot?: React.ReactNode;
 }
 
+const KPI_EASE: [number, number, number, number] = [0.16, 1, 0.3, 1];
+
 export default function CorporateExecutiveStrip({
   corporateProfile,
   onNavigateTab,
   actionsSlot,
   quickLaunchSlot,
 }: CorporateExecutiveStripProps) {
+  const prefersReducedMotion = useReducedMotion();
   const {
     isMonitoring,
     isSseConnected,
@@ -100,6 +104,75 @@ export default function CorporateExecutiveStrip({
   const activeIncidentCount = (metrics?.openCases ?? 0) + (metrics?.investigatingCases ?? 0);
   const scopeCount = monitoredAsns.length + monitoredCidrs.length;
 
+  const kpiCards = [
+    {
+      id: 'soccases',
+      label: 'Active Incident Cases',
+      icon: Briefcase,
+      value: metrics ? activeIncidentCount : '—',
+      valueClass: 'text-slate-900 dark:text-slate-100',
+      subtext: metrics
+        ? `${metrics.criticalCases} critical · ${metrics.investigatingCases} active`
+        : 'Loading...',
+      subtextClass:
+        (metrics?.criticalCases ?? 0) > 0
+          ? 'text-red-600 dark:text-red-400 font-semibold'
+          : 'text-slate-500 dark:text-slate-400',
+      accentClass:
+        (metrics?.criticalCases ?? 0) > 0 ? 'bg-red-500 dark:bg-red-400' : 'bg-blue-600 dark:bg-blue-400',
+    },
+    {
+      id: 'syslogsiem',
+      label: 'SIEM Open Alerts',
+      icon: Radio,
+      value: metrics ? metrics.openSiemAlerts : '—',
+      valueClass:
+        (metrics?.openSiemAlerts ?? 0) > 0
+          ? 'text-red-600 dark:text-red-400'
+          : 'text-slate-900 dark:text-slate-100',
+      subtext: metrics
+        ? `${metrics.correlatedChains} correlated · ${
+            metrics.collectorHealthy ? 'Collector Nominal' : 'Collector Standby'
+          }`
+        : 'Loading...',
+      subtextClass: 'text-slate-500 dark:text-slate-400',
+      accentClass:
+        (metrics?.openSiemAlerts ?? 0) > 0 ? 'bg-red-500 dark:bg-red-400' : 'bg-blue-600 dark:bg-blue-400',
+    },
+    {
+      id: 'soarhub',
+      label: 'SOAR Routing Rules',
+      icon: Zap,
+      value: metrics ? metrics.activeDriftRules : '—',
+      valueClass: 'text-slate-900 dark:text-slate-100',
+      subtext: metrics
+        ? `${metrics.automatedRoutings} routed · ${metrics.unroutedDrifts} pending`
+        : 'Loading...',
+      subtextClass: 'text-slate-500 dark:text-slate-400',
+      accentClass: 'bg-blue-600 dark:bg-blue-400',
+    },
+    {
+      id: 'secmon',
+      label: 'Unacknowledged Threats',
+      icon: Activity,
+      value: totalUnacknowledgedThreats,
+      valueClass:
+        totalUnacknowledgedThreats > 0
+          ? highestUnackSeverity === 'Critical'
+            ? 'text-red-600 dark:text-red-400'
+            : 'text-amber-600 dark:text-amber-400'
+          : 'text-emerald-600 dark:text-emerald-400',
+      subtext: `${isMonitoring && isSseConnected ? 'Stream Active' : 'Standby'} · ${scopeCount} scopes`,
+      subtextClass: 'text-slate-500 dark:text-slate-400',
+      accentClass:
+        totalUnacknowledgedThreats > 0
+          ? highestUnackSeverity === 'Critical'
+            ? 'bg-red-500 dark:bg-red-400'
+            : 'bg-amber-500 dark:bg-amber-400'
+          : 'bg-emerald-500 dark:bg-emerald-400',
+    },
+  ];
+
   return (
     <section
       data-testid="corporate-executive-strip"
@@ -149,137 +222,56 @@ export default function CorporateExecutiveStrip({
 
       {/* 4-Column Single-Elevation Corporate KPI Bar (100% Live Data) */}
       <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 divide-y sm:divide-y-0 sm:divide-x divide-slate-200/90 dark:divide-slate-800/90">
-        {/* KPI 1: Active SOC Cases */}
-        <button
-          type="button"
-          onClick={() => onNavigateTab('soccases')}
-          className="group px-6 py-4 text-left hover:bg-slate-50/90 dark:hover:bg-slate-800/35 transition-colors flex flex-col justify-between gap-2"
-        >
-          <div className="flex items-center justify-between gap-2">
-            <span className="text-xs font-medium text-slate-500 dark:text-slate-400 flex items-center gap-1.5">
-              <Briefcase size={13} className="text-blue-600 dark:text-blue-400" />
-              Active Incident Cases
-            </span>
-            <ArrowUpRight
-              size={14}
-              className="text-slate-400 opacity-0 group-hover:opacity-100 transition-opacity"
-            />
-          </div>
-          <div className="flex items-baseline justify-between gap-2">
-            <span className="text-2xl font-semibold font-mono tabular-nums text-slate-900 dark:text-slate-100">
-              {metrics ? activeIncidentCount : '—'}
-            </span>
-            <span
-              className={`text-xs font-mono tabular-nums ${
-                (metrics?.criticalCases ?? 0) > 0
-                  ? 'text-red-600 dark:text-red-400 font-semibold'
-                  : 'text-slate-500 dark:text-slate-400'
-              }`}
+        {kpiCards.map((card, index) => {
+          const Icon = card.icon;
+          return (
+            <motion.button
+              key={card.id}
+              type="button"
+              onClick={() => onNavigateTab(card.id)}
+              initial={prefersReducedMotion ? false : { opacity: 0, y: 10 }}
+              animate={{ opacity: 1, y: 0 }}
+              transition={{
+                duration: prefersReducedMotion ? 0 : 0.34,
+                delay: prefersReducedMotion ? 0 : index * 0.06,
+                ease: KPI_EASE,
+              }}
+              whileTap={prefersReducedMotion ? undefined : { scale: 0.992 }}
+              className="group relative px-6 py-4 text-left hover:bg-slate-50/95 dark:hover:bg-slate-800/45 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-blue-500/60 transition-colors duration-200 ease-[cubic-bezier(0.16,1,0.3,1)] flex flex-col justify-between gap-2 overflow-hidden"
             >
-              {metrics
-                ? `${metrics.criticalCases} critical · ${metrics.investigatingCases} active`
-                : 'Loading...'}
-            </span>
-          </div>
-        </button>
+              {/* Subtle top accent reveal on hover */}
+              <span
+                aria-hidden="true"
+                className={`pointer-events-none absolute inset-x-0 top-0 h-[2px] origin-left scale-x-0 group-hover:scale-x-100 group-focus-visible:scale-x-100 transition-transform duration-200 ease-[cubic-bezier(0.16,1,0.3,1)] ${card.accentClass}`}
+              />
 
-        {/* KPI 2: SIEM Open Alerts */}
-        <button
-          type="button"
-          onClick={() => onNavigateTab('syslogsiem')}
-          className="group px-6 py-4 text-left hover:bg-slate-50/90 dark:hover:bg-slate-800/35 transition-colors flex flex-col justify-between gap-2"
-        >
-          <div className="flex items-center justify-between gap-2">
-            <span className="text-xs font-medium text-slate-500 dark:text-slate-400 flex items-center gap-1.5">
-              <Radio size={13} className="text-blue-600 dark:text-blue-400" />
-              SIEM Open Alerts
-            </span>
-            <ArrowUpRight
-              size={14}
-              className="text-slate-400 opacity-0 group-hover:opacity-100 transition-opacity"
-            />
-          </div>
-          <div className="flex items-baseline justify-between gap-2">
-            <span
-              className={`text-2xl font-semibold font-mono tabular-nums ${
-                (metrics?.openSiemAlerts ?? 0) > 0
-                  ? 'text-red-600 dark:text-red-400'
-                  : 'text-slate-900 dark:text-slate-100'
-              }`}
-            >
-              {metrics ? metrics.openSiemAlerts : '—'}
-            </span>
-            <span className="text-xs font-mono tabular-nums text-slate-500 dark:text-slate-400">
-              {metrics
-                ? `${metrics.correlatedChains} correlated · ${
-                    metrics.collectorHealthy ? 'Collector Nominal' : 'Collector Standby'
-                  }`
-                : 'Loading...'}
-            </span>
-          </div>
-        </button>
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-xs font-medium text-slate-500 dark:text-slate-400 group-hover:text-slate-800 dark:group-hover:text-slate-200 transition-colors duration-150 flex items-center gap-1.5">
+                  <Icon
+                    size={13}
+                    className="text-blue-600 dark:text-blue-400 transition-transform duration-200 ease-[cubic-bezier(0.16,1,0.3,1)] group-hover:scale-110"
+                  />
+                  {card.label}
+                </span>
+                <ArrowUpRight
+                  size={14}
+                  className="text-blue-600 dark:text-blue-400 opacity-0 -translate-x-1 translate-y-1 group-hover:opacity-100 group-hover:translate-x-0 group-hover:translate-y-0 group-focus-visible:opacity-100 group-focus-visible:translate-x-0 group-focus-visible:translate-y-0 transition-all duration-200 ease-[cubic-bezier(0.16,1,0.3,1)]"
+                />
+              </div>
 
-        {/* KPI 3: SOAR Drift Automation */}
-        <button
-          type="button"
-          onClick={() => onNavigateTab('soarhub')}
-          className="group px-6 py-4 text-left hover:bg-slate-50/90 dark:hover:bg-slate-800/35 transition-colors flex flex-col justify-between gap-2"
-        >
-          <div className="flex items-center justify-between gap-2">
-            <span className="text-xs font-medium text-slate-500 dark:text-slate-400 flex items-center gap-1.5">
-              <Zap size={13} className="text-blue-600 dark:text-blue-400" />
-              SOAR Routing Rules
-            </span>
-            <ArrowUpRight
-              size={14}
-              className="text-slate-400 opacity-0 group-hover:opacity-100 transition-opacity"
-            />
-          </div>
-          <div className="flex items-baseline justify-between gap-2">
-            <span className="text-2xl font-semibold font-mono tabular-nums text-slate-900 dark:text-slate-100">
-              {metrics ? metrics.activeDriftRules : '—'}
-            </span>
-            <span className="text-xs font-mono tabular-nums text-slate-500 dark:text-slate-400">
-              {metrics
-                ? `${metrics.automatedRoutings} routed · ${metrics.unroutedDrifts} pending`
-                : 'Loading...'}
-            </span>
-          </div>
-        </button>
-
-        {/* KPI 4: Security Monitoring Scope */}
-        <button
-          type="button"
-          onClick={() => onNavigateTab('secmon')}
-          className="group px-6 py-4 text-left hover:bg-slate-50/90 dark:hover:bg-slate-800/35 transition-colors flex flex-col justify-between gap-2"
-        >
-          <div className="flex items-center justify-between gap-2">
-            <span className="text-xs font-medium text-slate-500 dark:text-slate-400 flex items-center gap-1.5">
-              <Activity size={13} className="text-blue-600 dark:text-blue-400" />
-              Unacknowledged Threats
-            </span>
-            <ArrowUpRight
-              size={14}
-              className="text-slate-400 opacity-0 group-hover:opacity-100 transition-opacity"
-            />
-          </div>
-          <div className="flex items-baseline justify-between gap-2">
-            <span
-              className={`text-2xl font-semibold font-mono tabular-nums ${
-                totalUnacknowledgedThreats > 0
-                  ? highestUnackSeverity === 'Critical'
-                    ? 'text-red-600 dark:text-red-400'
-                    : 'text-amber-600 dark:text-amber-400'
-                  : 'text-emerald-600 dark:text-emerald-400'
-              }`}
-            >
-              {totalUnacknowledgedThreats}
-            </span>
-            <span className="text-xs font-mono tabular-nums text-slate-500 dark:text-slate-400">
-              {isMonitoring && isSseConnected ? 'Stream Active' : 'Standby'} · {scopeCount} scopes
-            </span>
-          </div>
-        </button>
+              <div className="flex items-baseline justify-between gap-2 transition-transform duration-200 ease-[cubic-bezier(0.16,1,0.3,1)] group-hover:translate-x-0.5">
+                <span
+                  className={`text-2xl font-semibold font-mono tabular-nums transition-colors duration-200 ${card.valueClass}`}
+                >
+                  {card.value}
+                </span>
+                <span className={`text-xs font-mono tabular-nums ${card.subtextClass}`}>
+                  {card.subtext}
+                </span>
+              </div>
+            </motion.button>
+          );
+        })}
       </div>
 
       {/* Optional Quick-Launch Strip */}

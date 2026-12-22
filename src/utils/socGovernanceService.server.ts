@@ -45,6 +45,106 @@ export interface SocAuditLogEntry {
   createdAt: string;
 }
 
+export type SocSlaStatus = "healthy" | "at_risk" | "breached" | "met";
+export type SocCaseChecklistPhase =
+  | "identification"
+  | "containment"
+  | "eradication"
+  | "recovery"
+  | "lessons_learned";
+export type SocEvidenceArtifactType =
+  | "pcap"
+  | "log_bundle"
+  | "memory_dump"
+  | "file_hash"
+  | "screenshot"
+  | "ioc_snapshot"
+  | "firewall_rule"
+  | "other";
+export type SocApprovalActionType = "close_critical" | "escalate_critical";
+export type SocApprovalStatus = "pending" | "approved" | "rejected";
+
+export interface SocCaseSlaSummary {
+  ackTargetMinutes: number;
+  resolveTargetMinutes: number;
+  ackDeadlineAt: string;
+  resolveDeadlineAt: string;
+  ackElapsedMinutes: number;
+  resolveElapsedMinutes: number;
+  ackRemainingMinutes: number;
+  resolveRemainingMinutes: number;
+  ackStatus: SocSlaStatus;
+  resolveStatus: SocSlaStatus;
+  overallStatus: SocSlaStatus;
+}
+
+export interface SocCaseChecklistItem {
+  id: string;
+  caseId: string;
+  phase: SocCaseChecklistPhase;
+  title: string;
+  completed: boolean;
+  completedBy: string | null;
+  completedAt: string | null;
+  sortOrder: number;
+  createdAt: string;
+}
+
+export interface SocCaseEvidenceItem {
+  id: string;
+  caseId: string;
+  artifactType: SocEvidenceArtifactType;
+  title: string;
+  source: string;
+  sha256: string;
+  notes: string;
+  collectedBy: string;
+  collectedAt: string;
+}
+
+export interface SocCaseApproval {
+  id: string;
+  caseId: string;
+  caseNumber?: string;
+  caseTitle?: string;
+  caseSeverity?: SocCaseSeverity;
+  caseStatus?: SocCaseStatus;
+  actionType: SocApprovalActionType;
+  status: SocApprovalStatus;
+  reason: string;
+  requestedBy: string;
+  requestedAt: string;
+  reviewedBy: string | null;
+  reviewNote: string | null;
+  reviewedAt: string | null;
+}
+
+export interface SocShiftHandoff {
+  id: string;
+  shiftName: string;
+  outgoingAnalyst: string;
+  incomingAnalyst: string;
+  summaryText: string;
+  openCasesCount: number;
+  breachedSlaCount: number;
+  pendingApprovalsCount: number;
+  createdAt: string;
+}
+
+export interface SocAnalystWorkload {
+  analyst: string;
+  openCount: number;
+  investigatingCount: number;
+  containedCount: number;
+  closedCount: number;
+  activeCount: number;
+  criticalCount: number;
+  breachedSlaCount: number;
+  atRiskSlaCount: number;
+  avgMttdMinutes: number | null;
+  avgMttrMinutes: number | null;
+}
+
 export interface SocCaseNote {
   id: string;
   caseId: string;
@@ -71,10 +171,21 @@ export interface SocCaseRecord {
   createdBy: string;
   createdAt: string;
   updatedAt: string;
+  acknowledgedAt: string | null;
+  mttdMinutes: number | null;
   closedAt: string | null;
   mttrMinutes: number | null;
+  escalationLevel: number;
+  escalatedAt: string | null;
+  sla: SocCaseSlaSummary;
   noteCount?: number;
+  checklistProgress?: { completed: number; total: number };
+  evidenceCount?: number;
+  pendingApprovalsCount?: number;
   notes?: SocCaseNote[];
+  checklist?: SocCaseChecklistItem[];
+  evidence?: SocCaseEvidenceItem[];
+  approvals?: SocCaseApproval[];
 }
 
 export interface ThreatFeedDefinition {
@@ -256,6 +367,63 @@ db.exec(`
     FOREIGN KEY(case_id) REFERENCES soc_cases(id) ON DELETE CASCADE
   );
   CREATE INDEX IF NOT EXISTS idx_soc_case_notes_case ON soc_case_notes(case_id, created_at ASC);
+
+  CREATE TABLE IF NOT EXISTS soc_case_checklist (
+    id TEXT PRIMARY KEY,
+    case_id TEXT NOT NULL,
+    phase TEXT NOT NULL,
+    title TEXT NOT NULL,
+    completed INTEGER NOT NULL DEFAULT 0,
+    completed_by TEXT,
+    completed_at TEXT,
+    sort_order INTEGER NOT NULL DEFAULT 0,
+    created_at TEXT NOT NULL,
+    FOREIGN KEY(case_id) REFERENCES soc_cases(id) ON DELETE CASCADE
+  );
+  CREATE INDEX IF NOT EXISTS idx_soc_case_checklist_case ON soc_case_checklist(case_id, sort_order ASC);
+
+  CREATE TABLE IF NOT EXISTS soc_case_evidence (
+    id TEXT PRIMARY KEY,
+    case_id TEXT NOT NULL,
+    artifact_type TEXT NOT NULL,
+    title TEXT NOT NULL,
+    source TEXT NOT NULL DEFAULT '',
+    sha256 TEXT NOT NULL,
+    notes TEXT NOT NULL DEFAULT '',
+    collected_by TEXT NOT NULL,
+    collected_at TEXT NOT NULL,
+    FOREIGN KEY(case_id) REFERENCES soc_cases(id) ON DELETE CASCADE
+  );
+  CREATE INDEX IF NOT EXISTS idx_soc_case_evidence_case ON soc_case_evidence(case_id, collected_at DESC);
+
+  CREATE TABLE IF NOT EXISTS soc_case_approvals (
+    id TEXT PRIMARY KEY,
+    case_id TEXT NOT NULL,
+    action_type TEXT NOT NULL,
+    status TEXT NOT NULL DEFAULT 'pending',
+    reason TEXT NOT NULL DEFAULT '',
+    requested_by TEXT NOT NULL,
+    requested_at TEXT NOT NULL,
+    reviewed_by TEXT,
+    review_note TEXT,
+    reviewed_at TEXT,
+    FOREIGN KEY(case_id) REFERENCES soc_cases(id) ON DELETE CASCADE
+  );
+  CREATE INDEX IF NOT EXISTS idx_soc_case_approvals_case ON soc_case_approvals(case_id, requested_at DESC);
+  CREATE INDEX IF NOT EXISTS idx_soc_case_approvals_status ON soc_case_approvals(status, requested_at DESC);
+
+  CREATE TABLE IF NOT EXISTS soc_shift_handoffs (
+    id TEXT PRIMARY KEY,
+    shift_name TEXT NOT NULL,
+    outgoing_analyst TEXT NOT NULL,
+    incoming_analyst TEXT NOT NULL,
+    summary_text TEXT NOT NULL,
+    open_cases_count INTEGER NOT NULL DEFAULT 0,
+    breached_sla_count INTEGER NOT NULL DEFAULT 0,
+    pending_approvals_count INTEGER NOT NULL DEFAULT 0,
+    created_at TEXT NOT NULL
+  );
+  CREATE INDEX IF NOT EXISTS idx_soc_shift_handoffs_created ON soc_shift_handoffs(created_at DESC);
 
   CREATE TABLE IF NOT EXISTS soc_settings (
     key TEXT PRIMARY KEY,
@@ -852,8 +1020,177 @@ export function listAuditLogs(options?: {
 }
 
 // ============================================================
-// SOC INCIDENT CASE MANAGER
+// SOC INCIDENT CASE MANAGER — SLA, CHECKLISTS, EVIDENCE, GOVERNANCE
 // ============================================================
+
+// Safe idempotent column migrations for existing SQLite databases
+(function ensureSocCaseSlaColumns() {
+  const existingCols = new Set(
+    (db.prepare("PRAGMA table_info(soc_cases)").all() as Array<{ name: string }>).map((c) => c.name)
+  );
+  const migrations: Array<[string, string]> = [
+    ["acknowledged_at", "ALTER TABLE soc_cases ADD COLUMN acknowledged_at TEXT"],
+    ["mttd_minutes", "ALTER TABLE soc_cases ADD COLUMN mttd_minutes INTEGER"],
+    ["escalation_level", "ALTER TABLE soc_cases ADD COLUMN escalation_level INTEGER NOT NULL DEFAULT 0"],
+    ["escalated_at", "ALTER TABLE soc_cases ADD COLUMN escalated_at TEXT"],
+    ["sla_ack_target_minutes", "ALTER TABLE soc_cases ADD COLUMN sla_ack_target_minutes INTEGER"],
+    ["sla_resolve_target_minutes", "ALTER TABLE soc_cases ADD COLUMN sla_resolve_target_minutes INTEGER"],
+  ];
+  for (const [col, sql] of migrations) {
+    if (!existingCols.has(col)) {
+      db.exec(sql);
+    }
+  }
+})();
+
+export const SLA_POLICY_MINUTES: Record<SocCaseSeverity, { ack: number; resolve: number }> = {
+  Critical: { ack: 15, resolve: 240 },
+  High: { ack: 30, resolve: 480 },
+  Medium: { ack: 120, resolve: 1440 },
+  Low: { ack: 480, resolve: 4320 },
+};
+
+const DEFAULT_IR_CHECKLIST_TEMPLATE: Array<{ phase: SocCaseChecklistPhase; title: string }> = [
+  {
+    phase: "identification",
+    title: "Validate alert fidelity, correlate source IPs, and confirm scope of affected hosts",
+  },
+  {
+    phase: "identification",
+    title: "Cross-check local IOC database and SIEM logs for lateral movement or prior access",
+  },
+  {
+    phase: "containment",
+    title: "Isolate impacted endpoint/account or deploy perimeter firewall block commands",
+  },
+  {
+    phase: "eradication",
+    title: "Remove malicious persistence, revoke compromised credentials, and patch exposed service",
+  },
+  {
+    phase: "recovery",
+    title: "Verify clean baseline telemetry and return affected assets to production monitoring",
+  },
+  {
+    phase: "lessons_learned",
+    title: "Document root cause, update SIEM/SOAR detection rules, and archive signed audit package",
+  },
+];
+
+export function computeCaseSla(row: {
+  severity: SocCaseSeverity;
+  status: SocCaseStatus;
+  created_at: string;
+  acknowledged_at?: string | null;
+  closed_at?: string | null;
+  sla_ack_target_minutes?: number | null;
+  sla_resolve_target_minutes?: number | null;
+}): SocCaseSlaSummary {
+  const policy = SLA_POLICY_MINUTES[row.severity] || SLA_POLICY_MINUTES.High;
+  const ackTargetMinutes =
+    typeof row.sla_ack_target_minutes === "number" && row.sla_ack_target_minutes > 0
+      ? row.sla_ack_target_minutes
+      : policy.ack;
+  const resolveTargetMinutes =
+    typeof row.sla_resolve_target_minutes === "number" && row.sla_resolve_target_minutes > 0
+      ? row.sla_resolve_target_minutes
+      : policy.resolve;
+
+  const createdMs = new Date(row.created_at).getTime();
+  const nowMs = Date.now();
+  const ackDeadlineMs = createdMs + ackTargetMinutes * 60_000;
+  const resolveDeadlineMs = createdMs + resolveTargetMinutes * 60_000;
+
+  // Acknowledge SLA (MTTD)
+  const effectiveAckMs = row.acknowledged_at
+    ? new Date(row.acknowledged_at).getTime()
+    : row.status !== "open"
+    ? (row.closed_at ? new Date(row.closed_at).getTime() : nowMs)
+    : null;
+
+  const ackElapsedMinutes = Math.max(
+    0,
+    Math.round(((effectiveAckMs ?? nowMs) - createdMs) / 60_000)
+  );
+  const ackRemainingMinutes = Math.round((ackDeadlineMs - (effectiveAckMs ?? nowMs)) / 60_000);
+
+  let ackStatus: SocSlaStatus;
+  if (effectiveAckMs !== null) {
+    ackStatus = effectiveAckMs <= ackDeadlineMs ? "met" : "breached";
+  } else if (ackRemainingMinutes <= 0) {
+    ackStatus = "breached";
+  } else if (ackRemainingMinutes <= Math.max(5, Math.round(ackTargetMinutes * 0.25))) {
+    ackStatus = "at_risk";
+  } else {
+    ackStatus = "healthy";
+  }
+
+  // Resolution SLA (MTTR)
+  const effectiveResolveMs = row.closed_at ? new Date(row.closed_at).getTime() : null;
+  const resolveElapsedMinutes = Math.max(
+    0,
+    Math.round(((effectiveResolveMs ?? nowMs) - createdMs) / 60_000)
+  );
+  const resolveRemainingMinutes = Math.round(
+    (resolveDeadlineMs - (effectiveResolveMs ?? nowMs)) / 60_000
+  );
+
+  let resolveStatus: SocSlaStatus;
+  if (effectiveResolveMs !== null) {
+    resolveStatus = effectiveResolveMs <= resolveDeadlineMs ? "met" : "breached";
+  } else if (resolveRemainingMinutes <= 0) {
+    resolveStatus = "breached";
+  } else if (resolveRemainingMinutes <= Math.max(15, Math.round(resolveTargetMinutes * 0.25))) {
+    resolveStatus = "at_risk";
+  } else {
+    resolveStatus = "healthy";
+  }
+
+  let overallStatus: SocSlaStatus = "healthy";
+  if (ackStatus === "breached" || resolveStatus === "breached") {
+    overallStatus = "breached";
+  } else if (ackStatus === "at_risk" || resolveStatus === "at_risk") {
+    overallStatus = "at_risk";
+  } else if (row.status === "closed" && resolveStatus === "met") {
+    overallStatus = "met";
+  }
+
+  return {
+    ackTargetMinutes,
+    resolveTargetMinutes,
+    ackDeadlineAt: new Date(ackDeadlineMs).toISOString(),
+    resolveDeadlineAt: new Date(resolveDeadlineMs).toISOString(),
+    ackElapsedMinutes,
+    resolveElapsedMinutes,
+    ackRemainingMinutes,
+    resolveRemainingMinutes,
+    ackStatus,
+    resolveStatus,
+    overallStatus,
+  };
+}
+
+function seedDefaultChecklistForCase(caseId: string, nowIso: string): void {
+  const existingCount = db
+    .prepare("SELECT COUNT(*) as c FROM soc_case_checklist WHERE case_id = ?")
+    .get(caseId) as { c: number };
+  if (existingCount.c > 0) return;
+
+  const insertStmt = db.prepare(
+    `INSERT INTO soc_case_checklist (id, case_id, phase, title, completed, completed_by, completed_at, sort_order, created_at)
+     VALUES (?, ?, ?, ?, 0, NULL, NULL, ?, ?)`
+  );
+  DEFAULT_IR_CHECKLIST_TEMPLATE.forEach((step, idx) => {
+    insertStmt.run(
+      `chk-${crypto.randomBytes(6).toString("hex")}`,
+      caseId,
+      step.phase,
+      step.title,
+      idx + 1,
+      nowIso
+    );
+  });
+}
 
 function mapCaseRow(row: any): SocCaseRecord {
   const safeParseArray = (raw: string | null | undefined): string[] => {
@@ -864,6 +1201,19 @@ function mapCaseRow(row: any): SocCaseRecord {
       return [];
     }
   };
+  const sla = computeCaseSla({
+    severity: row.severity,
+    status: row.status,
+    created_at: row.created_at,
+    acknowledged_at: row.acknowledged_at,
+    closed_at: row.closed_at,
+    sla_ack_target_minutes: row.sla_ack_target_minutes,
+    sla_resolve_target_minutes: row.sla_resolve_target_minutes,
+  });
+
+  const checklistTotal = typeof row.checklist_total === "number" ? row.checklist_total : undefined;
+  const checklistDone = typeof row.checklist_done === "number" ? row.checklist_done : undefined;
+
   return {
     id: row.id,
     caseNumber: row.case_number,
@@ -881,9 +1231,21 @@ function mapCaseRow(row: any): SocCaseRecord {
     createdBy: row.created_by || "SOC Analyst",
     createdAt: row.created_at,
     updatedAt: row.updated_at,
+    acknowledgedAt: row.acknowledged_at || null,
+    mttdMinutes: typeof row.mttd_minutes === "number" ? row.mttd_minutes : null,
     closedAt: row.closed_at || null,
     mttrMinutes: typeof row.mttr_minutes === "number" ? row.mttr_minutes : null,
+    escalationLevel: typeof row.escalation_level === "number" ? row.escalation_level : 0,
+    escalatedAt: row.escalated_at || null,
+    sla,
     noteCount: typeof row.note_count === "number" ? row.note_count : undefined,
+    checklistProgress:
+      checklistTotal !== undefined && checklistDone !== undefined
+        ? { completed: checklistDone, total: checklistTotal }
+        : undefined,
+    evidenceCount: typeof row.evidence_count === "number" ? row.evidence_count : undefined,
+    pendingApprovalsCount:
+      typeof row.pending_approvals_count === "number" ? row.pending_approvals_count : undefined,
   };
 }
 
@@ -907,7 +1269,11 @@ export function listSocCases(filters?: {
     investigating: number;
     contained: number;
     closed: number;
+    avgMttdMinutes: number | null;
     avgMttrMinutes: number | null;
+    slaBreachedCount: number;
+    slaAtRiskCount: number;
+    pendingApprovalsCount: number;
   };
 } {
   const clauses: string[] = [];
@@ -932,24 +1298,47 @@ export function listSocCases(filters?: {
   const whereSql = clauses.length > 0 ? `WHERE ${clauses.join(" AND ")}` : "";
   const rows = db
     .prepare(
-      `SELECT c.*, (SELECT COUNT(*) FROM soc_case_notes n WHERE n.case_id = c.id) as note_count
+      `SELECT c.*,
+              (SELECT COUNT(*) FROM soc_case_notes n WHERE n.case_id = c.id) as note_count,
+              (SELECT COUNT(*) FROM soc_case_checklist ch WHERE ch.case_id = c.id) as checklist_total,
+              (SELECT COUNT(*) FROM soc_case_checklist ch WHERE ch.case_id = c.id AND ch.completed = 1) as checklist_done,
+              (SELECT COUNT(*) FROM soc_case_evidence ev WHERE ev.case_id = c.id) as evidence_count,
+              (SELECT COUNT(*) FROM soc_case_approvals ap WHERE ap.case_id = c.id AND ap.status = 'pending') as pending_approvals_count
        FROM soc_cases c
        ${whereSql}
        ORDER BY
          CASE c.status WHEN 'open' THEN 1 WHEN 'investigating' THEN 2 WHEN 'contained' THEN 3 ELSE 4 END,
+         CASE c.severity WHEN 'Critical' THEN 1 WHEN 'High' THEN 2 WHEN 'Medium' THEN 3 ELSE 4 END,
          c.updated_at DESC
        LIMIT 250`
     )
     .all(...params);
 
   const allStatsRows = db
-    .prepare("SELECT status, mttr_minutes FROM soc_cases")
-    .all() as Array<{ status: SocCaseStatus; mttr_minutes: number | null }>;
+    .prepare(
+      `SELECT status, severity, created_at, acknowledged_at, closed_at, mttd_minutes, mttr_minutes,
+              sla_ack_target_minutes, sla_resolve_target_minutes
+       FROM soc_cases`
+    )
+    .all() as Array<{
+    status: SocCaseStatus;
+    severity: SocCaseSeverity;
+    created_at: string;
+    acknowledged_at: string | null;
+    closed_at: string | null;
+    mttd_minutes: number | null;
+    mttr_minutes: number | null;
+    sla_ack_target_minutes: number | null;
+    sla_resolve_target_minutes: number | null;
+  }>;
 
   let open = 0;
   let investigating = 0;
   let contained = 0;
   let closed = 0;
+  let slaBreachedCount = 0;
+  let slaAtRiskCount = 0;
+  const mttds: number[] = [];
   const mttrs: number[] = [];
 
   for (const r of allStatsRows) {
@@ -957,11 +1346,25 @@ export function listSocCases(filters?: {
     else if (r.status === "investigating") investigating++;
     else if (r.status === "contained") contained++;
     else if (r.status === "closed") closed++;
+    if (typeof r.mttd_minutes === "number" && r.mttd_minutes >= 0) {
+      mttds.push(r.mttd_minutes);
+    }
     if (typeof r.mttr_minutes === "number" && r.mttr_minutes >= 0) {
       mttrs.push(r.mttr_minutes);
     }
+    if (r.status !== "closed") {
+      const sla = computeCaseSla(r);
+      if (sla.overallStatus === "breached") slaBreachedCount++;
+      else if (sla.overallStatus === "at_risk") slaAtRiskCount++;
+    }
   }
 
+  const pendingApprovalsRow = db
+    .prepare("SELECT COUNT(*) as c FROM soc_case_approvals WHERE status = 'pending'")
+    .get() as { c: number };
+
+  const avgMttdMinutes =
+    mttds.length > 0 ? Math.round(mttds.reduce((acc, v) => acc + v, 0) / mttds.length) : null;
   const avgMttrMinutes =
     mttrs.length > 0 ? Math.round(mttrs.reduce((acc, v) => acc + v, 0) / mttrs.length) : null;
 
@@ -973,14 +1376,22 @@ export function listSocCases(filters?: {
       investigating,
       contained,
       closed,
+      avgMttdMinutes,
       avgMttrMinutes,
+      slaBreachedCount,
+      slaAtRiskCount,
+      pendingApprovalsCount: pendingApprovalsRow.c,
     },
   };
 }
 
 export function getSocCaseById(caseId: string): SocCaseRecord | null {
-  const row = db.prepare("SELECT * FROM soc_cases WHERE id = ?").get(caseId);
+  const row = db.prepare("SELECT * FROM soc_cases WHERE id = ?").get(caseId) as any;
   if (!row) return null;
+
+  // Lazily seed default NIST IR checklist for legacy cases
+  seedDefaultChecklistForCase(caseId, row.created_at || new Date().toISOString());
+
   const notesRows = db
     .prepare(
       `SELECT id, case_id, author, note_type, content, created_at
@@ -997,6 +1408,64 @@ export function getSocCaseById(caseId: string): SocCaseRecord | null {
     created_at: string;
   }>;
 
+  const checklistRows = db
+    .prepare(
+      `SELECT id, case_id, phase, title, completed, completed_by, completed_at, sort_order, created_at
+       FROM soc_case_checklist
+       WHERE case_id = ?
+       ORDER BY sort_order ASC, created_at ASC`
+    )
+    .all(caseId) as Array<{
+    id: string;
+    case_id: string;
+    phase: SocCaseChecklistPhase;
+    title: string;
+    completed: number;
+    completed_by: string | null;
+    completed_at: string | null;
+    sort_order: number;
+    created_at: string;
+  }>;
+
+  const evidenceRows = db
+    .prepare(
+      `SELECT id, case_id, artifact_type, title, source, sha256, notes, collected_by, collected_at
+       FROM soc_case_evidence
+       WHERE case_id = ?
+       ORDER BY collected_at DESC`
+    )
+    .all(caseId) as Array<{
+    id: string;
+    case_id: string;
+    artifact_type: SocEvidenceArtifactType;
+    title: string;
+    source: string;
+    sha256: string;
+    notes: string;
+    collected_by: string;
+    collected_at: string;
+  }>;
+
+  const approvalRows = db
+    .prepare(
+      `SELECT id, case_id, action_type, status, reason, requested_by, requested_at, reviewed_by, review_note, reviewed_at
+       FROM soc_case_approvals
+       WHERE case_id = ?
+       ORDER BY requested_at DESC`
+    )
+    .all(caseId) as Array<{
+    id: string;
+    case_id: string;
+    action_type: SocApprovalActionType;
+    status: SocApprovalStatus;
+    reason: string;
+    requested_by: string;
+    requested_at: string;
+    reviewed_by: string | null;
+    review_note: string | null;
+    reviewed_at: string | null;
+  }>;
+
   const mapped = mapCaseRow(row);
   mapped.notes = notesRows.map((n) => ({
     id: n.id,
@@ -1007,6 +1476,50 @@ export function getSocCaseById(caseId: string): SocCaseRecord | null {
     createdAt: n.created_at,
   }));
   mapped.noteCount = mapped.notes.length;
+
+  mapped.checklist = checklistRows.map((ch) => ({
+    id: ch.id,
+    caseId: ch.case_id,
+    phase: ch.phase,
+    title: ch.title,
+    completed: ch.completed === 1,
+    completedBy: ch.completed_by,
+    completedAt: ch.completed_at,
+    sortOrder: ch.sort_order,
+    createdAt: ch.created_at,
+  }));
+  mapped.checklistProgress = {
+    completed: mapped.checklist.filter((i) => i.completed).length,
+    total: mapped.checklist.length,
+  };
+
+  mapped.evidence = evidenceRows.map((ev) => ({
+    id: ev.id,
+    caseId: ev.case_id,
+    artifactType: ev.artifact_type,
+    title: ev.title,
+    source: ev.source,
+    sha256: ev.sha256,
+    notes: ev.notes,
+    collectedBy: ev.collected_by,
+    collectedAt: ev.collected_at,
+  }));
+  mapped.evidenceCount = mapped.evidence.length;
+
+  mapped.approvals = approvalRows.map((ap) => ({
+    id: ap.id,
+    caseId: ap.case_id,
+    actionType: ap.action_type,
+    status: ap.status,
+    reason: ap.reason,
+    requestedBy: ap.requested_by,
+    requestedAt: ap.requested_at,
+    reviewedBy: ap.reviewed_by,
+    reviewNote: ap.review_note,
+    reviewedAt: ap.reviewed_at,
+  }));
+  mapped.pendingApprovalsCount = mapped.approvals.filter((a) => a.status === "pending").length;
+
   return mapped;
 }
 
@@ -1059,13 +1572,16 @@ export function createSocCase(input: {
   const caseNumber = generateCaseNumber();
   const nowIso = new Date().toISOString();
   const createdBy = String(input.createdBy || "SOC Analyst").trim().slice(0, 64) || "SOC Analyst";
+  const slaPolicy = SLA_POLICY_MINUTES[severity];
 
   db.prepare(
     `INSERT INTO soc_cases (
       id, case_number, title, description, severity, status, assignee,
       mitre_tactic, source_type, source_id, source_ips_json, affected_hosts_json,
-      tags_json, created_by, created_at, updated_at, closed_at, mttr_minutes
-    ) VALUES (?, ?, ?, ?, ?, 'open', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, NULL)`
+      tags_json, created_by, created_at, updated_at, acknowledged_at, mttd_minutes,
+      closed_at, mttr_minutes, escalation_level, escalated_at,
+      sla_ack_target_minutes, sla_resolve_target_minutes
+    ) VALUES (?, ?, ?, ?, ?, 'open', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, NULL, NULL, NULL, 0, NULL, ?, ?)`
   ).run(
     id,
     caseNumber,
@@ -1081,12 +1597,16 @@ export function createSocCase(input: {
     JSON.stringify(cleanList(input.tags)),
     createdBy,
     nowIso,
-    nowIso
+    nowIso,
+    slaPolicy.ack,
+    slaPolicy.resolve
   );
+
+  seedDefaultChecklistForCase(id, nowIso);
 
   const noteContent =
     String(input.initialNote || "").trim() ||
-    `Case ${caseNumber} opened from ${sourceType} source by ${createdBy}.`;
+    `Case ${caseNumber} opened from ${sourceType} source by ${createdBy}. SLA policy: MTTD ${slaPolicy.ack}m / MTTR ${slaPolicy.resolve}m.`;
   db.prepare(
     `INSERT INTO soc_case_notes (id, case_id, author, note_type, content, created_at)
      VALUES (?, ?, ?, 'status_change', ?, ?)`
@@ -1094,6 +1614,46 @@ export function createSocCase(input: {
 
   const created = getSocCaseById(id);
   return { ok: true, caseRecord: created || undefined };
+}
+
+export function acknowledgeSocCase(
+  caseId: string,
+  actor: string
+): { ok: boolean; statusCode?: number; error?: string; caseRecord?: SocCaseRecord } {
+  const existing = getSocCaseById(caseId);
+  if (!existing) {
+    return { ok: false, statusCode: 404, error: "Incident case not found." };
+  }
+  const nowIso = new Date().toISOString();
+  const actorName = String(actor || "SOC Analyst").trim().slice(0, 64) || "SOC Analyst";
+
+  let acknowledgedAt = existing.acknowledgedAt;
+  let mttdMinutes = existing.mttdMinutes;
+  if (!acknowledgedAt) {
+    acknowledgedAt = nowIso;
+    const diffMs = Math.max(0, new Date(nowIso).getTime() - new Date(existing.createdAt).getTime());
+    mttdMinutes = Math.max(1, Math.round(diffMs / 60_000));
+  }
+  const nextStatus: SocCaseStatus = existing.status === "open" ? "investigating" : existing.status;
+
+  db.prepare(
+    `UPDATE soc_cases
+     SET acknowledged_at = ?, mttd_minutes = ?, status = ?, updated_at = ?
+     WHERE id = ?`
+  ).run(acknowledgedAt, mttdMinutes, nextStatus, nowIso, caseId);
+
+  db.prepare(
+    `INSERT INTO soc_case_notes (id, case_id, author, note_type, content, created_at)
+     VALUES (?, ?, ?, 'status_change', ?, ?)`
+  ).run(
+    `note-${crypto.randomBytes(6).toString("hex")}`,
+    caseId,
+    actorName,
+    `Incident acknowledged by ${actorName} (MTTD: ${mttdMinutes}m). Status set to ${nextStatus.toUpperCase()}.`,
+    nowIso
+  );
+
+  return { ok: true, caseRecord: getSocCaseById(caseId) || undefined };
 }
 
 export function updateSocCase(
@@ -1109,8 +1669,15 @@ export function updateSocCase(
     affectedHosts?: string[];
     tags?: string[];
     updatedBy?: string;
+    bypassApprovalGate?: boolean;
   }
-): { ok: boolean; statusCode?: number; error?: string; caseRecord?: SocCaseRecord } {
+): {
+  ok: boolean;
+  statusCode?: number;
+  approvalRequired?: boolean;
+  error?: string;
+  caseRecord?: SocCaseRecord;
+} {
   const existing = getSocCaseById(caseId);
   if (!existing) {
     return { ok: false, statusCode: 404, error: "Incident case not found." };
@@ -1134,6 +1701,33 @@ export function updateSocCase(
     updates.status === "closed"
       ? updates.status
       : existing.status;
+
+  // Enforce Critical Incident Closure Governance Gate
+  if (
+    !updates.bypassApprovalGate &&
+    existing.severity === "Critical" &&
+    nextStatus === "closed" &&
+    existing.status !== "closed"
+  ) {
+    const approvedRow = db
+      .prepare(
+        `SELECT id FROM soc_case_approvals
+         WHERE case_id = ? AND action_type = 'close_critical' AND status = 'approved'
+         LIMIT 1`
+      )
+      .get(caseId) as { id: string } | undefined;
+
+    if (!approvedRow) {
+      return {
+        ok: false,
+        statusCode: 409,
+        approvalRequired: true,
+        error:
+          "Governance policy requires an approved Critical Closure sign-off before closing this Critical incident.",
+      };
+    }
+  }
+
   const nextAssignee =
     updates.assignee !== undefined
       ? String(updates.assignee).trim().slice(0, 64) || "Unassigned"
@@ -1151,8 +1745,17 @@ export function updateSocCase(
     : existing.tags;
 
   const nowIso = new Date().toISOString();
+  let acknowledgedAt = existing.acknowledgedAt;
+  let mttdMinutes = existing.mttdMinutes;
   let closedAt = existing.closedAt;
   let mttrMinutes = existing.mttrMinutes;
+
+  // Auto-record MTTD when transitioning out of 'open'
+  if (nextStatus !== "open" && !acknowledgedAt) {
+    acknowledgedAt = nowIso;
+    const diffMs = Math.max(0, new Date(nowIso).getTime() - new Date(existing.createdAt).getTime());
+    mttdMinutes = Math.max(1, Math.round(diffMs / 60_000));
+  }
 
   if (nextStatus === "closed" && existing.status !== "closed") {
     closedAt = nowIso;
@@ -1163,11 +1766,15 @@ export function updateSocCase(
     mttrMinutes = null;
   }
 
+  const nextPolicy = SLA_POLICY_MINUTES[nextSeverity];
+
   db.prepare(
     `UPDATE soc_cases
      SET title = ?, description = ?, severity = ?, status = ?, assignee = ?, mitre_tactic = ?,
          source_ips_json = ?, affected_hosts_json = ?, tags_json = ?,
-         updated_at = ?, closed_at = ?, mttr_minutes = ?
+         updated_at = ?, acknowledged_at = ?, mttd_minutes = ?,
+         closed_at = ?, mttr_minutes = ?,
+         sla_ack_target_minutes = ?, sla_resolve_target_minutes = ?
      WHERE id = ?`
   ).run(
     nextTitle,
@@ -1180,15 +1787,22 @@ export function updateSocCase(
     JSON.stringify(nextAffectedHosts),
     JSON.stringify(nextTags),
     nowIso,
+    acknowledgedAt,
+    mttdMinutes,
     closedAt,
     mttrMinutes,
+    nextPolicy.ack,
+    nextPolicy.resolve,
     caseId
   );
 
-  if (nextStatus !== existing.status || nextAssignee !== existing.assignee) {
+  if (nextStatus !== existing.status || nextAssignee !== existing.assignee || nextSeverity !== existing.severity) {
     const changes: string[] = [];
     if (nextStatus !== existing.status) {
       changes.push(`Status changed from ${existing.status.toUpperCase()} to ${nextStatus.toUpperCase()}`);
+    }
+    if (nextSeverity !== existing.severity) {
+      changes.push(`Severity changed from ${existing.severity} to ${nextSeverity}`);
     }
     if (nextAssignee !== existing.assignee) {
       changes.push(`Assignee updated to ${nextAssignee}`);
@@ -1249,6 +1863,703 @@ export function addSocCaseNote(
 export function deleteSocCase(caseId: string): boolean {
   const res = db.prepare("DELETE FROM soc_cases WHERE id = ?").run(caseId);
   return res.changes > 0;
+}
+
+// ---------- IR RESPONSE CHECKLISTS ----------
+
+const VALID_CHECKLIST_PHASES = new Set<SocCaseChecklistPhase>([
+  "identification",
+  "containment",
+  "eradication",
+  "recovery",
+  "lessons_learned",
+]);
+
+export function addSocCaseChecklistItem(
+  caseId: string,
+  input: { phase?: string; title: string }
+): { ok: boolean; statusCode?: number; error?: string; caseRecord?: SocCaseRecord } {
+  const existing = db.prepare("SELECT id FROM soc_cases WHERE id = ?").get(caseId);
+  if (!existing) {
+    return { ok: false, statusCode: 404, error: "Incident case not found." };
+  }
+  const title = String(input.title || "").trim().slice(0, 260);
+  if (!title) {
+    return { ok: false, statusCode: 400, error: "Checklist step title is required." };
+  }
+  const phase: SocCaseChecklistPhase = VALID_CHECKLIST_PHASES.has(input.phase as SocCaseChecklistPhase)
+    ? (input.phase as SocCaseChecklistPhase)
+    : "containment";
+
+  const maxOrderRow = db
+    .prepare("SELECT COALESCE(MAX(sort_order), 0) as m FROM soc_case_checklist WHERE case_id = ?")
+    .get(caseId) as { m: number };
+  const nowIso = new Date().toISOString();
+
+  db.prepare(
+    `INSERT INTO soc_case_checklist (id, case_id, phase, title, completed, completed_by, completed_at, sort_order, created_at)
+     VALUES (?, ?, ?, ?, 0, NULL, NULL, ?, ?)`
+  ).run(`chk-${crypto.randomBytes(6).toString("hex")}`, caseId, phase, title, maxOrderRow.m + 1, nowIso);
+
+  db.prepare("UPDATE soc_cases SET updated_at = ? WHERE id = ?").run(nowIso, caseId);
+  return { ok: true, caseRecord: getSocCaseById(caseId) || undefined };
+}
+
+export function toggleSocCaseChecklistItem(
+  caseId: string,
+  itemId: string,
+  input: { completed: boolean; actor: string }
+): { ok: boolean; statusCode?: number; error?: string; caseRecord?: SocCaseRecord } {
+  const item = db
+    .prepare("SELECT id, title FROM soc_case_checklist WHERE id = ? AND case_id = ?")
+    .get(itemId, caseId) as { id: string; title: string } | undefined;
+  if (!item) {
+    return { ok: false, statusCode: 404, error: "Checklist item not found." };
+  }
+
+  const nowIso = new Date().toISOString();
+  const actor = String(input.actor || "SOC Analyst").trim().slice(0, 64) || "SOC Analyst";
+  const completedInt = input.completed ? 1 : 0;
+
+  db.prepare(
+    `UPDATE soc_case_checklist
+     SET completed = ?, completed_by = ?, completed_at = ?
+     WHERE id = ? AND case_id = ?`
+  ).run(completedInt, input.completed ? actor : null, input.completed ? nowIso : null, itemId, caseId);
+
+  db.prepare("UPDATE soc_cases SET updated_at = ? WHERE id = ?").run(nowIso, caseId);
+  return { ok: true, caseRecord: getSocCaseById(caseId) || undefined };
+}
+
+export function deleteSocCaseChecklistItem(
+  caseId: string,
+  itemId: string
+): { ok: boolean; statusCode?: number; error?: string; caseRecord?: SocCaseRecord } {
+  const res = db
+    .prepare("DELETE FROM soc_case_checklist WHERE id = ? AND case_id = ?")
+    .run(itemId, caseId);
+  if (res.changes === 0) {
+    return { ok: false, statusCode: 404, error: "Checklist item not found." };
+  }
+  db.prepare("UPDATE soc_cases SET updated_at = ? WHERE id = ?").run(new Date().toISOString(), caseId);
+  return { ok: true, caseRecord: getSocCaseById(caseId) || undefined };
+}
+
+// ---------- FORENSIC EVIDENCE LOCKER ----------
+
+const VALID_EVIDENCE_TYPES = new Set<SocEvidenceArtifactType>([
+  "pcap",
+  "log_bundle",
+  "memory_dump",
+  "file_hash",
+  "screenshot",
+  "ioc_snapshot",
+  "firewall_rule",
+  "other",
+]);
+
+export function addSocCaseEvidence(
+  caseId: string,
+  input: {
+    artifactType?: string;
+    title: string;
+    source?: string;
+    sha256?: string;
+    notes?: string;
+    collectedBy: string;
+  }
+): {
+  ok: boolean;
+  statusCode?: number;
+  error?: string;
+  evidence?: SocCaseEvidenceItem;
+  caseRecord?: SocCaseRecord;
+} {
+  const existing = db.prepare("SELECT id FROM soc_cases WHERE id = ?").get(caseId);
+  if (!existing) {
+    return { ok: false, statusCode: 404, error: "Incident case not found." };
+  }
+  const title = String(input.title || "").trim().slice(0, 180);
+  if (!title) {
+    return { ok: false, statusCode: 400, error: "Evidence artifact title is required." };
+  }
+  const artifactType: SocEvidenceArtifactType = VALID_EVIDENCE_TYPES.has(
+    input.artifactType as SocEvidenceArtifactType
+  )
+    ? (input.artifactType as SocEvidenceArtifactType)
+    : "other";
+  const source = String(input.source || "").trim().slice(0, 200);
+  const notes = String(input.notes || "").trim().slice(0, 2000);
+  const collectedBy = String(input.collectedBy || "SOC Analyst").trim().slice(0, 64) || "SOC Analyst";
+  const nowIso = new Date().toISOString();
+
+  const rawHash = String(input.sha256 || "").trim().toLowerCase();
+  let sha256: string;
+  if (rawHash) {
+    if (!/^[a-f0-9]{64}$/.test(rawHash)) {
+      return {
+        ok: false,
+        statusCode: 400,
+        error: "SHA-256 digest must be 64 hexadecimal characters (or leave blank to auto-compute).",
+      };
+    }
+    sha256 = rawHash;
+  } else {
+    sha256 = crypto
+      .createHash("sha256")
+      .update(JSON.stringify({ caseId, artifactType, title, source, notes, collectedBy, collectedAt: nowIso }))
+      .digest("hex");
+  }
+
+  const id = `evd-${crypto.randomBytes(6).toString("hex")}`;
+  db.prepare(
+    `INSERT INTO soc_case_evidence (id, case_id, artifact_type, title, source, sha256, notes, collected_by, collected_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`
+  ).run(id, caseId, artifactType, title, source, sha256, notes, collectedBy, nowIso);
+
+  db.prepare(
+    `INSERT INTO soc_case_notes (id, case_id, author, note_type, content, created_at)
+     VALUES (?, ?, ?, 'evidence', ?, ?)`
+  ).run(
+    `note-${crypto.randomBytes(6).toString("hex")}`,
+    caseId,
+    collectedBy,
+    `Evidence logged [${artifactType.toUpperCase()}]: ${title} (SHA-256: ${sha256.slice(0, 16)}...)`,
+    nowIso
+  );
+
+  db.prepare("UPDATE soc_cases SET updated_at = ? WHERE id = ?").run(nowIso, caseId);
+
+  return {
+    ok: true,
+    evidence: { id, caseId, artifactType, title, source, sha256, notes, collectedBy, collectedAt: nowIso },
+    caseRecord: getSocCaseById(caseId) || undefined,
+  };
+}
+
+export function deleteSocCaseEvidence(
+  caseId: string,
+  evidenceId: string
+): { ok: boolean; statusCode?: number; error?: string; caseRecord?: SocCaseRecord } {
+  const res = db
+    .prepare("DELETE FROM soc_case_evidence WHERE id = ? AND case_id = ?")
+    .run(evidenceId, caseId);
+  if (res.changes === 0) {
+    return { ok: false, statusCode: 404, error: "Evidence record not found." };
+  }
+  db.prepare("UPDATE soc_cases SET updated_at = ? WHERE id = ?").run(new Date().toISOString(), caseId);
+  return { ok: true, caseRecord: getSocCaseById(caseId) || undefined };
+}
+
+// ---------- CRITICAL GOVERNANCE APPROVAL GATES ----------
+
+export function requestSocCaseApproval(
+  caseId: string,
+  input: {
+    actionType: SocApprovalActionType;
+    reason: string;
+    requestedBy: string;
+  }
+): {
+  ok: boolean;
+  statusCode?: number;
+  error?: string;
+  approval?: SocCaseApproval;
+  caseRecord?: SocCaseRecord;
+} {
+  const existing = getSocCaseById(caseId);
+  if (!existing) {
+    return { ok: false, statusCode: 404, error: "Incident case not found." };
+  }
+  if (input.actionType !== "close_critical" && input.actionType !== "escalate_critical") {
+    return { ok: false, statusCode: 400, error: "Invalid approval action type." };
+  }
+  const reason = String(input.reason || "").trim().slice(0, 1000);
+  if (!reason) {
+    return { ok: false, statusCode: 400, error: "Justification reason is required for governance sign-off." };
+  }
+
+  const duplicatePending = db
+    .prepare(
+      `SELECT id FROM soc_case_approvals
+       WHERE case_id = ? AND action_type = ? AND status = 'pending'
+       LIMIT 1`
+    )
+    .get(caseId, input.actionType);
+  if (duplicatePending) {
+    return {
+      ok: false,
+      statusCode: 409,
+      error: `A pending ${input.actionType === "close_critical" ? "Critical Closure" : "Escalation"} approval request already exists for this case.`,
+    };
+  }
+
+  const id = `apr-${crypto.randomBytes(6).toString("hex")}`;
+  const nowIso = new Date().toISOString();
+  const requestedBy = String(input.requestedBy || "SOC Analyst").trim().slice(0, 64) || "SOC Analyst";
+
+  db.prepare(
+    `INSERT INTO soc_case_approvals (
+      id, case_id, action_type, status, reason, requested_by, requested_at, reviewed_by, review_note, reviewed_at
+    ) VALUES (?, ?, ?, 'pending', ?, ?, ?, NULL, NULL, NULL)`
+  ).run(id, caseId, input.actionType, reason, requestedBy, nowIso);
+
+  const label = input.actionType === "close_critical" ? "Critical Closure" : "Critical Escalation";
+  db.prepare(
+    `INSERT INTO soc_case_notes (id, case_id, author, note_type, content, created_at)
+     VALUES (?, ?, ?, 'status_change', ?, ?)`
+  ).run(
+    `note-${crypto.randomBytes(6).toString("hex")}`,
+    caseId,
+    requestedBy,
+    `Governance Gate: ${label} approval requested by ${requestedBy}. Justification: ${reason}`,
+    nowIso
+  );
+
+  db.prepare("UPDATE soc_cases SET updated_at = ? WHERE id = ?").run(nowIso, caseId);
+
+  return {
+    ok: true,
+    approval: {
+      id,
+      caseId,
+      actionType: input.actionType,
+      status: "pending",
+      reason,
+      requestedBy,
+      requestedAt: nowIso,
+      reviewedBy: null,
+      reviewNote: null,
+      reviewedAt: null,
+    },
+    caseRecord: getSocCaseById(caseId) || undefined,
+  };
+}
+
+export function decideSocCaseApproval(
+  caseId: string,
+  approvalId: string,
+  input: {
+    decision: "approved" | "rejected";
+    reviewedBy: string;
+    reviewNote?: string;
+  }
+): {
+  ok: boolean;
+  statusCode?: number;
+  error?: string;
+  approval?: SocCaseApproval;
+  caseRecord?: SocCaseRecord;
+} {
+  if (input.decision !== "approved" && input.decision !== "rejected") {
+    return { ok: false, statusCode: 400, error: "Decision must be 'approved' or 'rejected'." };
+  }
+  const row = db
+    .prepare(
+      `SELECT id, case_id, action_type, status, reason, requested_by, requested_at
+       FROM soc_case_approvals
+       WHERE id = ? AND case_id = ?`
+    )
+    .get(approvalId, caseId) as
+    | {
+        id: string;
+        case_id: string;
+        action_type: SocApprovalActionType;
+        status: SocApprovalStatus;
+        reason: string;
+        requested_by: string;
+        requested_at: string;
+      }
+    | undefined;
+
+  if (!row) {
+    return { ok: false, statusCode: 404, error: "Approval request not found." };
+  }
+  if (row.status !== "pending") {
+    return { ok: false, statusCode: 409, error: `Approval request is already ${row.status}.` };
+  }
+
+  const nowIso = new Date().toISOString();
+  const reviewedBy = String(input.reviewedBy || "SOC Lead").trim().slice(0, 64) || "SOC Lead";
+  const reviewNote = String(input.reviewNote || "").trim().slice(0, 600);
+
+  db.prepare(
+    `UPDATE soc_case_approvals
+     SET status = ?, reviewed_by = ?, review_note = ?, reviewed_at = ?
+     WHERE id = ?`
+  ).run(input.decision, reviewedBy, reviewNote || null, nowIso, approvalId);
+
+  const label = row.action_type === "close_critical" ? "Critical Closure" : "Critical Escalation";
+  db.prepare(
+    `INSERT INTO soc_case_notes (id, case_id, author, note_type, content, created_at)
+     VALUES (?, ?, ?, 'status_change', ?, ?)`
+  ).run(
+    `note-${crypto.randomBytes(6).toString("hex")}`,
+    caseId,
+    reviewedBy,
+    `Governance Gate: ${label} ${input.decision.toUpperCase()} by ${reviewedBy}${reviewNote ? ` — "${reviewNote}"` : ""}.`,
+    nowIso
+  );
+
+  // Execute approved action automatically
+  if (input.decision === "approved") {
+    if (row.action_type === "close_critical") {
+      updateSocCase(caseId, {
+        status: "closed",
+        updatedBy: reviewedBy,
+        bypassApprovalGate: true,
+      });
+    } else if (row.action_type === "escalate_critical") {
+      const current = getSocCaseById(caseId);
+      if (current) {
+        const nextLevel = (current.escalationLevel || 0) + 1;
+        const critPolicy = SLA_POLICY_MINUTES.Critical;
+        db.prepare(
+          `UPDATE soc_cases
+           SET escalation_level = ?, escalated_at = ?, severity = 'Critical',
+               sla_ack_target_minutes = ?, sla_resolve_target_minutes = ?, updated_at = ?
+           WHERE id = ?`
+        ).run(nextLevel, nowIso, critPolicy.ack, critPolicy.resolve, nowIso, caseId);
+
+        db.prepare(
+          `INSERT INTO soc_case_notes (id, case_id, author, note_type, content, created_at)
+           VALUES (?, ?, ?, 'status_change', ?, ?)`
+        ).run(
+          `note-${crypto.randomBytes(6).toString("hex")}`,
+          caseId,
+          reviewedBy,
+          `Incident escalated to Tier-${nextLevel + 1} (Escalation Level ${nextLevel}) with Critical SLA targets (15m MTTD / 4h MTTR).`,
+          nowIso
+        );
+      }
+    }
+  } else {
+    db.prepare("UPDATE soc_cases SET updated_at = ? WHERE id = ?").run(nowIso, caseId);
+  }
+
+  return {
+    ok: true,
+    approval: {
+      id: row.id,
+      caseId: row.case_id,
+      actionType: row.action_type,
+      status: input.decision,
+      reason: row.reason,
+      requestedBy: row.requested_by,
+      requestedAt: row.requested_at,
+      reviewedBy,
+      reviewNote: reviewNote || null,
+      reviewedAt: nowIso,
+    },
+    caseRecord: getSocCaseById(caseId) || undefined,
+  };
+}
+
+// ---------- ANALYST WORKLOAD, SHIFT HANDOFFS & AUDIT PACKAGE ----------
+
+export function getSocWorkloadAndHandoffs(): {
+  slaOverview: {
+    totalCases: number;
+    activeCases: number;
+    breachedCount: number;
+    atRiskCount: number;
+    healthyCount: number;
+    complianceRatePct: number;
+    avgMttdMinutes: number | null;
+    avgMttrMinutes: number | null;
+    pendingApprovalsCount: number;
+  };
+  analysts: SocAnalystWorkload[];
+  pendingApprovals: SocCaseApproval[];
+  handoffs: SocShiftHandoff[];
+} {
+  const allRows = db.prepare("SELECT * FROM soc_cases ORDER BY updated_at DESC").all() as any[];
+  const mappedCases = allRows.map(mapCaseRow);
+
+  const byAnalyst = new Map<
+    string,
+    {
+      openCount: number;
+      investigatingCount: number;
+      containedCount: number;
+      closedCount: number;
+      criticalCount: number;
+      breachedSlaCount: number;
+      atRiskSlaCount: number;
+      mttds: number[];
+      mttrs: number[];
+    }
+  >();
+
+  let activeCases = 0;
+  let breachedCount = 0;
+  let atRiskCount = 0;
+  let healthyCount = 0;
+  const globalMttds: number[] = [];
+  const globalMttrs: number[] = [];
+
+  for (const c of mappedCases) {
+    const key = c.assignee || "Unassigned";
+    if (!byAnalyst.has(key)) {
+      byAnalyst.set(key, {
+        openCount: 0,
+        investigatingCount: 0,
+        containedCount: 0,
+        closedCount: 0,
+        criticalCount: 0,
+        breachedSlaCount: 0,
+        atRiskSlaCount: 0,
+        mttds: [],
+        mttrs: [],
+      });
+    }
+    const bucket = byAnalyst.get(key)!;
+    if (c.status === "open") bucket.openCount++;
+    else if (c.status === "investigating") bucket.investigatingCount++;
+    else if (c.status === "contained") bucket.containedCount++;
+    else if (c.status === "closed") bucket.closedCount++;
+
+    if (c.status !== "closed") {
+      activeCases++;
+      if (c.severity === "Critical") bucket.criticalCount++;
+      if (c.sla.overallStatus === "breached") {
+        breachedCount++;
+        bucket.breachedSlaCount++;
+      } else if (c.sla.overallStatus === "at_risk") {
+        atRiskCount++;
+        bucket.atRiskSlaCount++;
+      } else {
+        healthyCount++;
+      }
+    }
+
+    if (typeof c.mttdMinutes === "number") {
+      bucket.mttds.push(c.mttdMinutes);
+      globalMttds.push(c.mttdMinutes);
+    }
+    if (typeof c.mttrMinutes === "number") {
+      bucket.mttrs.push(c.mttrMinutes);
+      globalMttrs.push(c.mttrMinutes);
+    }
+  }
+
+  const analysts: SocAnalystWorkload[] = Array.from(byAnalyst.entries())
+    .map(([analyst, b]) => ({
+      analyst,
+      openCount: b.openCount,
+      investigatingCount: b.investigatingCount,
+      containedCount: b.containedCount,
+      closedCount: b.closedCount,
+      activeCount: b.openCount + b.investigatingCount + b.containedCount,
+      criticalCount: b.criticalCount,
+      breachedSlaCount: b.breachedSlaCount,
+      atRiskSlaCount: b.atRiskSlaCount,
+      avgMttdMinutes:
+        b.mttds.length > 0 ? Math.round(b.mttds.reduce((a, v) => a + v, 0) / b.mttds.length) : null,
+      avgMttrMinutes:
+        b.mttrs.length > 0 ? Math.round(b.mttrs.reduce((a, v) => a + v, 0) / b.mttrs.length) : null,
+    }))
+    .sort((a, b) => b.breachedSlaCount - a.breachedSlaCount || b.activeCount - a.activeCount);
+
+  const pendingApprovalRows = db
+    .prepare(
+      `SELECT ap.*, c.case_number, c.title as case_title, c.severity as case_severity, c.status as case_status
+       FROM soc_case_approvals ap
+       JOIN soc_cases c ON c.id = ap.case_id
+       WHERE ap.status = 'pending'
+       ORDER BY ap.requested_at DESC
+       LIMIT 50`
+    )
+    .all() as any[];
+
+  const pendingApprovals: SocCaseApproval[] = pendingApprovalRows.map((ap) => ({
+    id: ap.id,
+    caseId: ap.case_id,
+    caseNumber: ap.case_number,
+    caseTitle: ap.case_title,
+    caseSeverity: ap.case_severity,
+    caseStatus: ap.case_status,
+    actionType: ap.action_type,
+    status: ap.status,
+    reason: ap.reason,
+    requestedBy: ap.requested_by,
+    requestedAt: ap.requested_at,
+    reviewedBy: ap.reviewed_by,
+    reviewNote: ap.review_note,
+    reviewedAt: ap.reviewed_at,
+  }));
+
+  const handoffRows = db
+    .prepare(
+      `SELECT id, shift_name, outgoing_analyst, incoming_analyst, summary_text,
+              open_cases_count, breached_sla_count, pending_approvals_count, created_at
+       FROM soc_shift_handoffs
+       ORDER BY created_at DESC
+       LIMIT 20`
+    )
+    .all() as any[];
+
+  const handoffs: SocShiftHandoff[] = handoffRows.map((h) => ({
+    id: h.id,
+    shiftName: h.shift_name,
+    outgoingAnalyst: h.outgoing_analyst,
+    incomingAnalyst: h.incoming_analyst,
+    summaryText: h.summary_text,
+    openCasesCount: h.open_cases_count,
+    breachedSlaCount: h.breached_sla_count,
+    pendingApprovalsCount: h.pending_approvals_count,
+    createdAt: h.created_at,
+  }));
+
+  const totalEvaluated = mappedCases.length;
+  const totalBreachedAll = mappedCases.filter((c) => c.sla.overallStatus === "breached").length;
+  const complianceRatePct =
+    totalEvaluated > 0
+      ? Math.round(((totalEvaluated - totalBreachedAll) / totalEvaluated) * 100)
+      : 100;
+
+  return {
+    slaOverview: {
+      totalCases: mappedCases.length,
+      activeCases,
+      breachedCount,
+      atRiskCount,
+      healthyCount,
+      complianceRatePct,
+      avgMttdMinutes:
+        globalMttds.length > 0
+          ? Math.round(globalMttds.reduce((a, v) => a + v, 0) / globalMttds.length)
+          : null,
+      avgMttrMinutes:
+        globalMttrs.length > 0
+          ? Math.round(globalMttrs.reduce((a, v) => a + v, 0) / globalMttrs.length)
+          : null,
+      pendingApprovalsCount: pendingApprovals.length,
+    },
+    analysts,
+    pendingApprovals,
+    handoffs,
+  };
+}
+
+export function createSocShiftHandoff(input: {
+  shiftName: string;
+  outgoingAnalyst: string;
+  incomingAnalyst: string;
+  summaryText: string;
+}): { ok: boolean; error?: string; handoff?: SocShiftHandoff } {
+  const shiftName = String(input.shiftName || "").trim().slice(0, 80);
+  const outgoingAnalyst = String(input.outgoingAnalyst || "").trim().slice(0, 64);
+  const incomingAnalyst = String(input.incomingAnalyst || "").trim().slice(0, 64);
+  const summaryText = String(input.summaryText || "").trim().slice(0, 6000);
+
+  if (!shiftName || !outgoingAnalyst || !incomingAnalyst || !summaryText) {
+    return {
+      ok: false,
+      error: "Shift name, outgoing analyst, incoming analyst, and handoff summary are required.",
+    };
+  }
+
+  const snapshot = getSocWorkloadAndHandoffs();
+  const id = `shf-${crypto.randomBytes(6).toString("hex")}`;
+  const nowIso = new Date().toISOString();
+
+  db.prepare(
+    `INSERT INTO soc_shift_handoffs (
+      id, shift_name, outgoing_analyst, incoming_analyst, summary_text,
+      open_cases_count, breached_sla_count, pending_approvals_count, created_at
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`
+  ).run(
+    id,
+    shiftName,
+    outgoingAnalyst,
+    incomingAnalyst,
+    summaryText,
+    snapshot.slaOverview.activeCases,
+    snapshot.slaOverview.breachedCount,
+    snapshot.slaOverview.pendingApprovalsCount,
+    nowIso
+  );
+
+  return {
+    ok: true,
+    handoff: {
+      id,
+      shiftName,
+      outgoingAnalyst,
+      incomingAnalyst,
+      summaryText,
+      openCasesCount: snapshot.slaOverview.activeCases,
+      breachedSlaCount: snapshot.slaOverview.breachedCount,
+      pendingApprovalsCount: snapshot.slaOverview.pendingApprovalsCount,
+      createdAt: nowIso,
+    },
+  };
+}
+
+export function buildSocAuditPackage(caseId?: string): {
+  schemaVersion: string;
+  generatedAt: string;
+  scope: "single_case" | "full_soc_posture";
+  payload: Record<string, unknown>;
+  integrity: {
+    algorithm: "SHA-256";
+    sha256Digest: string;
+    byteLength: number;
+  };
+} | null {
+  const generatedAt = new Date().toISOString();
+  let payload: Record<string, unknown>;
+  let scope: "single_case" | "full_soc_posture";
+
+  if (caseId) {
+    const caseRecord = getSocCaseById(caseId);
+    if (!caseRecord) return null;
+    scope = "single_case";
+    const { entries: auditEntries } = listAuditLogs({
+      search: caseRecord.caseNumber,
+      limit: 200,
+    });
+    payload = {
+      generatedAt,
+      slaPolicyMinutes: SLA_POLICY_MINUTES,
+      caseRecord,
+      relatedAuditTrail: auditEntries,
+    };
+  } else {
+    scope = "full_soc_posture";
+    const { cases, stats } = listSocCases();
+    const workload = getSocWorkloadAndHandoffs();
+    const { entries: auditEntries, total: auditTotal } = listAuditLogs({ limit: 250 });
+    const detailedCases = cases.slice(0, 50).map((c) => getSocCaseById(c.id) || c);
+    payload = {
+      generatedAt,
+      slaPolicyMinutes: SLA_POLICY_MINUTES,
+      caseStats: stats,
+      slaOverview: workload.slaOverview,
+      analystWorkload: workload.analysts,
+      pendingApprovals: workload.pendingApprovals,
+      recentShiftHandoffs: workload.handoffs,
+      cases: detailedCases,
+      auditTrailSample: auditEntries,
+      auditTrailTotalCount: auditTotal,
+    };
+  }
+
+  const canonical = JSON.stringify(payload);
+  const sha256Digest = crypto.createHash("sha256").update(canonical, "utf8").digest("hex");
+
+  return {
+    schemaVersion: "netsec-soc-audit-package/v2.0",
+    generatedAt,
+    scope,
+    payload,
+    integrity: {
+      algorithm: "SHA-256",
+      sha256Digest,
+      byteLength: Buffer.byteLength(canonical, "utf8"),
+    },
+  };
 }
 
 // ============================================================

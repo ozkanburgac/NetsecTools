@@ -3,18 +3,16 @@ import {
   Briefcase,
   Shield,
   FileDown,
+  FileJson,
   Plus,
   Search,
   Clock,
-  CheckCircle2,
-  AlertTriangle,
   Users,
   ScrollText,
   Lock,
   Unlock,
   UserPlus,
   Trash2,
-  Send,
   Ban,
   RefreshCw,
   LogOut,
@@ -25,6 +23,10 @@ import {
   Globe,
   Loader2,
   Crosshair,
+  ShieldAlert,
+  ClipboardList,
+  CheckSquare,
+  FileLock2,
 } from 'lucide-react';
 import { clsx } from 'clsx';
 import { useToast } from './Toast';
@@ -34,44 +36,21 @@ import FirewallBlockModal from './FirewallBlockModal';
 import {
   exportIncidentCasePdf,
   exportSiemExecutiveDigestPdf,
+  downloadSignedAuditJsonPackage,
   type PdfExecutiveSummaryPayload,
 } from '../utils/siemPdfReports';
-
-type CaseStatus = 'open' | 'investigating' | 'contained' | 'closed';
-type CaseSeverity = 'Critical' | 'High' | 'Medium' | 'Low';
-type CaseNoteType = 'note' | 'status_change' | 'containment' | 'evidence';
-
-interface SocCaseNote {
-  id: string;
-  caseId: string;
-  author: string;
-  noteType: CaseNoteType;
-  content: string;
-  createdAt: string;
-}
-
-interface SocCaseRecord {
-  id: string;
-  caseNumber: string;
-  title: string;
-  description: string;
-  severity: CaseSeverity;
-  status: CaseStatus;
-  assignee: string;
-  mitreTactic: string;
-  sourceType: 'alert' | 'correlation' | 'manual' | 'ioc';
-  sourceId: string | null;
-  sourceIps: string[];
-  affectedHosts: string[];
-  tags: string[];
-  createdBy: string;
-  createdAt: string;
-  updatedAt: string;
-  closedAt: string | null;
-  mttrMinutes: number | null;
-  noteCount?: number;
-  notes?: SocCaseNote[];
-}
+import {
+  SocCaseSlaCompactBadge,
+  SocCaseSlaDetailBar,
+  useLiveTick,
+  formatMinutesShort,
+  type SocCaseRecord,
+  type SocCaseStatus,
+  type SocCaseSeverity,
+  type SocApprovalActionType,
+} from './SocCaseSlaBadge';
+import { SocCaseWorkbenchTabs, type CaseWorkbenchTab } from './SocCaseWorkbenchTabs';
+import { SocShiftHandoffPanel } from './SocShiftHandoffPanel';
 
 interface CaseStats {
   total: number;
@@ -79,7 +58,11 @@ interface CaseStats {
   investigating: number;
   contained: number;
   closed: number;
+  avgMttdMinutes: number | null;
   avgMttrMinutes: number | null;
+  slaBreachedCount: number;
+  slaAtRiskCount: number;
+  pendingApprovalsCount: number;
 }
 
 interface AuditEntry {
@@ -93,32 +76,33 @@ interface AuditEntry {
   createdAt: string;
 }
 
-const SEVERITY_BADGE: Record<CaseSeverity, string> = {
+const SEVERITY_BADGE: Record<SocCaseSeverity, string> = {
   Critical: 'bg-red-500/15 text-red-600 dark:text-red-400 border-red-500/30',
   High: 'bg-orange-500/15 text-orange-600 dark:text-orange-400 border-orange-500/30',
   Medium: 'bg-amber-500/15 text-amber-600 dark:text-amber-400 border-amber-500/30',
   Low: 'bg-sky-500/15 text-sky-600 dark:text-sky-400 border-sky-500/30',
 };
 
-const STATUS_BADGE: Record<CaseStatus, string> = {
+const STATUS_BADGE: Record<SocCaseStatus, string> = {
   open: 'bg-red-500/12 text-red-600 dark:text-red-400 border-red-500/25',
   investigating: 'bg-amber-500/12 text-amber-600 dark:text-amber-400 border-amber-500/25',
-  contained: 'bg-sky-500/12 text-sky-600 dark:text-sky-400 border-sky-500/25',
+  contained: 'bg-blue-500/12 text-blue-600 dark:text-blue-400 border-blue-500/25',
   closed: 'bg-emerald-500/12 text-emerald-600 dark:text-emerald-400 border-emerald-500/25',
 };
 
-function formatMttr(mins: number | null | undefined): string {
-  if (mins === null || mins === undefined) return '—';
-  if (mins < 60) return `${mins}m`;
-  return `${Math.floor(mins / 60)}h ${mins % 60}m`;
+interface SocCasesGovernanceViewProps {
+  onNavigateTab?: (tabId: string, target?: string) => void;
 }
 
-export default function SocCasesGovernanceView() {
+export default function SocCasesGovernanceView({ onNavigateTab }: SocCasesGovernanceViewProps = {}) {
   const { showToast } = useToast();
   const { status: authStatus, user, openAuthModal, logout, authFetch, refreshStatus } = useSocAuth();
   const { inspectIp } = useIpInspect();
+  const nowMs = useLiveTick(1000);
 
-  const [subTab, setSubTab] = useState<'cases' | 'access' | 'audit'>('cases');
+  const [subTab, setSubTab] = useState<'cases' | 'handoff' | 'access' | 'audit'>('cases');
+  const [workbenchTab, setWorkbenchTab] = useState<CaseWorkbenchTab>('timeline');
+  const [pendingApprovalPrompt, setPendingApprovalPrompt] = useState<SocApprovalActionType | null>(null);
 
   // Cases State
   const [cases, setCases] = useState<SocCaseRecord[]>([]);
@@ -128,7 +112,11 @@ export default function SocCasesGovernanceView() {
     investigating: 0,
     contained: 0,
     closed: 0,
+    avgMttdMinutes: null,
     avgMttrMinutes: null,
+    slaBreachedCount: 0,
+    slaAtRiskCount: 0,
+    pendingApprovalsCount: 0,
   });
   const [loadingCases, setLoadingCases] = useState(true);
   const [statusFilter, setStatusFilter] = useState<string>('all');
@@ -141,19 +129,18 @@ export default function SocCasesGovernanceView() {
   const [showCreateCase, setShowCreateCase] = useState(false);
   const [newTitle, setNewTitle] = useState('');
   const [newDesc, setNewDesc] = useState('');
-  const [newSeverity, setNewSeverity] = useState<CaseSeverity>('High');
+  const [newSeverity, setNewSeverity] = useState<SocCaseSeverity>('High');
   const [newAssignee, setNewAssignee] = useState('');
   const [newMitre, setNewMitre] = useState('');
   const [newIps, setNewIps] = useState('');
   const [newHosts, setNewHosts] = useState('');
   const [creatingCase, setCreatingCase] = useState(false);
 
-  // Note & Edit State
-  const [noteContent, setNoteContent] = useState('');
-  const [noteType, setNoteType] = useState<CaseNoteType>('note');
-  const [addingNote, setAddingNote] = useState(false);
+  // Edit & Acknowledge State
   const [assigneeDraft, setAssigneeDraft] = useState('');
   const [savingCaseUpdate, setSavingCaseUpdate] = useState(false);
+  const [acknowledgingCase, setAcknowledgingCase] = useState(false);
+  const [exportingCaseJson, setExportingCaseJson] = useState(false);
 
   // Executive PDF Export State
   const [exportingExecPdf, setExportingExecPdf] = useState(false);
@@ -323,6 +310,15 @@ export default function SocCasesGovernanceView() {
         body: JSON.stringify(patch),
       });
       const data = await resp.json();
+      if (resp.status === 409 && data?.approvalRequired) {
+        setWorkbenchTab('governance');
+        setPendingApprovalPrompt('close_critical');
+        showToast(
+          data.error || 'Critical Closure requires Governance Gate sign-off. Switched to Governance Gate tab.',
+          'error'
+        );
+        return;
+      }
       if (!resp.ok) {
         showToast(data?.error || 'Failed to update case.', 'error');
         return;
@@ -341,29 +337,53 @@ export default function SocCasesGovernanceView() {
     }
   };
 
-  const handleAddNote = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!selectedCase || !noteContent.trim() || addingNote) return;
-    setAddingNote(true);
+  const handleAcknowledgeCase = async (caseId: string) => {
+    setAcknowledgingCase(true);
     try {
-      const resp = await authFetch(`/api/soc/cases/${encodeURIComponent(selectedCase.id)}/notes`, {
+      const resp = await authFetch(`/api/soc/cases/${encodeURIComponent(caseId)}/acknowledge`, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ content: noteContent.trim(), noteType }),
       });
       const data = await resp.json();
-      if (!resp.ok) {
-        showToast(data?.error || 'Failed to add note.', 'error');
+      if (resp.status === 401 || resp.status === 403) {
+        openAuthModal('login');
+        showToast(data?.error || 'Analyst sign-in required.', 'error');
         return;
       }
-      setNoteContent('');
-      if (data.caseRecord) setSelectedCase(data.caseRecord);
-      loadCases();
-      showToast('Investigation note recorded.', 'success');
+      if (!resp.ok) {
+        showToast(data?.error || 'Failed to acknowledge case.', 'error');
+        return;
+      }
+      if (Array.isArray(data.cases)) setCases(data.cases);
+      if (data.stats) setStats(data.stats);
+      if (data.caseRecord) {
+        setSelectedCase(data.caseRecord);
+      }
+      showToast(`Incident acknowledged (MTTD: ${formatMinutesShort(data.caseRecord?.mttdMinutes)}).`, 'success');
     } catch (err: any) {
-      showToast(err?.message || 'Failed to add note.', 'error');
+      showToast(err?.message || 'Failed to acknowledge case.', 'error');
     } finally {
-      setAddingNote(false);
+      setAcknowledgingCase(false);
+    }
+  };
+
+  const handleExportCaseJsonPackage = async (caseRecord: SocCaseRecord) => {
+    setExportingCaseJson(true);
+    try {
+      const resp = await authFetch(`/api/soc/audit-package?caseId=${encodeURIComponent(caseRecord.id)}`);
+      const pkg = await resp.json();
+      if (!resp.ok) {
+        showToast(pkg?.error || 'Failed to generate signed JSON package.', 'error');
+        return;
+      }
+      downloadSignedAuditJsonPackage(pkg, caseRecord.caseNumber.toLowerCase());
+      showToast(
+        `Signed SHA-256 JSON audit package downloaded (${String(pkg.integrity?.sha256Digest || '').slice(0, 12)}...).`,
+        'success'
+      );
+    } catch (err: any) {
+      showToast(err?.message || 'Failed to export JSON audit package.', 'error');
+    } finally {
+      setExportingCaseJson(false);
     }
   };
 
@@ -497,15 +517,15 @@ export default function SocCasesGovernanceView() {
   return (
     <div className="space-y-6">
       {/* Header Banner */}
-      <div className="bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 rounded-2xl p-6">
+      <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-6">
         <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
           <div className="space-y-1">
-            <h2 className="text-lg font-bold text-zinc-900 dark:text-zinc-100 flex items-center gap-2.5">
-              <Briefcase size={20} className="text-emerald-500" />
-              SOC Incident Cases, Governance &amp; Audit Trail
+            <h2 className="text-lg font-bold text-slate-900 dark:text-slate-100 flex items-center gap-2.5">
+              <Briefcase size={20} className="text-blue-600 dark:text-blue-400" />
+              SOC Incident Cases, SLA Governance &amp; Audit Workbench
             </h2>
-            <p className="text-xs text-zinc-500 dark:text-zinc-400 max-w-2xl">
-              Track promoted SIEM alerts and correlated attacks through containment and closure, export executive PDF digests, manage operator roles, and review the immutable SOC audit log.
+            <p className="text-xs text-slate-500 dark:text-slate-400 max-w-2xl">
+              Enforce live MTTD/MTTR SLA timers, NIST response checklists, SHA-256 evidence chain-of-custody, critical approval gates, shift handoffs, and cross-module pivots.
             </p>
           </div>
 
@@ -514,16 +534,16 @@ export default function SocCasesGovernanceView() {
               type="button"
               onClick={handleExportExecutivePdf}
               disabled={exportingExecPdf}
-              className="px-3.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-white text-xs font-semibold inline-flex items-center gap-1.5 transition-colors"
+              className="px-3.5 py-2 rounded-xl bg-blue-600 hover:bg-blue-500 disabled:opacity-50 text-white text-xs font-semibold inline-flex items-center gap-1.5 transition-colors whitespace-nowrap"
             >
               {exportingExecPdf ? <Loader2 size={14} className="animate-spin" /> : <FileDown size={14} />}
-              Export Executive SIEM PDF
+              Executive SIEM PDF
             </button>
             {!authStatus.initialized ? (
               <button
                 type="button"
                 onClick={() => openAuthModal('bootstrap')}
-                className="px-3.5 py-2 rounded-xl bg-amber-500/15 hover:bg-amber-500/25 border border-amber-500/35 text-amber-700 dark:text-amber-300 text-xs font-semibold inline-flex items-center gap-1.5 transition-colors"
+                className="px-3.5 py-2 rounded-xl bg-amber-500/15 hover:bg-amber-500/25 border border-amber-500/35 text-amber-700 dark:text-amber-300 text-xs font-semibold inline-flex items-center gap-1.5 transition-colors whitespace-nowrap"
               >
                 <Lock size={14} />
                 Claim Admin Password
@@ -532,7 +552,7 @@ export default function SocCasesGovernanceView() {
               <button
                 type="button"
                 onClick={logout}
-                className="px-3 py-2 rounded-xl bg-zinc-100 dark:bg-zinc-800 hover:bg-zinc-200 dark:hover:bg-zinc-700 border border-zinc-200 dark:border-zinc-700 text-xs font-medium text-zinc-700 dark:text-zinc-200 inline-flex items-center gap-1.5"
+                className="px-3 py-2 rounded-xl bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 border border-slate-200 dark:border-slate-700 text-xs font-medium text-slate-700 dark:text-slate-200 inline-flex items-center gap-1.5 whitespace-nowrap"
               >
                 <LogOut size={13} />
                 Sign Out ({user.username})
@@ -541,7 +561,7 @@ export default function SocCasesGovernanceView() {
               <button
                 type="button"
                 onClick={() => openAuthModal('login')}
-                className="px-3.5 py-2 rounded-xl bg-zinc-900 dark:bg-zinc-100 text-white dark:text-zinc-900 text-xs font-semibold inline-flex items-center gap-1.5"
+                className="px-3.5 py-2 rounded-xl bg-slate-900 dark:bg-slate-100 text-white dark:text-slate-900 text-xs font-semibold inline-flex items-center gap-1.5 whitespace-nowrap"
               >
                 <LogIn size={13} />
                 Operator Sign In
@@ -551,15 +571,15 @@ export default function SocCasesGovernanceView() {
         </div>
 
         {/* Sub-Navigation */}
-        <div className="flex flex-wrap items-center gap-2 mt-5 pt-4 border-t border-zinc-200 dark:border-zinc-800">
+        <div className="flex flex-wrap items-center gap-2 mt-5 pt-4 border-t border-slate-200 dark:border-slate-800">
           <button
             type="button"
             onClick={() => setSubTab('cases')}
             className={clsx(
-              'px-3.5 py-1.5 rounded-xl text-xs font-semibold inline-flex items-center gap-1.5 transition-colors',
+              'px-3.5 py-1.5 rounded-xl text-xs font-semibold inline-flex items-center gap-1.5 transition-colors whitespace-nowrap',
               subTab === 'cases'
-                ? 'bg-emerald-600 text-white'
-                : 'bg-zinc-100 dark:bg-zinc-800 text-zinc-600 dark:text-zinc-300 hover:bg-zinc-200 dark:hover:bg-zinc-700'
+                ? 'bg-blue-600 text-white'
+                : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 hover:bg-slate-200 dark:hover:bg-slate-700'
             )}
           >
             <Briefcase size={13} />
@@ -567,12 +587,37 @@ export default function SocCasesGovernanceView() {
           </button>
           <button
             type="button"
+            onClick={() => setSubTab('handoff')}
+            className={clsx(
+              'px-3.5 py-1.5 rounded-xl text-xs font-semibold inline-flex items-center gap-1.5 transition-colors whitespace-nowrap',
+              subTab === 'handoff'
+                ? 'bg-blue-600 text-white'
+                : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 hover:bg-slate-200 dark:hover:bg-slate-700'
+            )}
+          >
+            <ClipboardList size={13} />
+            Shift Handoff &amp; Workload
+            {stats.pendingApprovalsCount > 0 && (
+              <span
+                className={clsx(
+                  'ml-1 px-1.5 py-0.5 rounded text-[10px] font-mono tabular-nums',
+                  subTab === 'handoff'
+                    ? 'bg-white/20 text-white'
+                    : 'bg-amber-500/20 text-amber-700 dark:text-amber-300'
+                )}
+              >
+                {stats.pendingApprovalsCount} pending
+              </span>
+            )}
+          </button>
+          <button
+            type="button"
             onClick={() => setSubTab('access')}
             className={clsx(
-              'px-3.5 py-1.5 rounded-xl text-xs font-semibold inline-flex items-center gap-1.5 transition-colors',
+              'px-3.5 py-1.5 rounded-xl text-xs font-semibold inline-flex items-center gap-1.5 transition-colors whitespace-nowrap',
               subTab === 'access'
-                ? 'bg-emerald-600 text-white'
-                : 'bg-zinc-100 dark:bg-zinc-800 text-zinc-600 dark:text-zinc-300 hover:bg-zinc-200 dark:hover:bg-zinc-700'
+                ? 'bg-blue-600 text-white'
+                : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 hover:bg-slate-200 dark:hover:bg-slate-700'
             )}
           >
             <Users size={13} />
@@ -587,10 +632,10 @@ export default function SocCasesGovernanceView() {
             type="button"
             onClick={() => setSubTab('audit')}
             className={clsx(
-              'px-3.5 py-1.5 rounded-xl text-xs font-semibold inline-flex items-center gap-1.5 transition-colors',
+              'px-3.5 py-1.5 rounded-xl text-xs font-semibold inline-flex items-center gap-1.5 transition-colors whitespace-nowrap',
               subTab === 'audit'
-                ? 'bg-emerald-600 text-white'
-                : 'bg-zinc-100 dark:bg-zinc-800 text-zinc-600 dark:text-zinc-300 hover:bg-zinc-200 dark:hover:bg-zinc-700'
+                ? 'bg-blue-600 text-white'
+                : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 hover:bg-slate-200 dark:hover:bg-slate-700'
             )}
           >
             <ScrollText size={13} />
@@ -602,22 +647,23 @@ export default function SocCasesGovernanceView() {
       {/* TAB 1: INCIDENT CASES */}
       {subTab === 'cases' && (
         <div className="space-y-5">
-          {/* KPI Strip */}
-          <div className="grid grid-cols-2 md:grid-cols-6 gap-3">
+          {/* KPI Strip with smooth entry & hover animations */}
+          <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3">
             {[
-              { label: 'Total Cases', value: stats.total, color: 'text-zinc-900 dark:text-zinc-100' },
-              { label: 'Open', value: stats.open, color: 'text-red-500' },
-              { label: 'Investigating', value: stats.investigating, color: 'text-amber-500' },
-              { label: 'Contained', value: stats.contained, color: 'text-sky-500' },
-              { label: 'Closed', value: stats.closed, color: 'text-emerald-500' },
-              { label: 'Avg MTTR', value: formatMttr(stats.avgMttrMinutes), color: 'text-purple-500' },
-            ].map((kpi) => (
+              { label: 'Active Cases', value: stats.open + stats.investigating + stats.contained, color: 'text-slate-900 dark:text-slate-100' },
+              { label: 'SLA Breached', value: stats.slaBreachedCount, color: stats.slaBreachedCount > 0 ? 'text-red-600 dark:text-red-400' : 'text-emerald-600 dark:text-emerald-400' },
+              { label: 'SLA At-Risk', value: stats.slaAtRiskCount, color: stats.slaAtRiskCount > 0 ? 'text-amber-600 dark:text-amber-400' : 'text-slate-700 dark:text-slate-300' },
+              { label: 'Pending Approvals', value: stats.pendingApprovalsCount, color: stats.pendingApprovalsCount > 0 ? 'text-amber-600 dark:text-amber-400' : 'text-slate-700 dark:text-slate-300' },
+              { label: 'Avg MTTD', value: formatMinutesShort(stats.avgMttdMinutes), color: 'text-blue-600 dark:text-blue-400' },
+              { label: 'Avg MTTR', value: formatMinutesShort(stats.avgMttrMinutes), color: 'text-indigo-600 dark:text-indigo-400' },
+            ].map((kpi, idx) => (
               <div
                 key={kpi.label}
-                className="bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 rounded-xl p-3.5"
+                style={{ '--kpi-delay': `${idx * 45}ms` } as React.CSSProperties}
+                className="kpi-metric-enter kpi-metric-card bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-3.5"
               >
                 <div className={clsx('text-xl font-bold font-mono tabular-nums', kpi.color)}>{kpi.value}</div>
-                <div className="text-[11px] text-zinc-500 dark:text-zinc-400 mt-0.5">{kpi.label}</div>
+                <div className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">{kpi.label}</div>
               </div>
             ))}
           </div>
@@ -670,7 +716,7 @@ export default function SocCasesGovernanceView() {
             <button
               type="button"
               onClick={() => setShowCreateCase((prev) => !prev)}
-              className="px-3.5 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-semibold inline-flex items-center gap-1.5"
+              className="px-3.5 py-1.5 rounded-xl bg-blue-600 hover:bg-blue-500 text-white text-xs font-semibold inline-flex items-center gap-1.5 whitespace-nowrap"
             >
               <Plus size={14} />
               New Incident Case
@@ -681,91 +727,91 @@ export default function SocCasesGovernanceView() {
           {showCreateCase && (
             <form
               onSubmit={handleCreateCase}
-              className="bg-white dark:bg-zinc-900 border border-emerald-500/35 rounded-2xl p-5 space-y-4"
+              className="bg-white dark:bg-slate-900 border border-blue-500/35 rounded-2xl p-5 space-y-4"
             >
               <div className="flex items-center justify-between">
-                <h3 className="text-sm font-semibold text-zinc-900 dark:text-zinc-100">Open New SOC Incident Case</h3>
+                <h3 className="text-sm font-semibold text-slate-900 dark:text-slate-100">Open New SOC Incident Case</h3>
                 <button
                   type="button"
                   onClick={() => setShowCreateCase(false)}
-                  className="text-xs text-zinc-400 hover:text-zinc-700 dark:hover:text-zinc-200"
+                  className="text-xs text-slate-400 hover:text-slate-700 dark:hover:text-slate-200"
                 >
                   Cancel
                 </button>
               </div>
               <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
                 <div className="md:col-span-2 space-y-1">
-                  <label className="text-[11px] font-medium text-zinc-600 dark:text-zinc-400">Incident Title *</label>
+                  <label className="text-[11px] font-medium text-slate-600 dark:text-slate-400">Incident Title *</label>
                   <input
                     type="text"
                     required
                     value={newTitle}
                     onChange={(e) => setNewTitle(e.target.value)}
                     placeholder="e.g., Coordinated SSH Brute-Force Against Core Gateway"
-                    className="w-full px-3 py-2 rounded-xl bg-zinc-50 dark:bg-zinc-950 border border-zinc-200 dark:border-zinc-700 text-xs"
+                    className="w-full px-3 py-2 rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-700 text-xs"
                   />
                 </div>
                 <div className="space-y-1">
-                  <label className="text-[11px] font-medium text-zinc-600 dark:text-zinc-400">Severity</label>
+                  <label className="text-[11px] font-medium text-slate-600 dark:text-slate-400">Severity (Auto-Sets SLA)</label>
                   <select
                     value={newSeverity}
-                    onChange={(e) => setNewSeverity(e.target.value as CaseSeverity)}
-                    className="w-full px-3 py-2 rounded-xl bg-zinc-50 dark:bg-zinc-950 border border-zinc-200 dark:border-zinc-700 text-xs"
+                    onChange={(e) => setNewSeverity(e.target.value as SocCaseSeverity)}
+                    className="w-full px-3 py-2 rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-700 text-xs"
                   >
-                    <option value="Critical">Critical</option>
-                    <option value="High">High</option>
-                    <option value="Medium">Medium</option>
-                    <option value="Low">Low</option>
+                    <option value="Critical">Critical (15m MTTD / 4h MTTR)</option>
+                    <option value="High">High (30m MTTD / 8h MTTR)</option>
+                    <option value="Medium">Medium (2h MTTD / 24h MTTR)</option>
+                    <option value="Low">Low (8h MTTD / 72h MTTR)</option>
                   </select>
                 </div>
                 <div className="space-y-1">
-                  <label className="text-[11px] font-medium text-zinc-600 dark:text-zinc-400">Assignee</label>
+                  <label className="text-[11px] font-medium text-slate-600 dark:text-slate-400">Assignee</label>
                   <input
                     type="text"
                     value={newAssignee}
                     onChange={(e) => setNewAssignee(e.target.value)}
                     placeholder="e.g., Tier-2 SOC"
-                    className="w-full px-3 py-2 rounded-xl bg-zinc-50 dark:bg-zinc-950 border border-zinc-200 dark:border-zinc-700 text-xs"
+                    className="w-full px-3 py-2 rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-700 text-xs"
                   />
                 </div>
                 <div className="space-y-1">
-                  <label className="text-[11px] font-medium text-zinc-600 dark:text-zinc-400">MITRE ATT&amp;CK Tactic</label>
+                  <label className="text-[11px] font-medium text-slate-600 dark:text-slate-400">MITRE ATT&amp;CK Tactic</label>
                   <input
                     type="text"
                     value={newMitre}
                     onChange={(e) => setNewMitre(e.target.value)}
                     placeholder="e.g., Credential Access (TA0006)"
-                    className="w-full px-3 py-2 rounded-xl bg-zinc-50 dark:bg-zinc-950 border border-zinc-200 dark:border-zinc-700 text-xs"
+                    className="w-full px-3 py-2 rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-700 text-xs"
                   />
                 </div>
                 <div className="space-y-1">
-                  <label className="text-[11px] font-medium text-zinc-600 dark:text-zinc-400">Attacker IPs (comma separated)</label>
+                  <label className="text-[11px] font-medium text-slate-600 dark:text-slate-400">Attacker IPs (comma separated)</label>
                   <input
                     type="text"
                     value={newIps}
                     onChange={(e) => setNewIps(e.target.value)}
                     placeholder="185.220.101.44, 45.142.120.10"
-                    className="w-full px-3 py-2 rounded-xl bg-zinc-50 dark:bg-zinc-950 border border-zinc-200 dark:border-zinc-700 text-xs font-mono"
+                    className="w-full px-3 py-2 rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-700 text-xs font-mono"
                   />
                 </div>
                 <div className="md:col-span-3 space-y-1">
-                  <label className="text-[11px] font-medium text-zinc-600 dark:text-zinc-400">Affected Hosts (comma separated)</label>
+                  <label className="text-[11px] font-medium text-slate-600 dark:text-slate-400">Affected Hosts (comma separated)</label>
                   <input
                     type="text"
                     value={newHosts}
                     onChange={(e) => setNewHosts(e.target.value)}
                     placeholder="edge-fw-01, core-rtr-02"
-                    className="w-full px-3 py-2 rounded-xl bg-zinc-50 dark:bg-zinc-950 border border-zinc-200 dark:border-zinc-700 text-xs font-mono"
+                    className="w-full px-3 py-2 rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-700 text-xs font-mono"
                   />
                 </div>
                 <div className="md:col-span-3 space-y-1">
-                  <label className="text-[11px] font-medium text-zinc-600 dark:text-zinc-400">Incident Summary</label>
+                  <label className="text-[11px] font-medium text-slate-600 dark:text-slate-400">Incident Summary</label>
                   <textarea
                     rows={3}
                     value={newDesc}
                     onChange={(e) => setNewDesc(e.target.value)}
                     placeholder="Describe observed behavior, impacted assets, and initial containment steps..."
-                    className="w-full px-3 py-2 rounded-xl bg-zinc-50 dark:bg-zinc-950 border border-zinc-200 dark:border-zinc-700 text-xs"
+                    className="w-full px-3 py-2 rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-700 text-xs"
                   />
                 </div>
               </div>
@@ -773,7 +819,7 @@ export default function SocCasesGovernanceView() {
                 <button
                   type="submit"
                   disabled={creatingCase}
-                  className="px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-semibold inline-flex items-center gap-1.5"
+                  className="px-4 py-2 rounded-xl bg-blue-600 hover:bg-blue-500 text-white text-xs font-semibold inline-flex items-center gap-1.5"
                 >
                   {creatingCase ? <Loader2 size={13} className="animate-spin" /> : <Plus size={13} />}
                   Create Case
@@ -787,11 +833,11 @@ export default function SocCasesGovernanceView() {
             {/* Case List */}
             <div className="lg:col-span-5 space-y-2.5">
               {cases.length === 0 ? (
-                <div className="bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 rounded-2xl p-8 text-center space-y-2">
-                  <Briefcase size={24} className="mx-auto text-zinc-400" />
-                  <div className="text-sm font-semibold text-zinc-800 dark:text-zinc-200">No Incident Cases Yet</div>
-                  <p className="text-xs text-zinc-500">
-                    Click <strong>Create Case</strong> on any SIEM alert or correlated attack chain, or open a manual case above.
+                <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-8 text-center space-y-2">
+                  <Briefcase size={24} className="mx-auto text-slate-400" />
+                  <div className="text-sm font-semibold text-slate-800 dark:text-slate-200">No Incident Cases Yet</div>
+                  <p className="text-xs text-slate-500">
+                    Click <strong>Create Case</strong> on any SIEM alert or attack surface drift event, or open a manual case above.
                   </p>
                 </div>
               ) : (
@@ -805,15 +851,16 @@ export default function SocCasesGovernanceView() {
                       className={clsx(
                         'w-full text-left rounded-2xl border p-4 transition-all space-y-2',
                         isSelected
-                          ? 'bg-emerald-500/8 border-emerald-500/45 shadow-xs'
-                          : 'bg-white dark:bg-zinc-900 border-zinc-200 dark:border-zinc-800 hover:border-zinc-300 dark:hover:border-zinc-700'
+                          ? 'bg-blue-500/8 border-blue-500/50 shadow-xs'
+                          : 'bg-white dark:bg-slate-900 border-slate-200 dark:border-slate-800 hover:border-slate-300 dark:hover:border-slate-700'
                       )}
                     >
                       <div className="flex items-center justify-between gap-2">
-                        <span className="text-[11px] font-mono font-bold text-zinc-500 dark:text-zinc-400">
+                        <span className="text-[11px] font-mono font-bold text-slate-500 dark:text-slate-400">
                           {c.caseNumber}
                         </span>
                         <div className="flex items-center gap-1.5">
+                          <SocCaseSlaCompactBadge caseRecord={c} nowMs={nowMs} />
                           <span className={clsx('px-2 py-0.5 rounded-md border text-[10px] font-semibold', SEVERITY_BADGE[c.severity])}>
                             {c.severity}
                           </span>
@@ -822,10 +869,28 @@ export default function SocCasesGovernanceView() {
                           </span>
                         </div>
                       </div>
-                      <div className="text-xs font-semibold text-zinc-900 dark:text-zinc-100 line-clamp-2">{c.title}</div>
-                      <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-zinc-500">
-                        <span>Assignee: {c.assignee}</span>
-                        <span>{new Date(c.updatedAt).toLocaleString()}</span>
+                      <div className="text-xs font-semibold text-slate-900 dark:text-slate-100 line-clamp-2">{c.title}</div>
+                      <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-500">
+                        <span className="truncate">Owner: {c.assignee}</span>
+                        <div className="flex items-center gap-2.5 font-mono text-[10px]">
+                          {c.checklistProgress && c.checklistProgress.total > 0 && (
+                            <span className="inline-flex items-center gap-1" title="IR Checklist Progress">
+                              <CheckSquare size={10} className="text-blue-500" />
+                              {c.checklistProgress.completed}/{c.checklistProgress.total}
+                            </span>
+                          )}
+                          {(c.evidenceCount || 0) > 0 && (
+                            <span className="inline-flex items-center gap-1" title="Sealed Evidence Artifacts">
+                              <FileLock2 size={10} className="text-indigo-500" />
+                              {c.evidenceCount}
+                            </span>
+                          )}
+                          {(c.pendingApprovalsCount || 0) > 0 && (
+                            <span className="text-amber-600 dark:text-amber-400 font-semibold inline-flex items-center gap-0.5">
+                              <ShieldAlert size={10} /> {c.pendingApprovalsCount} Gate
+                            </span>
+                          )}
+                        </div>
                       </div>
                     </button>
                   );
@@ -836,20 +901,20 @@ export default function SocCasesGovernanceView() {
             {/* Case Detail Dossier */}
             <div className="lg:col-span-7">
               {loadingDetail ? (
-                <div className="bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 rounded-2xl p-12 flex items-center justify-center text-xs text-zinc-500 gap-2">
-                  <Loader2 size={16} className="animate-spin text-emerald-500" />
+                <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-12 flex items-center justify-center text-xs text-slate-500 gap-2">
+                  <Loader2 size={16} className="animate-spin text-blue-500" />
                   Loading incident dossier...
                 </div>
               ) : !selectedCase ? (
-                <div className="bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 rounded-2xl p-12 text-center text-xs text-zinc-500">
-                  Select an incident case on the left to inspect evidence, update containment status, add analyst notes, or export an Incident PDF Report.
+                <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-12 text-center text-xs text-slate-500">
+                  Select an incident case on the left to inspect live SLA timers, verify NIST IR steps, seal SHA-256 evidence, approve critical actions, or pivot across SIEM logs, drift, and IOCs.
                 </div>
               ) : (
-                <div className="bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 rounded-2xl p-5 space-y-5">
-                  <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-3 border-b border-zinc-200 dark:border-zinc-800 pb-4">
-                    <div className="space-y-1.5">
+                <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-5 space-y-5">
+                  <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-3 border-b border-slate-200 dark:border-slate-800 pb-4">
+                    <div className="space-y-1.5 min-w-0">
                       <div className="flex flex-wrap items-center gap-2">
-                        <span className="text-xs font-mono font-bold text-emerald-600 dark:text-emerald-400">
+                        <span className="text-xs font-mono font-bold text-blue-600 dark:text-blue-400">
                           {selectedCase.caseNumber}
                         </span>
                         <span className={clsx('px-2 py-0.5 rounded-md border text-[10px] font-bold', SEVERITY_BADGE[selectedCase.severity])}>
@@ -858,26 +923,48 @@ export default function SocCasesGovernanceView() {
                         <span className={clsx('px-2 py-0.5 rounded-md border text-[10px] font-bold uppercase', STATUS_BADGE[selectedCase.status])}>
                           {selectedCase.status}
                         </span>
-                        {selectedCase.mttrMinutes !== null && (
-                          <span className="text-[11px] font-mono text-purple-600 dark:text-purple-400 inline-flex items-center gap-1">
-                            <Clock size={11} /> MTTR: {formatMttr(selectedCase.mttrMinutes)}
+                        {selectedCase.escalationLevel > 0 && (
+                          <span className="px-2 py-0.5 rounded-md border border-red-500/35 bg-red-500/10 text-red-600 dark:text-red-400 text-[10px] font-mono font-bold">
+                            ESCALATED TIER-{selectedCase.escalationLevel + 1}
                           </span>
                         )}
                       </div>
-                      <h3 className="text-base font-bold text-zinc-900 dark:text-zinc-100">{selectedCase.title}</h3>
-                      <p className="text-xs text-zinc-600 dark:text-zinc-400 whitespace-pre-wrap">
+                      <h3 className="text-base font-bold text-slate-900 dark:text-slate-100">{selectedCase.title}</h3>
+                      <p className="text-xs text-slate-600 dark:text-slate-400 whitespace-pre-wrap">
                         {selectedCase.description || 'No description provided.'}
                       </p>
                     </div>
 
-                    <div className="flex items-center gap-2 shrink-0">
+                    <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setWorkbenchTab('governance');
+                          setPendingApprovalPrompt('escalate_critical');
+                        }}
+                        className="px-2.5 py-1.5 rounded-xl border border-amber-500/35 bg-amber-500/10 hover:bg-amber-500/15 text-amber-700 dark:text-amber-300 text-xs font-semibold inline-flex items-center gap-1 whitespace-nowrap"
+                        title="Request Critical Tier Escalation"
+                      >
+                        <ShieldAlert size={12} />
+                        Escalate
+                      </button>
                       <button
                         type="button"
                         onClick={() => exportIncidentCasePdf(selectedCase)}
-                        className="px-3 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-semibold inline-flex items-center gap-1.5"
+                        className="px-3 py-1.5 rounded-xl bg-blue-600 hover:bg-blue-500 text-white text-xs font-semibold inline-flex items-center gap-1.5 whitespace-nowrap"
                       >
                         <FileDown size={13} />
                         Case PDF
+                      </button>
+                      <button
+                        type="button"
+                        disabled={exportingCaseJson}
+                        onClick={() => handleExportCaseJsonPackage(selectedCase)}
+                        className="px-2.5 py-1.5 rounded-xl border border-slate-200 dark:border-slate-700 hover:border-blue-500 text-slate-700 dark:text-slate-200 text-xs font-semibold inline-flex items-center gap-1 whitespace-nowrap"
+                        title="Download Tamper-Evident SHA-256 JSON Audit Package"
+                      >
+                        {exportingCaseJson ? <Loader2 size={12} className="animate-spin" /> : <FileJson size={12} />}
+                        JSON
                       </button>
                       <button
                         type="button"
@@ -890,14 +977,27 @@ export default function SocCasesGovernanceView() {
                     </div>
                   </div>
 
+                  {/* Live MTTD & MTTR SLA Countdown Bars */}
+                  <SocCaseSlaDetailBar
+                    caseRecord={selectedCase}
+                    nowMs={nowMs}
+                    onAcknowledge={() => handleAcknowledgeCase(selectedCase.id)}
+                    acknowledging={acknowledgingCase}
+                  />
+
                   {/* Workflow Status & Assignee */}
                   <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
                     <div className="space-y-1.5">
-                      <div className="text-[11px] font-semibold uppercase tracking-wider text-zinc-500">
+                      <div className="text-[11px] font-semibold uppercase tracking-wider text-slate-500 flex items-center gap-1.5">
                         Workflow Stage
+                        {selectedCase.severity === 'Critical' && selectedCase.status !== 'closed' && (
+                          <span className="text-[10px] normal-case font-normal text-amber-600 dark:text-amber-400">
+                            (Closure gated by Governance Sign-Off)
+                          </span>
+                        )}
                       </div>
                       <div className="flex flex-wrap gap-1.5">
-                        {(['open', 'investigating', 'contained', 'closed'] as CaseStatus[]).map((st) => (
+                        {(['open', 'investigating', 'contained', 'closed'] as SocCaseStatus[]).map((st) => (
                           <button
                             key={st}
                             type="button"
@@ -906,8 +1006,8 @@ export default function SocCasesGovernanceView() {
                             className={clsx(
                               'px-2.5 py-1 rounded-lg border text-[11px] font-semibold capitalize transition-colors',
                               selectedCase.status === st
-                                ? 'bg-emerald-600 border-emerald-600 text-white'
-                                : 'bg-zinc-50 dark:bg-zinc-950 border-zinc-200 dark:border-zinc-700 text-zinc-600 dark:text-zinc-300 hover:border-emerald-500/50'
+                                ? 'bg-blue-600 border-blue-600 text-white'
+                                : 'bg-slate-50 dark:bg-slate-950 border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 hover:border-blue-500/50'
                             )}
                           >
                             {st}
@@ -917,19 +1017,19 @@ export default function SocCasesGovernanceView() {
                     </div>
 
                     <div className="space-y-1.5">
-                      <div className="text-[11px] font-semibold uppercase tracking-wider text-zinc-500">Assignee</div>
+                      <div className="text-[11px] font-semibold uppercase tracking-wider text-slate-500">Assignee</div>
                       <div className="flex items-center gap-2">
                         <input
                           type="text"
                           value={assigneeDraft}
                           onChange={(e) => setAssigneeDraft(e.target.value)}
-                          className="flex-1 px-2.5 py-1 rounded-lg bg-zinc-50 dark:bg-zinc-950 border border-zinc-200 dark:border-zinc-700 text-xs"
+                          className="flex-1 px-2.5 py-1 rounded-lg bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-700 text-xs"
                         />
                         <button
                           type="button"
                           disabled={savingCaseUpdate}
                           onClick={() => handleUpdateCase(selectedCase.id, { assignee: assigneeDraft })}
-                          className="px-2.5 py-1 rounded-lg bg-zinc-900 dark:bg-zinc-100 text-white dark:text-zinc-900 text-xs font-semibold"
+                          className="px-2.5 py-1 rounded-lg bg-slate-900 dark:bg-slate-100 text-white dark:text-slate-900 text-xs font-semibold"
                         >
                           Save
                         </button>
@@ -937,29 +1037,29 @@ export default function SocCasesGovernanceView() {
                     </div>
                   </div>
 
-                  {/* Linked Attacker IPs + One-Click Block */}
+                  {/* Linked Attacker IPs + Affected Hosts */}
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                    <div className="rounded-xl border border-zinc-200 dark:border-zinc-800 bg-zinc-50/70 dark:bg-zinc-950/60 p-3 space-y-2">
-                      <div className="text-[11px] font-semibold text-zinc-600 dark:text-zinc-400 flex items-center gap-1.5">
+                    <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/60 p-3 space-y-2">
+                      <div className="text-[11px] font-semibold text-slate-600 dark:text-slate-400 flex items-center gap-1.5">
                         <Globe size={12} className="text-red-500" />
                         Linked Attacker IPs ({selectedCase.sourceIps.length})
                       </div>
                       {selectedCase.sourceIps.length === 0 ? (
-                        <div className="text-xs text-zinc-500">None attached</div>
+                        <div className="text-xs text-slate-500">None attached</div>
                       ) : (
                         <div className="flex flex-wrap gap-1.5">
                           {selectedCase.sourceIps.map((ip) => (
                             <span
                               key={ip}
-                              className="inline-flex items-center gap-1.5 px-2 py-1 rounded-lg bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-700 text-xs font-mono"
+                              className="inline-flex items-center gap-1.5 px-2 py-1 rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-xs font-mono"
                             >
                               <button
                                 type="button"
                                 onClick={() => inspectIp(ip, `${selectedCase.caseNumber}: ${selectedCase.title}`)}
-                                className="inline-flex items-center gap-1 hover:text-emerald-500 transition-colors"
+                                className="inline-flex items-center gap-1 hover:text-blue-500 transition-colors"
                                 title="Open Unified IP Quick-Inspect Drawer"
                               >
-                                <Crosshair size={11} className="text-emerald-500" />
+                                <Crosshair size={11} className="text-blue-500" />
                                 {ip}
                               </button>
                               <button
@@ -981,22 +1081,22 @@ export default function SocCasesGovernanceView() {
                       )}
                     </div>
 
-                    <div className="rounded-xl border border-zinc-200 dark:border-zinc-800 bg-zinc-50/70 dark:bg-zinc-950/60 p-3 space-y-2">
-                      <div className="text-[11px] font-semibold text-zinc-600 dark:text-zinc-400 flex items-center gap-1.5">
-                        <Server size={12} className="text-sky-500" />
+                    <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/60 p-3 space-y-2">
+                      <div className="text-[11px] font-semibold text-slate-600 dark:text-slate-400 flex items-center gap-1.5">
+                        <Server size={12} className="text-blue-500" />
                         Affected Hosts &amp; MITRE Context
                       </div>
                       <div className="flex flex-wrap gap-1.5 text-xs">
                         {selectedCase.affectedHosts.map((h) => (
                           <span
                             key={h}
-                            className="px-2 py-0.5 rounded-md bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-700 font-mono text-[11px]"
+                            className="px-2 py-0.5 rounded-md bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 font-mono text-[11px]"
                           >
                             {h}
                           </span>
                         ))}
                         {selectedCase.mitreTactic && (
-                          <span className="px-2 py-0.5 rounded-md bg-purple-500/10 border border-purple-500/25 text-purple-600 dark:text-purple-400 text-[11px] inline-flex items-center gap-1">
+                          <span className="px-2 py-0.5 rounded-md bg-indigo-500/10 border border-indigo-500/25 text-indigo-600 dark:text-indigo-400 text-[11px] inline-flex items-center gap-1">
                             <Tag size={10} /> {selectedCase.mitreTactic}
                           </span>
                         )}
@@ -1004,67 +1104,46 @@ export default function SocCasesGovernanceView() {
                     </div>
                   </div>
 
-                  {/* Investigation Timeline & Add Note */}
-                  <div className="space-y-3">
-                    <div className="text-xs font-semibold text-zinc-900 dark:text-zinc-100">
-                      Investigation Timeline ({selectedCase.notes?.length || 0})
-                    </div>
-                    <div className="space-y-2 max-h-64 overflow-y-auto pr-1">
-                      {(selectedCase.notes || []).map((note) => (
-                        <div
-                          key={note.id}
-                          className="rounded-xl border border-zinc-200 dark:border-zinc-800 bg-zinc-50/60 dark:bg-zinc-950/60 p-3 space-y-1"
-                        >
-                          <div className="flex items-center justify-between text-[11px]">
-                            <span className="font-semibold text-zinc-800 dark:text-zinc-200">
-                              {note.author}{' '}
-                              <span className="ml-1 px-1.5 py-0.5 rounded bg-zinc-200/70 dark:bg-zinc-800 text-[10px] uppercase text-zinc-600 dark:text-zinc-400">
-                                {note.noteType}
-                              </span>
-                            </span>
-                            <span className="text-zinc-400 font-mono text-[10px]">
-                              {new Date(note.createdAt).toLocaleString()}
-                            </span>
-                          </div>
-                          <p className="text-xs text-zinc-700 dark:text-zinc-300 whitespace-pre-wrap">{note.content}</p>
-                        </div>
-                      ))}
-                    </div>
-
-                    <form onSubmit={handleAddNote} className="space-y-2 pt-2 border-t border-zinc-200 dark:border-zinc-800">
-                      <div className="flex items-center gap-2">
-                        <select
-                          value={noteType}
-                          onChange={(e) => setNoteType(e.target.value as CaseNoteType)}
-                          className="px-2.5 py-1.5 rounded-lg bg-zinc-50 dark:bg-zinc-950 border border-zinc-200 dark:border-zinc-700 text-xs"
-                        >
-                          <option value="note">Analyst Note</option>
-                          <option value="containment">Containment Action</option>
-                          <option value="evidence">Evidence Artifact</option>
-                        </select>
-                        <input
-                          type="text"
-                          value={noteContent}
-                          onChange={(e) => setNoteContent(e.target.value)}
-                          placeholder="Add timestamped investigation finding, firewall block confirmation, or handoff note..."
-                          className="flex-1 px-3 py-1.5 rounded-lg bg-zinc-50 dark:bg-zinc-950 border border-zinc-200 dark:border-zinc-700 text-xs"
-                        />
-                        <button
-                          type="submit"
-                          disabled={addingNote || !noteContent.trim()}
-                          className="px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-white text-xs font-semibold inline-flex items-center gap-1"
-                        >
-                          <Send size={12} />
-                          Add
-                        </button>
-                      </div>
-                    </form>
-                  </div>
+                  {/* Full 5-Tab Case Workbench (Timeline, IR Checklist, Evidence Locker, Governance Gate, Cross-Module Pivot) */}
+                  <SocCaseWorkbenchTabs
+                    selectedCase={selectedCase}
+                    activeTab={workbenchTab}
+                    onTabChange={setWorkbenchTab}
+                    authFetch={authFetch}
+                    onCaseUpdated={(updated, refreshList) => {
+                      setSelectedCase(updated);
+                      setAssigneeDraft(updated.assignee || '');
+                      if (refreshList) loadCases();
+                    }}
+                    onSelectCaseId={(id) => loadCaseDetail(id)}
+                    onNavigateTab={onNavigateTab}
+                    onNotify={(msg) => showToast(msg.text, msg.type)}
+                    onRequireAuth={() => openAuthModal('login')}
+                    pendingApprovalPrompt={pendingApprovalPrompt}
+                    onClearApprovalPrompt={() => setPendingApprovalPrompt(null)}
+                  />
                 </div>
               )}
             </div>
           </div>
         </div>
+      )}
+
+      {/* TAB 2: SHIFT HANDOFF & ANALYST WORKLOAD */}
+      {subTab === 'handoff' && (
+        <SocShiftHandoffPanel
+          cases={cases}
+          currentActorName={user?.displayName || user?.username || 'SOC Analyst'}
+          authFetch={authFetch}
+          onJumpToCase={(caseId, openGovernance) => {
+            setSubTab('cases');
+            if (openGovernance) setWorkbenchTab('governance');
+            loadCaseDetail(caseId);
+          }}
+          onRefreshCases={loadCases}
+          onNotify={(msg) => showToast(msg.text, msg.type)}
+          onRequireAuth={() => openAuthModal('login')}
+        />
       )}
 
       {/* TAB 2: ACCESS CONTROL & ROLES */}

@@ -15,7 +15,11 @@ export default defineConfig(() => {
         }
       }
     },
+    optimizeDeps: {
+      include: ['react', 'react-dom', 'react-dom/client', 'motion/react'],
+    },
     resolve: {
+      dedupe: ['react', 'react-dom'],
       alias: {
         '@': path.resolve(__dirname, '.'),
       },

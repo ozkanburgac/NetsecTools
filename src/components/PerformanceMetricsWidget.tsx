@@ -295,9 +295,12 @@ export default function PerformanceMetricsWidget() {
       {/* Grid of 4 Core Metric Cards + D3 Arc Gauge */}
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-4 mb-6">
         {/* Metric 1: Current Latency */}
-        <div className="bg-zinc-50 dark:bg-zinc-900/60 border border-zinc-200/80 dark:border-zinc-800 p-4 rounded-2xl flex flex-col justify-between">
+        <div
+          style={{ '--kpi-delay': '0ms' } as React.CSSProperties}
+          className="kpi-metric-enter kpi-metric-card bg-slate-50 dark:bg-slate-900/60 border border-slate-200/80 dark:border-slate-800 hover:border-blue-500/40 p-4 rounded-2xl flex flex-col justify-between"
+        >
           <div className="flex items-center justify-between mb-2">
-            <span className="text-xs font-medium text-zinc-500 dark:text-zinc-400 flex items-center gap-1.5">
+            <span className="text-xs font-medium text-slate-500 dark:text-slate-400 flex items-center gap-1.5">
               <Wifi size={14} className="text-emerald-500" /> Latency (RTT)
             </span>
             {currentSample && (
@@ -307,32 +310,35 @@ export default function PerformanceMetricsWidget() {
             )}
           </div>
           <div className="flex items-baseline gap-2">
-            <span className="text-2xl font-bold text-zinc-900 dark:text-zinc-100 tabular-nums">
+            <span className="text-2xl font-bold text-slate-900 dark:text-slate-100 tabular-nums">
               {currentSample ? `${currentSample.latencyMs}` : '--'}
             </span>
-            <span className="text-xs font-medium text-zinc-500 dark:text-zinc-400">ms</span>
+            <span className="text-xs font-medium text-slate-500 dark:text-slate-400">ms</span>
           </div>
-          <div className="mt-2 text-[11px] text-zinc-500 dark:text-zinc-400 flex items-center justify-between pt-2 border-t border-zinc-200/60 dark:border-zinc-800/60">
-            <span>Min: <strong className="text-zinc-700 dark:text-zinc-300">{minLatency}ms</strong></span>
-            <span>Max: <strong className="text-zinc-700 dark:text-zinc-300">{maxLatency}ms</strong></span>
+          <div className="mt-2 text-[11px] text-slate-500 dark:text-slate-400 flex items-center justify-between pt-2 border-t border-slate-200/60 dark:border-slate-800/60">
+            <span>Min: <strong className="text-slate-700 dark:text-slate-300">{minLatency}ms</strong></span>
+            <span>Max: <strong className="text-slate-700 dark:text-slate-300">{maxLatency}ms</strong></span>
           </div>
         </div>
 
         {/* Metric 2: Average Latency */}
-        <div className="bg-zinc-50 dark:bg-zinc-900/60 border border-zinc-200/80 dark:border-zinc-800 p-4 rounded-2xl flex flex-col justify-between">
+        <div
+          style={{ '--kpi-delay': '50ms' } as React.CSSProperties}
+          className="kpi-metric-enter kpi-metric-card bg-slate-50 dark:bg-slate-900/60 border border-slate-200/80 dark:border-slate-800 hover:border-blue-500/40 p-4 rounded-2xl flex flex-col justify-between"
+        >
           <div className="flex items-center justify-between mb-2">
-            <span className="text-xs font-medium text-zinc-500 dark:text-zinc-400 flex items-center gap-1.5">
+            <span className="text-xs font-medium text-slate-500 dark:text-slate-400 flex items-center gap-1.5">
               <Clock size={14} className="text-blue-500" /> Avg Latency
             </span>
-            <span className="text-[10px] font-mono text-zinc-400 dark:text-zinc-500">rolling</span>
+            <span className="text-[10px] font-mono text-slate-400 dark:text-slate-500">rolling</span>
           </div>
           <div className="flex items-baseline gap-2">
-            <span className="text-2xl font-bold text-zinc-900 dark:text-zinc-100 tabular-nums">
+            <span className="text-2xl font-bold text-slate-900 dark:text-slate-100 tabular-nums">
               {avgLatency}
             </span>
-            <span className="text-xs font-medium text-zinc-500 dark:text-zinc-400">ms</span>
+            <span className="text-xs font-medium text-slate-500 dark:text-slate-400">ms</span>
           </div>
-          <div className="mt-2 text-[11px] text-zinc-500 dark:text-zinc-400 flex items-center gap-1 pt-2 border-t border-zinc-200/60 dark:border-zinc-800/60">
+          <div className="mt-2 text-[11px] text-slate-500 dark:text-slate-400 flex items-center gap-1 pt-2 border-t border-slate-200/60 dark:border-slate-800/60">
             {currentSample && currentSample.latencyMs <= avgLatency ? (
               <span className="text-emerald-500 flex items-center gap-0.5 font-medium">
                 <TrendingDown size={12} /> Below average
@@ -346,47 +352,56 @@ export default function PerformanceMetricsWidget() {
         </div>
 
         {/* Metric 3: Client JS Heap Memory */}
-        <div className="bg-zinc-50 dark:bg-zinc-900/60 border border-zinc-200/80 dark:border-zinc-800 p-4 rounded-2xl flex flex-col justify-between">
+        <div
+          style={{ '--kpi-delay': '100ms' } as React.CSSProperties}
+          className="kpi-metric-enter kpi-metric-card bg-slate-50 dark:bg-slate-900/60 border border-slate-200/80 dark:border-slate-800 hover:border-blue-500/40 p-4 rounded-2xl flex flex-col justify-between"
+        >
           <div className="flex items-center justify-between mb-2">
-            <span className="text-xs font-medium text-zinc-500 dark:text-zinc-400 flex items-center gap-1.5">
-              <Cpu size={14} className="text-purple-500" /> JS Heap Memory
+            <span className="text-xs font-medium text-slate-500 dark:text-slate-400 flex items-center gap-1.5">
+              <Cpu size={14} className="text-blue-500" /> JS Heap Memory
             </span>
-            <span className="text-[10px] font-mono text-zinc-400 dark:text-zinc-500">browser</span>
+            <span className="text-[10px] font-mono text-slate-400 dark:text-slate-500">browser</span>
           </div>
           <div className="flex items-baseline gap-2">
-            <span className="text-2xl font-bold text-zinc-900 dark:text-zinc-100 tabular-nums">
+            <span className="text-2xl font-bold text-slate-900 dark:text-slate-100 tabular-nums">
               {currentSample ? `${currentSample.jsHeapUsedMb}` : '--'}
             </span>
-            <span className="text-xs font-medium text-zinc-500 dark:text-zinc-400">MB</span>
+            <span className="text-xs font-medium text-slate-500 dark:text-slate-400">MB</span>
           </div>
-          <div className="mt-2 pt-2 border-t border-zinc-200/60 dark:border-zinc-800/60 flex items-center justify-between text-[11px] text-zinc-500 dark:text-zinc-400">
-            <span>Peak: <strong className="text-zinc-700 dark:text-zinc-300">{maxMemoryUsed} MB</strong></span>
-            <span>Limit: <strong className="text-zinc-700 dark:text-zinc-300">{currentSample ? `${Math.round(currentSample.jsHeapTotalMb)}` : '--'} MB</strong></span>
+          <div className="mt-2 pt-2 border-t border-slate-200/60 dark:border-slate-800/60 flex items-center justify-between text-[11px] text-slate-500 dark:text-slate-400">
+            <span>Peak: <strong className="text-slate-700 dark:text-slate-300">{maxMemoryUsed} MB</strong></span>
+            <span>Limit: <strong className="text-slate-700 dark:text-slate-300">{currentSample ? `${Math.round(currentSample.jsHeapTotalMb)}` : '--'} MB</strong></span>
           </div>
         </div>
 
         {/* Metric 4: Server Process RSS Memory */}
-        <div className="bg-zinc-50 dark:bg-zinc-900/60 border border-zinc-200/80 dark:border-zinc-800 p-4 rounded-2xl flex flex-col justify-between">
+        <div
+          style={{ '--kpi-delay': '150ms' } as React.CSSProperties}
+          className="kpi-metric-enter kpi-metric-card bg-slate-50 dark:bg-slate-900/60 border border-slate-200/80 dark:border-slate-800 hover:border-blue-500/40 p-4 rounded-2xl flex flex-col justify-between"
+        >
           <div className="flex items-center justify-between mb-2">
-            <span className="text-xs font-medium text-zinc-500 dark:text-zinc-400 flex items-center gap-1.5">
+            <span className="text-xs font-medium text-slate-500 dark:text-slate-400 flex items-center gap-1.5">
               <Server size={14} className="text-amber-500" /> Server RSS Memory
             </span>
-            <span className="text-[10px] font-mono text-zinc-400 dark:text-zinc-500">node process</span>
+            <span className="text-[10px] font-mono text-slate-400 dark:text-slate-500">node process</span>
           </div>
           <div className="flex items-baseline gap-2">
-            <span className="text-2xl font-bold text-zinc-900 dark:text-zinc-100 tabular-nums">
+            <span className="text-2xl font-bold text-slate-900 dark:text-slate-100 tabular-nums">
               {currentSample ? `${currentSample.serverRssMb}` : '--'}
             </span>
-            <span className="text-xs font-medium text-zinc-500 dark:text-zinc-400">MB</span>
+            <span className="text-xs font-medium text-slate-500 dark:text-slate-400">MB</span>
           </div>
-          <div className="mt-2 text-[11px] text-zinc-500 dark:text-zinc-400 flex items-center justify-between pt-2 border-t border-zinc-200/60 dark:border-zinc-800/60">
-            <span>Heap Used: <strong className="text-zinc-700 dark:text-zinc-300">{currentSample ? `${currentSample.serverHeapUsedMb}` : '--'} MB</strong></span>
+          <div className="mt-2 text-[11px] text-slate-500 dark:text-slate-400 flex items-center justify-between pt-2 border-t border-slate-200/60 dark:border-slate-800/60">
+            <span>Heap Used: <strong className="text-slate-700 dark:text-slate-300">{currentSample ? `${currentSample.serverHeapUsedMb}` : '--'} MB</strong></span>
           </div>
         </div>
 
         {/* Metric 5: D3 Interactive Gauge Tile */}
-        <div className="bg-zinc-50 dark:bg-zinc-900/60 border border-zinc-200/80 dark:border-zinc-800 p-3 rounded-2xl flex flex-col items-center justify-center relative">
-          <div className="absolute top-2 left-3 text-[10px] font-bold text-zinc-400 uppercase tracking-wider">
+        <div
+          style={{ '--kpi-delay': '200ms' } as React.CSSProperties}
+          className="kpi-metric-enter kpi-metric-card bg-slate-50 dark:bg-slate-900/60 border border-slate-200/80 dark:border-slate-800 hover:border-blue-500/40 p-3 rounded-2xl flex flex-col items-center justify-center relative"
+        >
+          <div className="absolute top-2 left-3 text-[10px] font-bold text-slate-400 uppercase tracking-wider">
             D3 Gauge
           </div>
           <svg ref={gaugeRef} width="120" height="120" className="mt-2"></svg>

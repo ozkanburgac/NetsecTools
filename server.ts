@@ -135,9 +135,20 @@ import {
   listSocCases,
   getSocCaseById,
   createSocCase,
+  acknowledgeSocCase,
   updateSocCase,
   addSocCaseNote,
   deleteSocCase,
+  addSocCaseChecklistItem,
+  toggleSocCaseChecklistItem,
+  deleteSocCaseChecklistItem,
+  addSocCaseEvidence,
+  deleteSocCaseEvidence,
+  requestSocCaseApproval,
+  decideSocCaseApproval,
+  getSocWorkloadAndHandoffs,
+  createSocShiftHandoff,
+  buildSocAuditPackage,
   getThreatFeedSyncStatus,
   updateFeedSyncConfig,
   runThreatFeedSync,
@@ -2220,7 +2231,10 @@ async function startServer() {
         updatedBy: access.user?.displayName || access.actor,
       });
       if (!result.ok || !result.caseRecord) {
-        return res.status(result.statusCode || 400).json({ error: result.error || "Failed to update case." });
+        return res.status(result.statusCode || 400).json({
+          error: result.error || "Failed to update case.",
+          approvalRequired: Boolean(result.approvalRequired),
+        });
       }
       recordAuditEvent({
         actor: access.actor,
@@ -2287,6 +2301,359 @@ async function startServer() {
       return res.json({ deleted: true, ...listSocCases() });
     } catch (err: any) {
       return res.status(500).json({ error: err?.message || "Failed to delete incident case." });
+    }
+  });
+
+  // SLA Acknowledge (MTTD)
+  app.post("/api/soc/cases/:id/acknowledge", (req, res) => {
+    const access = requireSocRole(req, res, "analyst");
+    if (!access) return;
+    try {
+      const result = acknowledgeSocCase(req.params.id, access.user?.displayName || access.actor);
+      if (!result.ok || !result.caseRecord) {
+        return res.status(result.statusCode || 400).json({ error: result.error || "Failed to acknowledge case." });
+      }
+      recordAuditEvent({
+        actor: access.actor,
+        actorRole: access.actorRole,
+        action: "soc.case.acknowledge",
+        resource: result.caseRecord.caseNumber,
+        details: { mttdMinutes: result.caseRecord.mttdMinutes, status: result.caseRecord.status },
+        ipAddress: getReqClientIp(req),
+      });
+      return res.json({ caseRecord: result.caseRecord, ...listSocCases() });
+    } catch (err: any) {
+      return res.status(500).json({ error: err?.message || "Failed to acknowledge incident case." });
+    }
+  });
+
+  // Structured NIST IR Response Checklists
+  app.post("/api/soc/cases/:id/checklist", (req, res) => {
+    const access = requireSocRole(req, res, "analyst");
+    if (!access) return;
+    try {
+      const result = addSocCaseChecklistItem(req.params.id, {
+        phase: req.body?.phase,
+        title: req.body?.title,
+      });
+      if (!result.ok || !result.caseRecord) {
+        return res.status(result.statusCode || 400).json({ error: result.error || "Failed to add checklist step." });
+      }
+      recordAuditEvent({
+        actor: access.actor,
+        actorRole: access.actorRole,
+        action: "soc.case.checklist_add",
+        resource: result.caseRecord.caseNumber,
+        details: { phase: req.body?.phase, title: String(req.body?.title || "").slice(0, 100) },
+        ipAddress: getReqClientIp(req),
+      });
+      return res.status(201).json({ caseRecord: result.caseRecord });
+    } catch (err: any) {
+      return res.status(500).json({ error: err?.message || "Failed to add checklist step." });
+    }
+  });
+
+  app.patch("/api/soc/cases/:id/checklist/:itemId", (req, res) => {
+    const access = requireSocRole(req, res, "analyst");
+    if (!access) return;
+    try {
+      const result = toggleSocCaseChecklistItem(req.params.id, req.params.itemId, {
+        completed: Boolean(req.body?.completed),
+        actor: access.user?.displayName || access.actor,
+      });
+      if (!result.ok || !result.caseRecord) {
+        return res.status(result.statusCode || 400).json({ error: result.error || "Failed to update checklist item." });
+      }
+      recordAuditEvent({
+        actor: access.actor,
+        actorRole: access.actorRole,
+        action: "soc.case.checklist_toggle",
+        resource: result.caseRecord.caseNumber,
+        details: { itemId: req.params.itemId, completed: Boolean(req.body?.completed) },
+        ipAddress: getReqClientIp(req),
+      });
+      return res.json({ caseRecord: result.caseRecord });
+    } catch (err: any) {
+      return res.status(500).json({ error: err?.message || "Failed to update checklist item." });
+    }
+  });
+
+  app.delete("/api/soc/cases/:id/checklist/:itemId", (req, res) => {
+    const access = requireSocRole(req, res, "analyst");
+    if (!access) return;
+    try {
+      const result = deleteSocCaseChecklistItem(req.params.id, req.params.itemId);
+      if (!result.ok || !result.caseRecord) {
+        return res.status(result.statusCode || 400).json({ error: result.error || "Failed to delete checklist item." });
+      }
+      recordAuditEvent({
+        actor: access.actor,
+        actorRole: access.actorRole,
+        action: "soc.case.checklist_delete",
+        resource: result.caseRecord.caseNumber,
+        details: { itemId: req.params.itemId },
+        ipAddress: getReqClientIp(req),
+      });
+      return res.json({ caseRecord: result.caseRecord });
+    } catch (err: any) {
+      return res.status(500).json({ error: err?.message || "Failed to delete checklist item." });
+    }
+  });
+
+  // Forensic Evidence Locker (Chain-of-Custody + SHA-256)
+  app.post("/api/soc/cases/:id/evidence", (req, res) => {
+    const access = requireSocRole(req, res, "analyst");
+    if (!access) return;
+    try {
+      const result = addSocCaseEvidence(req.params.id, {
+        artifactType: req.body?.artifactType,
+        title: req.body?.title,
+        source: req.body?.source,
+        sha256: req.body?.sha256,
+        notes: req.body?.notes,
+        collectedBy: access.user?.displayName || access.actor,
+      });
+      if (!result.ok || !result.caseRecord) {
+        return res.status(result.statusCode || 400).json({ error: result.error || "Failed to log evidence." });
+      }
+      recordAuditEvent({
+        actor: access.actor,
+        actorRole: access.actorRole,
+        action: "soc.case.evidence_add",
+        resource: result.caseRecord.caseNumber,
+        details: {
+          artifactType: result.evidence?.artifactType,
+          title: result.evidence?.title,
+          sha256: result.evidence?.sha256,
+        },
+        ipAddress: getReqClientIp(req),
+      });
+      return res.status(201).json({ evidence: result.evidence, caseRecord: result.caseRecord });
+    } catch (err: any) {
+      return res.status(500).json({ error: err?.message || "Failed to log evidence artifact." });
+    }
+  });
+
+  app.delete("/api/soc/cases/:id/evidence/:evidenceId", (req, res) => {
+    const access = requireSocRole(req, res, "analyst");
+    if (!access) return;
+    try {
+      const result = deleteSocCaseEvidence(req.params.id, req.params.evidenceId);
+      if (!result.ok || !result.caseRecord) {
+        return res.status(result.statusCode || 400).json({ error: result.error || "Failed to remove evidence." });
+      }
+      recordAuditEvent({
+        actor: access.actor,
+        actorRole: access.actorRole,
+        action: "soc.case.evidence_delete",
+        resource: result.caseRecord.caseNumber,
+        details: { evidenceId: req.params.evidenceId },
+        ipAddress: getReqClientIp(req),
+      });
+      return res.json({ caseRecord: result.caseRecord });
+    } catch (err: any) {
+      return res.status(500).json({ error: err?.message || "Failed to remove evidence artifact." });
+    }
+  });
+
+  // Critical Incident Governance Approval Gates (Close / Escalate)
+  app.post("/api/soc/cases/:id/approvals", (req, res) => {
+    const access = requireSocRole(req, res, "analyst");
+    if (!access) return;
+    try {
+      const result = requestSocCaseApproval(req.params.id, {
+        actionType: req.body?.actionType,
+        reason: req.body?.reason,
+        requestedBy: access.user?.displayName || access.actor,
+      });
+      if (!result.ok || !result.caseRecord) {
+        return res.status(result.statusCode || 400).json({ error: result.error || "Failed to request approval." });
+      }
+      recordAuditEvent({
+        actor: access.actor,
+        actorRole: access.actorRole,
+        action: "soc.case.approval_request",
+        resource: result.caseRecord.caseNumber,
+        details: { actionType: result.approval?.actionType, reason: result.approval?.reason },
+        ipAddress: getReqClientIp(req),
+      });
+      return res.status(201).json({ approval: result.approval, caseRecord: result.caseRecord, ...listSocCases() });
+    } catch (err: any) {
+      return res.status(500).json({ error: err?.message || "Failed to request governance approval." });
+    }
+  });
+
+  app.post("/api/soc/cases/:id/approvals/:approvalId/decide", (req, res) => {
+    const access = requireSocRole(req, res, "analyst");
+    if (!access) return;
+    try {
+      const result = decideSocCaseApproval(req.params.id, req.params.approvalId, {
+        decision: req.body?.decision,
+        reviewedBy: access.user?.displayName || access.actor,
+        reviewNote: req.body?.reviewNote,
+      });
+      if (!result.ok || !result.caseRecord) {
+        return res.status(result.statusCode || 400).json({ error: result.error || "Failed to decide approval." });
+      }
+      recordAuditEvent({
+        actor: access.actor,
+        actorRole: access.actorRole,
+        action: `soc.case.approval_${result.approval?.status || "decided"}`,
+        resource: result.caseRecord.caseNumber,
+        details: {
+          approvalId: req.params.approvalId,
+          actionType: result.approval?.actionType,
+          decision: result.approval?.status,
+          reviewNote: result.approval?.reviewNote,
+        },
+        ipAddress: getReqClientIp(req),
+      });
+      return res.json({ approval: result.approval, caseRecord: result.caseRecord, ...listSocCases() });
+    } catch (err: any) {
+      return res.status(500).json({ error: err?.message || "Failed to decide governance approval." });
+    }
+  });
+
+  // Cross-Module Correlation Pivot (SIEM Logs + Attack Surface Drift + Local IOC DB + Related Cases)
+  app.get("/api/soc/cases/:id/correlate", (req, res) => {
+    try {
+      const caseRecord = getSocCaseById(req.params.id);
+      if (!caseRecord) {
+        return res.status(404).json({ error: "Incident case not found." });
+      }
+      const indicators = Array.from(
+        new Set([...caseRecord.sourceIps, ...caseRecord.affectedHosts].map((s) => s.trim()).filter(Boolean))
+      ).slice(0, 12);
+
+      // 1. SIEM Syslog matches
+      const siemMap = new Map<number, SyslogEventRecord>();
+      for (const term of indicators) {
+        const resSiem = querySyslogEvents({ search: term, limit: 15 });
+        for (const ev of resSiem.events) {
+          if (!siemMap.has(ev.id)) siemMap.set(ev.id, ev);
+        }
+      }
+      const siemEvents = Array.from(siemMap.values())
+        .sort((a, b) => new Date(b.receivedAt).getTime() - new Date(a.receivedAt).getTime())
+        .slice(0, 30);
+
+      // 2. Attack Surface Drift matches
+      const allDrifts = listDriftEvents({ limit: 150 }).events;
+      const lowerIndicators = indicators.map((i) => i.toLowerCase());
+      const driftEvents = allDrifts
+        .filter((d) => {
+          if (caseRecord.sourceId && d.id === caseRecord.sourceId) return true;
+          if (d.socCaseId && d.socCaseId === caseRecord.id) return true;
+          const hay = `${d.targetValue} ${d.targetHostname} ${d.targetLabel} ${d.resolvedIp || ""} ${d.summary}`.toLowerCase();
+          return lowerIndicators.some((ind) => hay.includes(ind));
+        })
+        .slice(0, 20)
+        .map((d) => ({
+          id: d.id,
+          target: d.targetValue || d.targetHostname || d.resolvedIp || d.targetId,
+          targetLabel: d.targetLabel,
+          severity: d.severity,
+          status: d.status,
+          summary: d.summary,
+          detectedAt: d.lastSeenAt || d.firstSeenAt,
+        }));
+
+      // 3. Local IOC Database matches
+      const iocMap = new Map<string, any>();
+      for (const term of indicators) {
+        const matches = listIocRecords({ q: term });
+        for (const rec of matches) {
+          if (!iocMap.has(rec.id)) iocMap.set(rec.id, rec);
+        }
+      }
+      const iocRecords = Array.from(iocMap.values()).slice(0, 25);
+
+      // 4. Related SOC Cases sharing IPs or hosts
+      const allCases = listSocCases().cases;
+      const relatedCases = allCases
+        .filter((other) => {
+          if (other.id === caseRecord.id) return false;
+          const otherIndicators = [...other.sourceIps, ...other.affectedHosts].map((s) => s.toLowerCase());
+          return lowerIndicators.some((ind) => otherIndicators.includes(ind));
+        })
+        .slice(0, 10)
+        .map((c) => ({
+          id: c.id,
+          caseNumber: c.caseNumber,
+          title: c.title,
+          severity: c.severity,
+          status: c.status,
+          assignee: c.assignee,
+          updatedAt: c.updatedAt,
+        }));
+
+      return res.json({
+        caseId: caseRecord.id,
+        caseNumber: caseRecord.caseNumber,
+        indicators,
+        siemEvents,
+        driftEvents,
+        iocRecords,
+        relatedCases,
+        generatedAt: new Date().toISOString(),
+      });
+    } catch (err: any) {
+      return res.status(500).json({ error: err?.message || "Failed to correlate cross-module telemetry." });
+    }
+  });
+
+  // Analyst Workload & Shift Handoff Summary
+  app.get("/api/soc/workload", (_req, res) => {
+    try {
+      return res.json(getSocWorkloadAndHandoffs());
+    } catch (err: any) {
+      return res.status(500).json({ error: err?.message || "Failed to compute SOC workload." });
+    }
+  });
+
+  app.post("/api/soc/handoffs", (req, res) => {
+    const access = requireSocRole(req, res, "analyst");
+    if (!access) return;
+    try {
+      const result = createSocShiftHandoff({
+        shiftName: req.body?.shiftName,
+        outgoingAnalyst: req.body?.outgoingAnalyst || access.user?.displayName || access.actor,
+        incomingAnalyst: req.body?.incomingAnalyst,
+        summaryText: req.body?.summaryText,
+      });
+      if (!result.ok || !result.handoff) {
+        return res.status(400).json({ error: result.error || "Failed to save shift handoff." });
+      }
+      recordAuditEvent({
+        actor: access.actor,
+        actorRole: access.actorRole,
+        action: "soc.shift_handoff.create",
+        resource: result.handoff.shiftName,
+        details: {
+          outgoingAnalyst: result.handoff.outgoingAnalyst,
+          incomingAnalyst: result.handoff.incomingAnalyst,
+          openCasesCount: result.handoff.openCasesCount,
+          breachedSlaCount: result.handoff.breachedSlaCount,
+        },
+        ipAddress: getReqClientIp(req),
+      });
+      return res.status(201).json({ handoff: result.handoff, ...getSocWorkloadAndHandoffs() });
+    } catch (err: any) {
+      return res.status(500).json({ error: err?.message || "Failed to record shift handoff." });
+    }
+  });
+
+  // Board-Ready SHA-256 Tamper-Evident JSON Audit Package
+  app.get("/api/soc/audit-package", (req, res) => {
+    try {
+      const caseId = typeof req.query.caseId === "string" && req.query.caseId.trim() ? req.query.caseId.trim() : undefined;
+      const pkg = buildSocAuditPackage(caseId);
+      if (!pkg) {
+        return res.status(404).json({ error: "Incident case not found for audit package." });
+      }
+      return res.json(pkg);
+    } catch (err: any) {
+      return res.status(500).json({ error: err?.message || "Failed to build audit package." });
     }
   });
 

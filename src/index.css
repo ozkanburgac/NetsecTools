@@ -71,7 +71,55 @@ html.dark .custom-scrollbar::-webkit-scrollbar-thumb:hover {
   background-color: rgba(100, 116, 139, 0.65);
 }
 
+@keyframes kpiCardEnter {
+  from {
+    opacity: 0;
+    transform: translate3d(0, 10px, 0);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0);
+  }
+}
+
+.kpi-metric-enter {
+  animation: kpiCardEnter 340ms cubic-bezier(0.16, 1, 0.3, 1) both;
+  animation-delay: var(--kpi-delay, 0ms);
+  will-change: transform, opacity;
+}
+
+.kpi-metric-card {
+  transition-property: transform, background-color, border-color, box-shadow;
+  transition-duration: 180ms;
+  transition-timing-function: cubic-bezier(0.16, 1, 0.3, 1);
+  will-change: transform;
+}
+
+.kpi-metric-card:hover {
+  transform: translate3d(0, -2px, 0);
+  box-shadow: 0 8px 20px -12px rgba(15, 23, 42, 0.16);
+}
+
+html.dark .kpi-metric-card:hover {
+  box-shadow: 0 10px 24px -12px rgba(0, 0, 0, 0.55);
+}
+
+.kpi-metric-card:active {
+  transform: translate3d(0, 0, 0) scale(0.99);
+}
+
 @media (prefers-reduced-motion: reduce) {
+  .kpi-metric-enter {
+    animation: none !important;
+    opacity: 1 !important;
+    transform: none !important;
+  }
+
+  .kpi-metric-card:hover,
+  .kpi-metric-card:active {
+    transform: none !important;
+  }
+
   *,
   *::before,
   *::after {

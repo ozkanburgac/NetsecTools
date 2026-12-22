@@ -549,7 +549,7 @@ export default function NetworkLatencyWidget({
 
       {/* Per-Target KPI Strip */}
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
-        {targets.map((target) => {
+        {targets.map((target, idx) => {
           const st = statsByHost[target.host];
           const severity = getHostSeverity(target.host);
           const isHidden = hiddenHosts.includes(target.host);
@@ -567,14 +567,15 @@ export default function NetworkLatencyWidget({
                   toggleSeriesVisibility(target.host);
                 }
               }}
-              className={`rounded-xl border p-3.5 transition-all cursor-pointer select-none ${
+              style={{ '--kpi-delay': `${idx * 55}ms` } as React.CSSProperties}
+              className={`kpi-metric-enter kpi-metric-card rounded-xl border p-3.5 cursor-pointer select-none focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500/50 ${
                 isHidden
-                  ? 'opacity-45 bg-zinc-50 dark:bg-zinc-950/40 border-zinc-200 dark:border-zinc-800'
+                  ? 'opacity-45 bg-slate-50 dark:bg-slate-950/40 border-slate-200 dark:border-slate-800'
                   : severity === 'Critical'
-                  ? 'bg-red-500/5 border-red-500/40'
+                  ? 'bg-red-500/5 border-red-500/40 hover:border-red-500/60'
                   : severity === 'High'
-                  ? 'bg-amber-500/5 border-amber-500/40'
-                  : 'bg-zinc-50 dark:bg-zinc-950/70 border-zinc-200 dark:border-zinc-800 hover:border-zinc-300 dark:hover:border-zinc-700'
+                  ? 'bg-amber-500/5 border-amber-500/40 hover:border-amber-500/60'
+                  : 'bg-slate-50 dark:bg-slate-950/70 border-slate-200 dark:border-slate-800 hover:border-blue-500/45'
               }`}
             >
               <div className="flex items-start justify-between gap-2">

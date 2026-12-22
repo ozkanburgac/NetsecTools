@@ -1,4 +1,5 @@
 import React, { useEffect, useState, useCallback } from 'react';
+import { motion, useReducedMotion } from 'motion/react';
 import {
   Radio,
   ShieldAlert,
@@ -33,6 +34,7 @@ interface SiemOpsDashboardWidgetProps {
 }
 
 export default function SiemOpsDashboardWidget({ onNavigateTab }: SiemOpsDashboardWidgetProps) {
+  const prefersReducedMotion = useReducedMotion();
   const [status, setStatus] = useState<SiemStatusSnapshot | null>(null);
   const [recentAlerts, setRecentAlerts] = useState<
     Array<{ id: string; ruleName: string; alertSeverity: string; hostname: string; sourceIp: string; createdAt: string }>
@@ -127,83 +129,100 @@ export default function SiemOpsDashboardWidget({ onNavigateTab }: SiemOpsDashboa
       ) : (
         <>
           <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2.5">
-            <button
-              type="button"
-              onClick={() => onNavigateTab('syslogsiem')}
-              className="text-left p-3 rounded-lg bg-slate-50 dark:bg-slate-900/70 border border-slate-200/90 dark:border-slate-800 hover:border-blue-500/40 transition-colors"
-            >
-              <div className="text-[11px] font-medium text-slate-500 dark:text-slate-400 flex items-center gap-1">
-                <ShieldAlert size={12} className="text-red-500" /> Open Alerts
-              </div>
-              <div className={`text-xl font-bold font-mono tabular-nums mt-1 ${(status?.openAlertsCount || 0) > 0 ? 'text-red-600 dark:text-red-400' : 'text-slate-900 dark:text-slate-100'}`}>
-                {status?.openAlertsCount ?? 0}
-              </div>
-            </button>
-
-            <button
-              type="button"
-              onClick={() => onNavigateTab('syslogsiem')}
-              className="text-left p-3 rounded-lg bg-slate-50 dark:bg-slate-900/70 border border-slate-200/90 dark:border-slate-800 hover:border-blue-500/40 transition-colors"
-            >
-              <div className="text-[11px] font-medium text-slate-500 dark:text-slate-400 flex items-center gap-1">
-                <GitBranch size={12} className="text-blue-500" /> Correlations
-              </div>
-              <div className="text-xl font-bold font-mono tabular-nums mt-1 text-slate-900 dark:text-slate-100">
-                {status?.openCorrelationsCount ?? 0}
-              </div>
-            </button>
-
-            <button
-              type="button"
-              onClick={() => onNavigateTab('iocdb')}
-              className="text-left p-3 rounded-lg bg-slate-50 dark:bg-slate-900/70 border border-slate-200/90 dark:border-slate-800 hover:border-blue-500/40 transition-colors"
-            >
-              <div className="text-[11px] font-medium text-slate-500 dark:text-slate-400 flex items-center gap-1">
-                <Database size={12} className="text-amber-500" /> IOC Hits
-              </div>
-              <div className={`text-xl font-bold font-mono tabular-nums mt-1 ${(status?.iocMatchesCount || 0) > 0 ? 'text-amber-600 dark:text-amber-400' : 'text-slate-900 dark:text-slate-100'}`}>
-                {status?.iocMatchesCount ?? 0}
-              </div>
-            </button>
-
-            <button
-              type="button"
-              onClick={() => onNavigateTab('syslogsiem')}
-              className="text-left p-3 rounded-lg bg-slate-50 dark:bg-slate-900/70 border border-slate-200/90 dark:border-slate-800 hover:border-blue-500/40 transition-colors"
-            >
-              <div className="text-[11px] font-medium text-slate-500 dark:text-slate-400 flex items-center gap-1">
-                <HeartPulse size={12} className={(status?.silentDevicesCount || 0) > 0 ? 'text-red-500' : 'text-emerald-500'} /> Silent Sources
-              </div>
-              <div className={`text-xl font-bold font-mono tabular-nums mt-1 ${(status?.silentDevicesCount || 0) > 0 ? 'text-red-600 dark:text-red-400' : 'text-emerald-600 dark:text-emerald-400'}`}>
-                {status?.silentDevicesCount ?? 0}
-                <span className="text-xs font-normal text-slate-500">/{status?.monitoredDevicesCount ?? 0}</span>
-              </div>
-            </button>
-
-            <button
-              type="button"
-              onClick={() => onNavigateTab('syslogsiem')}
-              className="text-left p-3 rounded-lg bg-slate-50 dark:bg-slate-900/70 border border-slate-200/90 dark:border-slate-800 hover:border-blue-500/40 transition-colors"
-            >
-              <div className="text-[11px] font-medium text-slate-500 dark:text-slate-400 flex items-center gap-1">
-                <Bell size={12} className="text-blue-500" /> Alert Channels
-              </div>
-              <div className="text-xl font-bold font-mono tabular-nums mt-1 text-slate-900 dark:text-slate-100">
-                {status?.activeWebhookChannelsCount ?? 0}
-                <span className="text-xs font-normal text-slate-500">/{status?.totalWebhookChannelsCount ?? 0}</span>
-              </div>
-            </button>
-
-            <button
-              type="button"
-              onClick={() => onNavigateTab('syslogsiem')}
-              className="text-left p-3 rounded-lg bg-slate-50 dark:bg-slate-900/70 border border-slate-200/90 dark:border-slate-800 hover:border-blue-500/40 transition-colors"
-            >
-              <div className="text-[11px] font-medium text-slate-500 dark:text-slate-400">Stored Logs</div>
-              <div className="text-xl font-bold font-mono tabular-nums mt-1 text-slate-900 dark:text-slate-100">
-                {(status?.totalStoredEvents ?? 0).toLocaleString()}
-              </div>
-            </button>
+            {[
+              {
+                key: 'open-alerts',
+                tab: 'syslogsiem',
+                label: 'Open Alerts',
+                icon: <ShieldAlert size={12} className="text-red-500 transition-transform duration-200 group-hover:scale-110" />,
+                value: status?.openAlertsCount ?? 0,
+                suffix: null,
+                valueClass:
+                  (status?.openAlertsCount || 0) > 0
+                    ? 'text-red-600 dark:text-red-400'
+                    : 'text-slate-900 dark:text-slate-100',
+              },
+              {
+                key: 'correlations',
+                tab: 'syslogsiem',
+                label: 'Correlations',
+                icon: <GitBranch size={12} className="text-blue-500 transition-transform duration-200 group-hover:scale-110" />,
+                value: status?.openCorrelationsCount ?? 0,
+                suffix: null,
+                valueClass: 'text-slate-900 dark:text-slate-100',
+              },
+              {
+                key: 'ioc-hits',
+                tab: 'iocdb',
+                label: 'IOC Hits',
+                icon: <Database size={12} className="text-amber-500 transition-transform duration-200 group-hover:scale-110" />,
+                value: status?.iocMatchesCount ?? 0,
+                suffix: null,
+                valueClass:
+                  (status?.iocMatchesCount || 0) > 0
+                    ? 'text-amber-600 dark:text-amber-400'
+                    : 'text-slate-900 dark:text-slate-100',
+              },
+              {
+                key: 'silent-sources',
+                tab: 'syslogsiem',
+                label: 'Silent Sources',
+                icon: (
+                  <HeartPulse
+                    size={12}
+                    className={`transition-transform duration-200 group-hover:scale-110 ${
+                      (status?.silentDevicesCount || 0) > 0 ? 'text-red-500' : 'text-emerald-500'
+                    }`}
+                  />
+                ),
+                value: status?.silentDevicesCount ?? 0,
+                suffix: `/${status?.monitoredDevicesCount ?? 0}`,
+                valueClass:
+                  (status?.silentDevicesCount || 0) > 0
+                    ? 'text-red-600 dark:text-red-400'
+                    : 'text-emerald-600 dark:text-emerald-400',
+              },
+              {
+                key: 'alert-channels',
+                tab: 'syslogsiem',
+                label: 'Alert Channels',
+                icon: <Bell size={12} className="text-blue-500 transition-transform duration-200 group-hover:scale-110" />,
+                value: status?.activeWebhookChannelsCount ?? 0,
+                suffix: `/${status?.totalWebhookChannelsCount ?? 0}`,
+                valueClass: 'text-slate-900 dark:text-slate-100',
+              },
+              {
+                key: 'stored-logs',
+                tab: 'syslogsiem',
+                label: 'Stored Logs',
+                icon: null,
+                value: (status?.totalStoredEvents ?? 0).toLocaleString(),
+                suffix: null,
+                valueClass: 'text-slate-900 dark:text-slate-100',
+              },
+            ].map((tile, idx) => (
+              <motion.button
+                key={tile.key}
+                type="button"
+                onClick={() => onNavigateTab(tile.tab)}
+                initial={prefersReducedMotion ? false : { opacity: 0, y: 8 }}
+                animate={{ opacity: 1, y: 0 }}
+                transition={{
+                  duration: prefersReducedMotion ? 0 : 0.3,
+                  delay: prefersReducedMotion ? 0 : idx * 0.045,
+                  ease: [0.16, 1, 0.3, 1],
+                }}
+                className="group kpi-metric-card text-left p-3 rounded-lg bg-slate-50 dark:bg-slate-900/70 border border-slate-200/90 dark:border-slate-800 hover:bg-white dark:hover:bg-slate-800/75 hover:border-blue-500/45 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500/50"
+              >
+                <div className="text-[11px] font-medium text-slate-500 dark:text-slate-400 group-hover:text-slate-700 dark:group-hover:text-slate-200 transition-colors flex items-center gap-1">
+                  {tile.icon} {tile.label}
+                </div>
+                <div className={`text-xl font-bold font-mono tabular-nums mt-1 ${tile.valueClass}`}>
+                  {tile.value}
+                  {tile.suffix && <span className="text-xs font-normal text-slate-500">{tile.suffix}</span>}
+                </div>
+              </motion.button>
+            ))}
           </div>
 
           {recentAlerts.length > 0 && (
