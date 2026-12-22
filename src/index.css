@@ -108,8 +108,74 @@ html.dark .kpi-metric-card:hover {
   transform: translate3d(0, 0, 0) scale(0.99);
 }
 
+@keyframes siemRingPulseCritical {
+  0%, 100% {
+    box-shadow: 0 0 0 0 rgba(239, 68, 68, 0.34);
+    border-color: rgba(239, 68, 68, 0.55);
+  }
+  50% {
+    box-shadow: 0 0 0 6px rgba(239, 68, 68, 0);
+    border-color: rgba(239, 68, 68, 0.8);
+  }
+}
+
+@keyframes siemRingPulseHigh {
+  0%, 100% {
+    box-shadow: 0 0 0 0 rgba(249, 115, 22, 0.32);
+    border-color: rgba(249, 115, 22, 0.5);
+  }
+  50% {
+    box-shadow: 0 0 0 6px rgba(249, 115, 22, 0);
+    border-color: rgba(249, 115, 22, 0.78);
+  }
+}
+
+@keyframes siemRowArrivalCritical {
+  0% {
+    background-color: rgba(239, 68, 68, 0.14);
+  }
+  50% {
+    background-color: rgba(239, 68, 68, 0.05);
+  }
+  100% {
+    background-color: rgba(239, 68, 68, 0.12);
+  }
+}
+
+@keyframes siemRowArrivalHigh {
+  0% {
+    background-color: rgba(249, 115, 22, 0.13);
+  }
+  50% {
+    background-color: rgba(249, 115, 22, 0.04);
+  }
+  100% {
+    background-color: rgba(249, 115, 22, 0.1);
+  }
+}
+
+.siem-pulse-critical {
+  animation: siemRingPulseCritical 2.2s cubic-bezier(0.4, 0, 0.6, 1) infinite;
+}
+
+.siem-pulse-high {
+  animation: siemRingPulseHigh 2.4s cubic-bezier(0.4, 0, 0.6, 1) infinite;
+}
+
+.siem-row-arrival-critical {
+  animation: siemRowArrivalCritical 2s ease-in-out 3;
+}
+
+.siem-row-arrival-high {
+  animation: siemRowArrivalHigh 2.2s ease-in-out 3;
+}
+
 @media (prefers-reduced-motion: reduce) {
-  .kpi-metric-enter {
+  .kpi-metric-enter,
+  .siem-pulse-critical,
+  .siem-pulse-high,
+  .siem-row-arrival-critical,
+  .siem-row-arrival-high {
     animation: none !important;
     opacity: 1 !important;
     transform: none !important;
