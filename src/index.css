@@ -108,70 +108,85 @@ html.dark .kpi-metric-card:hover {
   transform: translate3d(0, 0, 0) scale(0.99);
 }
 
-@keyframes siemRingPulseCritical {
-  0%, 100% {
-    box-shadow: 0 0 0 0 rgba(239, 68, 68, 0.34);
-    border-color: rgba(239, 68, 68, 0.55);
+@keyframes siemHaloExpand {
+  0% {
+    opacity: 0.85;
+    transform: scale(1);
   }
-  50% {
-    box-shadow: 0 0 0 6px rgba(239, 68, 68, 0);
-    border-color: rgba(239, 68, 68, 0.8);
+  70% {
+    opacity: 0;
+    transform: scale(1.045, 1.12);
+  }
+  100% {
+    opacity: 0;
+    transform: scale(1.045, 1.12);
   }
 }
 
-@keyframes siemRingPulseHigh {
+@keyframes siemCardBorderPulseCritical {
   0%, 100% {
-    box-shadow: 0 0 0 0 rgba(249, 115, 22, 0.32);
-    border-color: rgba(249, 115, 22, 0.5);
+    border-color: rgba(239, 68, 68, 0.55);
+    background-color: rgba(239, 68, 68, 0.06);
   }
   50% {
-    box-shadow: 0 0 0 6px rgba(249, 115, 22, 0);
-    border-color: rgba(249, 115, 22, 0.78);
+    border-color: rgba(239, 68, 68, 0.92);
+    background-color: rgba(239, 68, 68, 0.14);
+  }
+}
+
+@keyframes siemCardBorderPulseHigh {
+  0%, 100% {
+    border-color: rgba(249, 115, 22, 0.5);
+    background-color: rgba(249, 115, 22, 0.05);
+  }
+  50% {
+    border-color: rgba(249, 115, 22, 0.9);
+    background-color: rgba(249, 115, 22, 0.13);
   }
 }
 
 @keyframes siemRowArrivalCritical {
-  0% {
-    background-color: rgba(239, 68, 68, 0.14);
+  0%, 100% {
+    background-color: rgba(239, 68, 68, 0.08);
   }
   50% {
-    background-color: rgba(239, 68, 68, 0.05);
-  }
-  100% {
-    background-color: rgba(239, 68, 68, 0.12);
+    background-color: rgba(239, 68, 68, 0.22);
   }
 }
 
 @keyframes siemRowArrivalHigh {
-  0% {
-    background-color: rgba(249, 115, 22, 0.13);
+  0%, 100% {
+    background-color: rgba(249, 115, 22, 0.07);
   }
   50% {
-    background-color: rgba(249, 115, 22, 0.04);
+    background-color: rgba(249, 115, 22, 0.2);
   }
-  100% {
-    background-color: rgba(249, 115, 22, 0.1);
-  }
+}
+
+.siem-halo-ring {
+  animation: siemHaloExpand 1.9s cubic-bezier(0.22, 1, 0.36, 1) infinite;
+  will-change: transform, opacity;
 }
 
 .siem-pulse-critical {
-  animation: siemRingPulseCritical 2.2s cubic-bezier(0.4, 0, 0.6, 1) infinite;
+  animation: siemCardBorderPulseCritical 1.9s ease-in-out infinite;
 }
 
 .siem-pulse-high {
-  animation: siemRingPulseHigh 2.4s cubic-bezier(0.4, 0, 0.6, 1) infinite;
+  animation: siemCardBorderPulseHigh 2.1s ease-in-out infinite;
 }
 
 .siem-row-arrival-critical {
-  animation: siemRowArrivalCritical 2s ease-in-out 3;
+  animation: siemRowArrivalCritical 1.6s ease-in-out infinite;
 }
 
 .siem-row-arrival-high {
-  animation: siemRowArrivalHigh 2.2s ease-in-out 3;
+  animation: siemRowArrivalHigh 1.8s ease-in-out infinite;
 }
 
 @media (prefers-reduced-motion: reduce) {
   .kpi-metric-enter,
+  .siem-halo-ring,
   .siem-pulse-critical,
   .siem-pulse-high,
   .siem-row-arrival-critical,
