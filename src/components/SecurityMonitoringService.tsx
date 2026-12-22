@@ -561,23 +561,23 @@ export default function SecurityMonitoringService({
 
       case 'latency':
         return (
-          <div className="bg-gradient-to-r from-zinc-50 via-purple-50/20 to-zinc-50 dark:from-zinc-900/80 dark:via-purple-950/20 dark:to-zinc-900/80 border border-purple-500/20 dark:border-purple-500/30 rounded-2xl p-4 shadow-xs">
+          <div className="bg-slate-50/90 dark:bg-slate-900/70 border border-slate-200 dark:border-slate-800 rounded-2xl p-4">
             <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-5">
               <div className="space-y-3 flex-1">
                 <div className="flex items-center gap-2">
-                  <Wifi size={18} className="text-purple-500" />
-                  <h4 className="text-sm font-bold text-zinc-900 dark:text-zinc-100">
+                  <Wifi size={18} className="text-blue-600 dark:text-blue-400" />
+                  <h4 className="text-sm font-bold text-slate-900 dark:text-slate-100">
                     Network Latency Threshold &amp; Real-Time Toast Trigger
                   </h4>
                 </div>
 
                 <div className="flex items-center gap-4 flex-wrap">
-                  <div className="flex items-baseline gap-2 bg-white dark:bg-zinc-800 px-4 py-2 rounded-xl border border-zinc-200 dark:border-zinc-700 shadow-xs">
-                    <span className="text-xs text-zinc-500 font-medium">RTT Latency:</span>
+                  <div className="flex items-baseline gap-2 bg-white dark:bg-slate-900 px-4 py-2 rounded-xl border border-slate-200 dark:border-slate-800">
+                    <span className="text-xs text-slate-500 font-medium">RTT Latency:</span>
                     <span
                       className={`text-xl font-extrabold font-mono tabular-nums ${
                         isCurrentLatencyExceeded
-                          ? 'text-red-500 animate-pulse'
+                          ? 'text-red-600 dark:text-red-400'
                           : 'text-emerald-600 dark:text-emerald-400'
                       }`}
                     >
@@ -585,30 +585,30 @@ export default function SecurityMonitoringService({
                     </span>
                   </div>
 
-                  <div className="flex items-center gap-2">
+                  <div className="flex items-center gap-3">
                     {isCurrentLatencyExceeded ? (
-                      <span className="px-3 py-1.5 rounded-xl text-xs font-bold bg-red-500/10 text-red-600 dark:text-red-400 border border-red-500/30 flex items-center gap-1.5">
-                        <AlertTriangle size={14} /> Threshold Exceeded!
+                      <span className="text-xs font-semibold text-red-600 dark:text-red-400 flex items-center gap-1.5">
+                        <AlertTriangle size={14} /> Threshold Exceeded
                       </span>
                     ) : (
-                      <span className="px-3 py-1.5 rounded-xl text-xs font-semibold bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 border border-emerald-500/20 flex items-center gap-1.5">
+                      <span className="text-xs font-semibold text-emerald-600 dark:text-emerald-400 flex items-center gap-1.5">
                         <CheckCircle2 size={14} /> Normal (Below Limit)
                       </span>
                     )}
-                    <span className="text-xs text-zinc-400 font-mono">
-                      Peak: {maxLatencyRecorded}ms
+                    <span className="text-xs text-slate-400 font-mono tabular-nums">
+                      · Peak {maxLatencyRecorded}ms
                     </span>
                   </div>
                 </div>
               </div>
 
-              <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-4 bg-white dark:bg-zinc-800/90 p-3.5 rounded-xl border border-zinc-200 dark:border-zinc-700/80 shadow-xs">
+              <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-4 bg-white dark:bg-slate-900/90 p-3.5 rounded-xl border border-slate-200 dark:border-slate-800">
                 <div className="space-y-1">
-                  <div className="flex items-center justify-between text-xs font-semibold text-zinc-700 dark:text-zinc-300">
+                  <div className="flex items-center justify-between text-xs font-semibold text-slate-700 dark:text-slate-300">
                     <label htmlFor="latency-slider" className="flex items-center gap-1">
-                      <Sliders size={13} className="text-purple-500" /> Latency Threshold:
+                      <Sliders size={13} className="text-blue-600 dark:text-blue-400" /> Latency Threshold:
                     </label>
-                    <span className="font-mono text-purple-600 dark:text-purple-400 font-bold">
+                    <span className="font-mono tabular-nums text-blue-600 dark:text-blue-400 font-bold">
                       {latencyThresholdMs} ms
                     </span>
                   </div>
@@ -620,23 +620,23 @@ export default function SecurityMonitoringService({
                     step="5"
                     value={latencyThresholdMs}
                     onChange={(e) => setLatencyThresholdMs(Number(e.target.value))}
-                    className="w-44 accent-purple-600 dark:accent-purple-500 cursor-pointer"
+                    className="w-44 accent-blue-600 dark:accent-blue-500 cursor-pointer"
                   />
-                  <div className="flex justify-between text-[10px] text-zinc-400 font-mono">
+                  <div className="flex justify-between text-[10px] text-slate-400 font-mono">
                     <span>10ms (Strict)</span>
                     <span>300ms (Relaxed)</span>
                   </div>
                 </div>
 
-                <div className="h-8 w-px bg-zinc-200 dark:bg-zinc-700 hidden sm:block"></div>
+                <div className="h-8 w-px bg-slate-200 dark:bg-slate-800 hidden sm:block"></div>
 
                 <div className="flex items-center gap-2 flex-wrap">
                   <button
                     onClick={() => setIsLatencyToastEnabled(!isLatencyToastEnabled)}
                     className={`px-3 py-2 rounded-xl text-xs font-bold transition-all flex items-center gap-1.5 border ${
                       isLatencyToastEnabled
-                        ? 'bg-purple-500/10 text-purple-600 dark:text-purple-300 border-purple-500/30'
-                        : 'bg-zinc-100 dark:bg-zinc-700 text-zinc-500 border-zinc-300 dark:border-zinc-600'
+                        ? 'bg-blue-500/10 text-blue-700 dark:text-blue-300 border-blue-500/30'
+                        : 'bg-slate-100 dark:bg-slate-800 text-slate-500 border-slate-200 dark:border-slate-700'
                     }`}
                   >
                     <Bell size={14} />
@@ -648,7 +648,7 @@ export default function SecurityMonitoringService({
                     className={`px-3 py-2 rounded-xl text-xs font-semibold transition-all border ${
                       isSimulatingHighLatency
                         ? 'bg-amber-500/20 text-amber-700 dark:text-amber-300 border-amber-500/40'
-                        : 'bg-zinc-100 dark:bg-zinc-700/60 text-zinc-600 dark:text-zinc-300 hover:bg-zinc-200 border-zinc-200 dark:border-zinc-600'
+                        : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 hover:bg-slate-200 dark:hover:bg-slate-700 border-slate-200 dark:border-slate-700'
                     }`}
                     title="Toggle artificial latency spike simulation"
                   >
@@ -657,7 +657,7 @@ export default function SecurityMonitoringService({
 
                   <button
                     onClick={triggerTestLatencyToast}
-                    className="px-3 py-2 bg-purple-600 hover:bg-purple-500 text-white rounded-xl text-xs font-bold transition-all shadow-xs flex items-center gap-1 shrink-0"
+                    className="px-3 py-2 bg-blue-600 hover:bg-blue-500 text-white rounded-xl text-xs font-bold transition-all flex items-center gap-1 shrink-0"
                   >
                     <Sparkles size={13} /> Test Toast
                   </button>
@@ -680,8 +680,8 @@ export default function SecurityMonitoringService({
                       onClick={() => setPortCategoryFilter(cat)}
                       className={`px-2.5 py-1 rounded-lg text-[11px] font-semibold transition-colors ${
                         portCategoryFilter === cat
-                          ? 'bg-purple-600 text-white'
-                          : 'bg-zinc-100 dark:bg-zinc-800 text-zinc-600 dark:text-zinc-400 hover:bg-zinc-200 dark:hover:bg-zinc-700'
+                          ? 'bg-blue-600 text-white'
+                          : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-400 hover:bg-slate-200 dark:hover:bg-slate-700'
                       }`}
                     >
                       {cat}
@@ -689,8 +689,8 @@ export default function SecurityMonitoringService({
                   )
                 )}
               </div>
-              <span className="text-[11px] font-mono text-emerald-500 flex items-center gap-1.5">
-                <span className="w-2 h-2 rounded-full bg-emerald-500 animate-ping" />
+              <span className="text-[11px] font-mono tabular-nums text-emerald-600 dark:text-emerald-400 flex items-center gap-1.5">
+                <span className="w-2 h-2 rounded-full bg-emerald-500" />
                 {ports.filter((p) => p.enabled).length}/{ports.length} Active Ports Polling
               </span>
             </div>
@@ -986,7 +986,7 @@ export default function SecurityMonitoringService({
                   type="button"
                   onClick={handleTriageAllPending}
                   disabled={isBatchTriaging}
-                  className="px-3 py-1.5 rounded-xl text-xs font-bold bg-purple-600 hover:bg-purple-500 disabled:opacity-60 text-white flex items-center gap-1.5 transition-colors shadow-xs"
+                  className="px-3 py-1.5 rounded-xl text-xs font-bold bg-blue-600 hover:bg-blue-500 disabled:opacity-60 text-white flex items-center gap-1.5 transition-colors"
                 >
                   {isBatchTriaging ? (
                     <Loader2 size={13} className="animate-spin" />
@@ -995,14 +995,14 @@ export default function SecurityMonitoringService({
                   )}
                   {pendingCount > 0
                     ? `Prioritize Pending (${pendingCount})`
-                    : 'Re-Prioritize Feed with Gemini AI'}
+                    : 'Re-Prioritize Feed with AI'}
                 </button>
               </div>
             </div>
 
             {/* Quick Threat Event Simulation Bar */}
-            <div className="flex flex-wrap items-center gap-2 bg-zinc-50 dark:bg-zinc-950 border border-zinc-200 dark:border-zinc-800 rounded-xl px-3.5 py-2.5">
-              <span className="text-[11px] font-semibold text-zinc-500 uppercase tracking-wider mr-1">
+            <div className="flex flex-wrap items-center gap-2 bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-xl px-3.5 py-2.5">
+              <span className="text-[11px] font-semibold text-slate-500 uppercase tracking-wider mr-1">
                 Simulate Incoming Event:
               </span>
               {QUICK_THREAT_SIMULATIONS.map((sim) => (
@@ -1010,7 +1010,7 @@ export default function SecurityMonitoringService({
                   key={sim.label}
                   type="button"
                   onClick={() => handleSimulateThreatEvent(sim)}
-                  className="text-xs px-2.5 py-1 rounded-lg bg-white dark:bg-zinc-900 hover:bg-purple-500/10 hover:text-purple-600 dark:hover:text-purple-400 border border-zinc-200 dark:border-zinc-800 text-zinc-700 dark:text-zinc-300 font-medium transition-colors"
+                  className="text-xs px-2.5 py-1 rounded-lg bg-white dark:bg-slate-900 hover:bg-blue-500/10 hover:text-blue-600 dark:hover:text-blue-400 border border-slate-200 dark:border-slate-800 text-slate-700 dark:text-slate-300 font-medium transition-colors"
                 >
                   + {sim.label}
                 </button>
@@ -1021,12 +1021,12 @@ export default function SecurityMonitoringService({
             {showIngestForm && (
               <form
                 onSubmit={handleIngestCustomEvent}
-                className="bg-zinc-50 dark:bg-zinc-950 border border-purple-500/30 rounded-2xl p-4 space-y-3"
+                className="bg-slate-50 dark:bg-slate-950 border border-blue-500/30 rounded-2xl p-4 space-y-3"
               >
                 <div className="flex items-center justify-between">
-                  <span className="text-xs font-bold text-zinc-800 dark:text-zinc-200 flex items-center gap-1.5">
-                    <Terminal size={14} className="text-purple-500" />
-                    Ingest Raw Firewall / IDS / Auth Event for Gemini AI Triage
+                  <span className="text-xs font-bold text-slate-800 dark:text-slate-200 flex items-center gap-1.5">
+                    <Terminal size={14} className="text-blue-600 dark:text-blue-400" />
+                    Ingest Raw Firewall / IDS / Auth Event for AI Triage
                   </span>
                 </div>
                 <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
@@ -1035,21 +1035,21 @@ export default function SecurityMonitoringService({
                     value={ingestSourceIp}
                     onChange={(e) => setIngestSourceIp(e.target.value)}
                     placeholder="Source IP (e.g. 198.51.100.99)"
-                    className="bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 rounded-xl px-3 py-2 text-xs font-mono focus:outline-none focus:border-purple-500"
+                    className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl px-3 py-2 text-xs font-mono focus:outline-none focus:border-blue-500"
                   />
                   <input
                     type="number"
                     value={ingestPort}
                     onChange={(e) => setIngestPort(e.target.value)}
                     placeholder="Target Port (e.g. 443)"
-                    className="bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 rounded-xl px-3 py-2 text-xs font-mono focus:outline-none focus:border-purple-500"
+                    className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl px-3 py-2 text-xs font-mono focus:outline-none focus:border-blue-500"
                   />
                   <input
                     type="text"
                     value={ingestService}
                     onChange={(e) => setIngestService(e.target.value)}
                     placeholder="Service (e.g. HTTPS, SSH, MySQL)"
-                    className="bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 rounded-xl px-3 py-2 text-xs font-mono focus:outline-none focus:border-purple-500"
+                    className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl px-3 py-2 text-xs font-mono focus:outline-none focus:border-blue-500"
                   />
                 </div>
                 <input
@@ -1057,7 +1057,7 @@ export default function SecurityMonitoringService({
                   value={ingestSignature}
                   onChange={(e) => setIngestSignature(e.target.value)}
                   placeholder="Event Signature / Title (e.g., Repeated SQL Injection Payload on /api/users)"
-                  className="w-full bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 rounded-xl px-3 py-2 text-xs focus:outline-none focus:border-purple-500"
+                  className="w-full bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl px-3 py-2 text-xs focus:outline-none focus:border-blue-500"
                 />
                 <div className="flex flex-col sm:flex-row gap-2">
                   <input
@@ -1065,11 +1065,11 @@ export default function SecurityMonitoringService({
                     value={ingestDetails}
                     onChange={(e) => setIngestDetails(e.target.value)}
                     placeholder="Raw log line or event telemetry details..."
-                    className="flex-1 bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 rounded-xl px-3 py-2 text-xs font-mono focus:outline-none focus:border-purple-500"
+                    className="flex-1 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl px-3 py-2 text-xs font-mono focus:outline-none focus:border-blue-500"
                   />
                   <button
                     type="submit"
-                    className="px-4 py-2 bg-purple-600 hover:bg-purple-500 text-white rounded-xl text-xs font-bold flex items-center justify-center gap-1.5 shrink-0"
+                    className="px-4 py-2 bg-blue-600 hover:bg-blue-500 text-white rounded-xl text-xs font-bold flex items-center justify-center gap-1.5 shrink-0"
                   >
                     <Send size={13} /> Analyze &amp; Add to Feed
                   </button>
@@ -1117,8 +1117,8 @@ export default function SecurityMonitoringService({
                     onClick={() => setSelectedSeverity(sev)}
                     className={`px-2.5 py-1 rounded-lg font-semibold transition-colors ${
                       selectedSeverity === sev
-                        ? 'bg-purple-600 text-white'
-                        : 'bg-zinc-100 dark:bg-zinc-800 text-zinc-600 dark:text-zinc-400 hover:bg-zinc-200 dark:hover:bg-zinc-700'
+                        ? 'bg-blue-600 text-white'
+                        : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-400 hover:bg-slate-200 dark:hover:bg-slate-700'
                     }`}
                   >
                     {sev}
@@ -1133,7 +1133,7 @@ export default function SecurityMonitoringService({
                   className={`px-2.5 py-1 rounded-lg font-semibold border flex items-center gap-1 transition-colors ${
                     scopeOnlyAlerts
                       ? 'bg-emerald-600 text-white border-emerald-500'
-                      : 'bg-zinc-100 dark:bg-zinc-800 border-zinc-200 dark:border-zinc-700 text-zinc-700 dark:text-zinc-300'
+                      : 'bg-slate-100 dark:bg-slate-800 border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-300'
                   }`}
                   title="Filter alerts matching your active configured CIDRs or monitored ports"
                 >
@@ -1144,7 +1144,7 @@ export default function SecurityMonitoringService({
                 <select
                   value={selectedCategory}
                   onChange={(e) => setSelectedCategory(e.target.value)}
-                  className="bg-zinc-100 dark:bg-zinc-800 border border-zinc-200 dark:border-zinc-700 rounded-lg px-2.5 py-1 text-xs text-zinc-700 dark:text-zinc-300 focus:outline-none focus:border-purple-500"
+                  className="bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg px-2.5 py-1 text-xs text-slate-700 dark:text-slate-300 focus:outline-none focus:border-blue-500"
                 >
                   <option value="ALL">All Categories</option>
                   {availableCategories.map((cat) => (
@@ -1157,9 +1157,9 @@ export default function SecurityMonitoringService({
                 <button
                   type="button"
                   onClick={() => setSortBy((prev) => (prev === 'priority' ? 'latest' : 'priority'))}
-                  className="px-2.5 py-1 rounded-lg bg-zinc-100 dark:bg-zinc-800 border border-zinc-200 dark:border-zinc-700 text-zinc-700 dark:text-zinc-300 font-semibold flex items-center gap-1.5 hover:bg-zinc-200 dark:hover:bg-zinc-700 transition-colors"
+                  className="px-2.5 py-1 rounded-lg bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-300 font-semibold flex items-center gap-1.5 hover:bg-slate-200 dark:hover:bg-slate-700 transition-colors"
                 >
-                  <ArrowUpDown size={12} className="text-purple-500" />
+                  <ArrowUpDown size={12} className="text-blue-600 dark:text-blue-400" />
                   Sort: {sortBy === 'priority' ? 'AI Priority (High-Low)' : 'Most Recent'}
                 </button>
               </div>
@@ -1196,45 +1196,46 @@ export default function SecurityMonitoringService({
                             {alert.priorityRank} · {alert.priorityScore}/100
                           </span>
 
-                          <span className="px-2 py-0.5 rounded-md bg-purple-500/15 text-purple-700 dark:text-purple-300 border border-purple-500/25 text-[10px] font-semibold">
+                          <span className="px-2 py-0.5 rounded-md bg-blue-500/10 text-blue-700 dark:text-blue-300 border border-blue-500/25 text-[10px] font-semibold">
                             {alert.category}
                           </span>
 
                           {alert.mitreTactic && (
-                            <span className="px-2 py-0.5 rounded-md bg-zinc-200/80 dark:bg-zinc-800 text-zinc-700 dark:text-zinc-300 text-[10px] font-mono">
+                            <span className="px-2 py-0.5 rounded-md bg-slate-200/80 dark:bg-slate-800 text-slate-700 dark:text-slate-300 text-[10px] font-mono">
                               {alert.mitreTactic}
                             </span>
                           )}
 
                           {alert.triageStatus === 'triaging' && (
-                            <span className="px-2 py-0.5 rounded-md bg-purple-600 text-white text-[10px] font-bold flex items-center gap-1">
-                              <Loader2 size={10} className="animate-spin" /> Gemini Triaging...
+                            <span className="px-2 py-0.5 rounded-md bg-blue-600 text-white text-[10px] font-bold flex items-center gap-1">
+                              <Loader2 size={10} className="animate-spin" /> AI Triaging...
                             </span>
                           )}
                         </div>
 
-                        <div className="flex items-center gap-2 text-[11px] font-mono text-zinc-500 dark:text-zinc-400">
-                          <span className="px-1.5 py-0.5 rounded bg-zinc-200/70 dark:bg-zinc-800 text-zinc-700 dark:text-zinc-300">
-                            Port {alert.port} ({alert.service})
+                        <div className="flex items-center gap-2 text-[11px] font-mono tabular-nums text-slate-500 dark:text-slate-400">
+                          <span className="text-slate-700 dark:text-slate-300 font-semibold">
+                            Port {alert.port}/{alert.service}
                           </span>
+                          <span>·</span>
                           <span>{alert.sourceIp}</span>
-                          <span>•</span>
+                          <span>·</span>
                           <span>{alert.timestamp}</span>
                         </div>
                       </div>
 
                       <div>
-                        <div className="font-bold text-sm text-zinc-900 dark:text-zinc-100">
+                        <div className="font-bold text-sm text-slate-900 dark:text-slate-100">
                           {alert.signature}
                         </div>
-                        <p className="text-xs text-zinc-600 dark:text-zinc-300 leading-relaxed mt-0.5">
+                        <p className="text-xs text-slate-600 dark:text-slate-300 leading-relaxed mt-0.5">
                           {alert.details}
                         </p>
                         {alert.aiRationale && (
-                          <div className="mt-2 p-2.5 rounded-xl bg-white/70 dark:bg-zinc-950/60 border border-purple-500/20 text-xs text-zinc-700 dark:text-zinc-300 flex items-start gap-2">
-                            <Sparkles size={14} className="text-purple-500 shrink-0 mt-0.5" />
+                          <div className="mt-2 p-2.5 rounded-xl bg-white/80 dark:bg-slate-950/60 border border-blue-500/20 text-xs text-slate-700 dark:text-slate-300 flex items-start gap-2">
+                            <Sparkles size={14} className="text-blue-600 dark:text-blue-400 shrink-0 mt-0.5" />
                             <div>
-                              <span className="font-semibold text-purple-700 dark:text-purple-400">
+                              <span className="font-semibold text-blue-700 dark:text-blue-400">
                                 AI Assessment:{' '}
                               </span>
                               {alert.aiRationale}
@@ -1332,7 +1333,7 @@ export default function SecurityMonitoringService({
                             type="button"
                             onClick={() => triageAlertsWithGemini([alert], true)}
                             disabled={alert.triageStatus === 'triaging'}
-                            className="px-2.5 py-1 bg-purple-500/10 hover:bg-purple-500/20 text-purple-700 dark:text-purple-300 border border-purple-500/25 rounded-lg text-[10px] font-bold transition-colors flex items-center gap-1 disabled:opacity-50"
+                            className="px-2.5 py-1 bg-blue-500/10 hover:bg-blue-500/20 text-blue-700 dark:text-blue-300 border border-blue-500/25 rounded-lg text-[10px] font-bold transition-colors flex items-center gap-1 disabled:opacity-50"
                           >
                             <Sparkles size={11} />
                             {alert.triageStatus === 'triaged' ? 'Re-Analyze AI' : 'AI Triage'}
@@ -1372,36 +1373,37 @@ export default function SecurityMonitoringService({
 
   return (
     <div
-      className={`bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 rounded-3xl ${
+      className={`bg-white dark:bg-slate-900/90 border border-slate-200 dark:border-slate-800 rounded-2xl ${
         isCompact ? 'p-4 space-y-4' : 'p-6 space-y-6'
-      } shadow-sm`}
+      } shadow-xs`}
     >
       {/* Header */}
-      <div className="flex flex-col md:flex-row md:items-center justify-between gap-4 border-b border-zinc-200 dark:border-zinc-800 pb-5">
+      <div className="flex flex-col md:flex-row md:items-center justify-between gap-4 border-b border-slate-200 dark:border-slate-800 pb-5">
         <div>
-          <div className="flex items-center gap-2 mb-1.5 flex-wrap">
-            <span className="px-2.5 py-0.5 rounded-full text-xs font-bold bg-purple-500/10 text-purple-600 dark:text-purple-400 border border-purple-500/20 flex items-center gap-1">
-              <Radio
-                size={13}
-                className={isSseConnected ? 'animate-pulse text-emerald-500' : 'text-purple-500'}
-              />
-              {isSseConnected ? 'Live SSE Stream Connected' : 'Telemetry Monitor'}
+          <div className="flex items-center gap-2 mb-1.5 flex-wrap text-xs font-mono tabular-nums text-slate-500 dark:text-slate-400">
+            <span className="inline-flex items-center gap-1.5 font-sans font-semibold text-emerald-600 dark:text-emerald-400">
+              <Radio size={13} className={isSseConnected ? 'text-emerald-500' : 'text-slate-400'} />
+              {isSseConnected ? 'SSE Stream Connected' : 'Telemetry Standby'}
             </span>
-            <span className="px-2.5 py-0.5 rounded-full text-xs font-semibold bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 border border-emerald-500/20 flex items-center gap-1">
-              <Sparkles size={12} className="text-emerald-500" /> Gemini AI Triage Engine
+            <span className="text-slate-300 dark:text-slate-700">·</span>
+            <span>
+              {monitoredAsns.filter((a) => a.enabled).length} ASNs
             </span>
-            <span className="px-2.5 py-0.5 rounded-full text-xs font-mono font-semibold bg-cyan-500/10 text-cyan-600 dark:text-cyan-400 border border-cyan-500/20">
-              {monitoredAsns.filter((a) => a.enabled).length} ASNs ·{' '}
-              {monitoredCidrs.filter((c) => c.enabled).length} CIDRs ·{' '}
+            <span className="text-slate-300 dark:text-slate-700">·</span>
+            <span>
+              {monitoredCidrs.filter((c) => c.enabled).length} CIDRs
+            </span>
+            <span className="text-slate-300 dark:text-slate-700">·</span>
+            <span>
               {ports.filter((p) => p.enabled).length} Ports
             </span>
           </div>
-          <h3 className="text-xl font-bold text-zinc-900 dark:text-zinc-100 flex items-center gap-2">
-            <Activity className="text-purple-500" size={24} />
+          <h3 className="text-xl font-bold tracking-tight text-slate-900 dark:text-slate-100 flex items-center gap-2">
+            <Activity className="text-blue-600 dark:text-blue-400" size={22} />
             Security Monitoring &amp; Active Scope Console
           </h3>
-          <p className="text-xs text-zinc-500 dark:text-zinc-400 mt-1 max-w-2xl leading-relaxed">
-            Configure target ASNs, CIDR blocks, and service ports for real-time TCP scanning and continuous monitoring. Drag or toggle modules to customize your workspace.
+          <p className="text-xs text-slate-500 dark:text-slate-400 mt-1 max-w-2xl leading-relaxed">
+            Configure target ASNs, CIDR blocks, and service ports for real-time TCP scanning, attack surface drift detection, and forensic timeline auditing.
           </p>
         </div>
 
@@ -1433,15 +1435,15 @@ export default function SecurityMonitoringService({
             data-testid="open-secmon-customizer-btn"
             className={`px-3.5 py-2 rounded-xl font-bold text-xs flex items-center gap-1.5 transition-colors border ${
               isCustomizerOpen
-                ? 'bg-purple-600 text-white border-purple-500'
-                : 'bg-zinc-100 dark:bg-zinc-800 hover:bg-zinc-200 dark:hover:bg-zinc-700 text-zinc-800 dark:text-zinc-200 border-zinc-200 dark:border-zinc-700'
+                ? 'bg-blue-600 text-white border-blue-500'
+                : 'bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-800 dark:text-slate-200 border-slate-200 dark:border-slate-700'
             }`}
           >
             <Sliders size={14} />
             Customize UI
             {uiConfig.hiddenPanels.length > 0 && (
-              <span className="px-1.5 py-0.2 rounded-full bg-purple-500/20 text-[10px]">
-                {uiConfig.hiddenPanels.length} hidden
+              <span className="font-mono text-[10px] opacity-80">
+                ({uiConfig.hiddenPanels.length} hidden)
               </span>
             )}
           </button>
@@ -1449,7 +1451,7 @@ export default function SecurityMonitoringService({
           {notifPermission !== 'granted' && (
             <button
               onClick={requestNotificationPermission}
-              className="px-3.5 py-2 rounded-xl font-bold text-xs bg-amber-500/10 hover:bg-amber-500/20 text-amber-600 dark:text-amber-400 border border-amber-500/30 flex items-center gap-1.5 transition-colors"
+              className="px-3.5 py-2 rounded-xl font-bold text-xs bg-amber-500/10 hover:bg-amber-500/20 text-amber-700 dark:text-amber-400 border border-amber-500/30 flex items-center gap-1.5 transition-colors"
             >
               <BellRing size={14} />
               Enable Web Notifications
@@ -1460,10 +1462,10 @@ export default function SecurityMonitoringService({
             onClick={() => setAutoAiTriage((prev) => !prev)}
             className={`px-3.5 py-2 rounded-xl font-bold text-xs flex items-center gap-1.5 transition-colors border ${
               autoAiTriage
-                ? 'bg-purple-500/10 text-purple-600 dark:text-purple-400 border-purple-500/30'
-                : 'bg-zinc-100 dark:bg-zinc-800 text-zinc-500 border-zinc-200 dark:border-zinc-700'
+                ? 'bg-blue-500/10 text-blue-700 dark:text-blue-400 border-blue-500/30'
+                : 'bg-slate-100 dark:bg-slate-800 text-slate-500 border-slate-200 dark:border-slate-700'
             }`}
-            title="Toggle automatic Gemini AI triage for incoming alerts"
+            title="Toggle automatic AI triage for incoming alerts"
           >
             <Sparkles size={14} />
             {autoAiTriage ? 'Auto-Triage: ON' : 'Auto-Triage: OFF'}
@@ -1471,10 +1473,10 @@ export default function SecurityMonitoringService({
 
           <button
             onClick={() => setIsMonitoring(!isMonitoring)}
-            className={`px-4 py-2 rounded-xl font-bold text-xs flex items-center gap-1.5 transition-colors border shadow-sm ${
+            className={`px-4 py-2 rounded-xl font-bold text-xs flex items-center gap-1.5 transition-colors border ${
               isMonitoring
-                ? 'bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 border-emerald-500/30'
-                : 'bg-zinc-100 dark:bg-zinc-800 text-zinc-700 dark:text-zinc-300 border-zinc-200 dark:border-zinc-700'
+                ? 'bg-emerald-500/10 text-emerald-700 dark:text-emerald-400 border-emerald-500/30'
+                : 'bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 border-slate-200 dark:border-slate-700'
             }`}
           >
             {isMonitoring ? <Pause size={14} /> : <Play size={14} />}
@@ -1491,17 +1493,17 @@ export default function SecurityMonitoringService({
 
       {/* Dynamic Customizable Panels Container */}
       {visiblePanels.length === 0 ? (
-        <div className="p-8 text-center rounded-2xl border border-dashed border-zinc-300 dark:border-zinc-700 space-y-3">
-          <div className="text-sm font-bold text-zinc-800 dark:text-zinc-200">
+        <div className="p-8 text-center rounded-2xl border border-dashed border-slate-300 dark:border-slate-700 space-y-3">
+          <div className="text-sm font-bold text-slate-800 dark:text-slate-200">
             All Monitoring Modules Are Hidden
           </div>
-          <p className="text-xs text-zinc-500">
+          <p className="text-xs text-slate-500">
             Open Customize UI or restore the default workspace layout to display your monitoring panels.
           </p>
           <button
             type="button"
             onClick={resetUiConfig}
-            className="px-4 py-2 bg-purple-600 hover:bg-purple-500 text-white rounded-xl text-xs font-bold"
+            className="px-4 py-2 bg-blue-600 hover:bg-blue-500 text-white rounded-xl text-xs font-bold"
           >
             Restore Default Layout
           </button>
@@ -1567,13 +1569,13 @@ export default function SecurityMonitoringService({
                   fullWidthInSplit ? 'xl:col-span-2' : ''
                 } ${
                   isDragging
-                    ? 'opacity-50 ring-2 ring-purple-500 border-purple-500'
+                    ? 'opacity-50 ring-2 ring-blue-500 border-blue-500'
                     : dropPos === 'before'
-                    ? 'border-t-4 border-t-purple-500 border-zinc-200 dark:border-zinc-800'
+                    ? 'border-t-4 border-t-blue-500 border-slate-200 dark:border-slate-800'
                     : dropPos === 'after'
-                    ? 'border-b-4 border-b-purple-500 border-zinc-200 dark:border-zinc-800'
-                    : 'border-zinc-200/80 dark:border-zinc-800/90'
-                } bg-white dark:bg-zinc-900/60 overflow-hidden`}
+                    ? 'border-b-4 border-b-blue-500 border-slate-200 dark:border-slate-800'
+                    : 'border-slate-200/90 dark:border-slate-800'
+                } bg-white dark:bg-slate-900/70 overflow-hidden`}
               >
                 {/* Draggable Panel Control Header */}
                 <div
@@ -1587,11 +1589,11 @@ export default function SecurityMonitoringService({
                     setDraggedPanelId(null);
                     setDropTargetPanel(null);
                   }}
-                  className="flex items-center justify-between gap-2 px-4 py-2.5 bg-zinc-50/90 dark:bg-zinc-950/70 border-b border-zinc-200/80 dark:border-zinc-800 cursor-grab active:cursor-grabbing select-none"
+                  className="flex items-center justify-between gap-2 px-4 py-2.5 bg-slate-50/90 dark:bg-slate-950/70 border-b border-slate-200/90 dark:border-slate-800 cursor-grab active:cursor-grabbing select-none"
                 >
                   <div className="flex items-center gap-2 min-w-0">
-                    <GripVertical size={14} className="text-zinc-400 shrink-0" />
-                    <span className="text-xs font-bold uppercase tracking-wider text-zinc-700 dark:text-zinc-300 truncate">
+                    <GripVertical size={14} className="text-slate-400 shrink-0" />
+                    <span className="text-xs font-bold uppercase tracking-wider text-slate-700 dark:text-slate-300 truncate">
                       {meta.label}
                     </span>
                   </div>
@@ -1604,7 +1606,7 @@ export default function SecurityMonitoringService({
                       type="button"
                       onClick={() => movePanelStep(panelId, -1)}
                       disabled={idx === 0}
-                      className="p-1 rounded-lg text-zinc-400 hover:text-purple-500 hover:bg-zinc-200/60 dark:hover:bg-zinc-800 disabled:opacity-25"
+                      className="p-1 rounded-lg text-slate-400 hover:text-blue-600 dark:hover:text-blue-400 hover:bg-slate-200/60 dark:hover:bg-slate-800 disabled:opacity-25"
                       title="Move module up"
                     >
                       <ArrowUp size={13} />
@@ -1613,7 +1615,7 @@ export default function SecurityMonitoringService({
                       type="button"
                       onClick={() => movePanelStep(panelId, 1)}
                       disabled={idx === visiblePanels.length - 1}
-                      className="p-1 rounded-lg text-zinc-400 hover:text-purple-500 hover:bg-zinc-200/60 dark:hover:bg-zinc-800 disabled:opacity-25"
+                      className="p-1 rounded-lg text-slate-400 hover:text-blue-600 dark:hover:text-blue-400 hover:bg-slate-200/60 dark:hover:bg-slate-800 disabled:opacity-25"
                       title="Move module down"
                     >
                       <ArrowDown size={13} />
@@ -1621,7 +1623,7 @@ export default function SecurityMonitoringService({
                     <button
                       type="button"
                       onClick={() => toggleCollapsePanel(panelId)}
-                      className="p-1 rounded-lg text-zinc-400 hover:text-zinc-700 dark:hover:text-zinc-200 hover:bg-zinc-200/60 dark:hover:bg-zinc-800"
+                      className="p-1 rounded-lg text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 hover:bg-slate-200/60 dark:hover:bg-slate-800"
                       title={isCollapsed ? 'Expand module' : 'Collapse module'}
                     >
                       {isCollapsed ? <ChevronDown size={13} /> : <ChevronUp size={13} />}
@@ -1629,7 +1631,7 @@ export default function SecurityMonitoringService({
                     <button
                       type="button"
                       onClick={() => togglePanelVisibility(panelId)}
-                      className="p-1 rounded-lg text-zinc-400 hover:text-red-500 hover:bg-red-500/10"
+                      className="p-1 rounded-lg text-slate-400 hover:text-red-500 hover:bg-red-500/10"
                       title="Hide module (re-enable via Customize UI)"
                     >
                       <EyeOff size={13} />

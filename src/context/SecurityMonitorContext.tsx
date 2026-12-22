@@ -8,7 +8,12 @@ import React, {
   useMemo,
 } from 'react';
 import { getApiUrl } from '../utils/api';
-import { saveThreatLog } from '../utils/scanStorageIndexedDb';
+import {
+  saveThreatLog,
+  bulkAcknowledgeThreatLogs,
+  getAllThreatLogs,
+  type ThreatLogEntry,
+} from '../utils/scanStorageIndexedDb';
 import { useToast } from '../components/Toast';
 import {
   DEFAULT_ASNS,
@@ -426,6 +431,26 @@ export function SecurityMonitorProvider({
     localStorage.setItem('secmon_active', String(isMonitoring));
   }, [isMonitoring]);
 
+  // Hydrate persisted alert acknowledgments from IndexedDB on mount
+  useEffect(() => {
+    let cancelled = false;
+    getAllThreatLogs()
+      .then((logs) => {
+        if (cancelled || !Array.isArray(logs) || logs.length === 0) return;
+        const ackedIds = new Set(logs.filter((l) => l.acknowledged).map((l) => l.id));
+        if (ackedIds.size === 0) return;
+        setAlerts((prev) =>
+          prev.map((a) => (ackedIds.has(a.id) ? { ...a, acknowledged: true } : a))
+        );
+      })
+      .catch(() => {
+        // Ignore IndexedDB unavailability
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
   // Fetch security events that occurred on the server while the user was away
   useEffect(() => {
     let cancelled = false;
@@ -637,6 +662,7 @@ export function SecurityMonitorProvider({
             saveThreatLog({
               id: updated.id,
               timestamp: updated.timestamp,
+              createdAtMs: updated.createdAtMs,
               port: updated.port,
               service: updated.service,
               severity: updated.severity,
@@ -647,6 +673,7 @@ export function SecurityMonitorProvider({
               category: updated.category,
               priorityScore: updated.priorityScore,
               mitigationSteps: updated.immediateMitigations.map((m) => m.step),
+              acknowledged: updated.acknowledged,
             }).catch((err) => console.error('IndexedDB threat save error:', err));
 
             if (updated.severity === 'Critical' || updated.severity === 'High') {
@@ -764,6 +791,7 @@ export function SecurityMonitorProvider({
         saveThreatLog({
           id: incomingAlert.id,
           timestamp: incomingAlert.timestamp,
+          createdAtMs: incomingAlert.createdAtMs,
           port: incomingAlert.port,
           service: incomingAlert.service,
           severity: incomingAlert.severity,
@@ -773,6 +801,7 @@ export function SecurityMonitorProvider({
           actionTaken: incomingAlert.actionTaken,
           category: incomingAlert.category,
           priorityScore: incomingAlert.priorityScore,
+          acknowledged: incomingAlert.acknowledged,
         }).catch((err) => console.error('IndexedDB threat save error:', err));
 
         setAlerts((prev) => [incomingAlert, ...prev.slice(0, 49)]);
@@ -856,6 +885,7 @@ export function SecurityMonitorProvider({
           saveThreatLog({
             id: latencyAlert.id,
             timestamp: latencyAlert.timestamp,
+            createdAtMs: latencyAlert.createdAtMs,
             port: latencyAlert.port,
             service: latencyAlert.service,
             severity: latencyAlert.severity,
@@ -863,6 +893,9 @@ export function SecurityMonitorProvider({
             signature: latencyAlert.signature,
             details: latencyAlert.details,
             actionTaken: latencyAlert.actionTaken,
+            category: latencyAlert.category,
+            priorityScore: latencyAlert.priorityScore,
+            acknowledged: latencyAlert.acknowledged,
           }).catch((err) => console.error('IndexedDB threat save error:', err));
 
           setAlerts((prev) => [latencyAlert, ...prev.slice(0, 49)]);
@@ -1456,12 +1489,66 @@ export function SecurityMonitorProvider({
     [acknowledgedFeedIdSet]
   );
 
-  const acknowledgeAlert = useCallback((alertId: string) => {
-    setAlerts((prev) => prev.map((a) => (a.id === alertId ? { ...a, acknowledged: true } : a)));
-  }, []);
+  const toThreatLogEntry = useCallback(
+    (alert: SecurityAlert, existing?: ThreatLogEntry): ThreatLogEntry => ({
+      ...(existing || {}),
+      id: alert.id,
+      timestamp: alert.timestamp,
+      createdAtMs: alert.createdAtMs,
+      port: alert.port,
+      service: alert.service,
+      severity: alert.severity,
+      sourceIp: alert.sourceIp,
+      signature: alert.signature,
+      details: alert.details,
+      actionTaken: alert.actionTaken,
+      category: alert.category,
+      priorityScore: alert.priorityScore,
+      mitigationSteps:
+        alert.immediateMitigations.length > 0
+          ? alert.immediateMitigations.map((m) => m.step)
+          : existing?.mitigationSteps,
+      acknowledged: true,
+      acknowledgedAt: existing?.acknowledgedAt || new Date().toISOString(),
+    }),
+    []
+  );
+
+  const acknowledgeAlert = useCallback(
+    (alertId: string) => {
+      let matchedAlert: SecurityAlert | undefined;
+      setAlerts((prev) =>
+        prev.map((a) => {
+          if (a.id === alertId) {
+            matchedAlert = a;
+            return { ...a, acknowledged: true };
+          }
+          return a;
+        })
+      );
+
+      getAllThreatLogs()
+        .then((existingLogs) => {
+          const existing = existingLogs.find((item) => item.id === alertId);
+          if (existing) {
+            return bulkAcknowledgeThreatLogs([existing]);
+          }
+          if (matchedAlert) {
+            return bulkAcknowledgeThreatLogs([toThreatLogEntry(matchedAlert)]);
+          }
+          return [];
+        })
+        .catch((err) => console.error('IndexedDB acknowledge persist error:', err));
+    },
+    [toThreatLogEntry]
+  );
 
   const acknowledgeAllAlerts = useCallback(() => {
-    setAlerts((prev) => prev.map((a) => ({ ...a, acknowledged: true })));
+    let snapshot: SecurityAlert[] = [];
+    setAlerts((prev) => {
+      snapshot = prev;
+      return prev.map((a) => ({ ...a, acknowledged: true }));
+    });
     setAcknowledgedFeedIds((prev) => {
       const merged = new Set(prev);
       for (const item of liveFeedThreats) {
@@ -1469,7 +1556,32 @@ export function SecurityMonitorProvider({
       }
       return Array.from(merged).slice(-200);
     });
-  }, [liveFeedThreats]);
+
+    getAllThreatLogs()
+      .then((existingLogs) => {
+        const existingById = new Map(existingLogs.map((item) => [item.id, item]));
+        const toAck: ThreatLogEntry[] = [];
+        const seen = new Set<string>();
+
+        for (const entry of existingLogs) {
+          if (!entry.acknowledged) {
+            toAck.push(entry);
+            seen.add(entry.id);
+          }
+        }
+        for (const alert of snapshot) {
+          if (!seen.has(alert.id) && !existingById.get(alert.id)?.acknowledged) {
+            toAck.push(toThreatLogEntry(alert, existingById.get(alert.id)));
+            seen.add(alert.id);
+          }
+        }
+        if (toAck.length > 0) {
+          return bulkAcknowledgeThreatLogs(toAck);
+        }
+        return [];
+      })
+      .catch((err) => console.error('IndexedDB bulk acknowledge persist error:', err));
+  }, [liveFeedThreats, toThreatLogEntry]);
 
   const clearAcknowledgedAlerts = useCallback(() => {
     setAlerts((prev) => prev.filter((a) => !a.acknowledged));

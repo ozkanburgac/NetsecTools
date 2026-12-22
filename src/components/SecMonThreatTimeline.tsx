@@ -263,7 +263,18 @@ export default function SecMonThreatTimeline({
   const [statusFilter, setStatusFilter] = useState<'all' | 'unack' | 'ack'>('all');
   const [timeWindow, setTimeWindow] = useState<TimeWindowPreset>('all');
   const [sortOrder, setSortOrder] = useState<'desc' | 'asc'>('desc');
-  const [useUtc, setUseUtc] = useState<boolean>(true);
+  const [useUtc, setUseUtc] = useState<boolean>(() => {
+    try {
+      const raw = localStorage.getItem('netsec_corporate_profile_v1');
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        if (typeof parsed?.utcClock === 'boolean') return parsed.utcClock;
+      }
+    } catch {
+      // fallback to UTC default
+    }
+    return true;
+  });
   const [pinnedEntityIp, setPinnedEntityIp] = useState<string | null>(null);
   const [selectedBucketRange, setSelectedBucketRange] = useState<{
     startMs: number;
@@ -304,7 +315,23 @@ export default function SecMonThreatTimeline({
   useEffect(() => {
     loadForensicSources(false);
     const timer = setInterval(() => loadForensicSources(true), 20000);
-    return () => clearInterval(timer);
+
+    let es: EventSource | null = null;
+    try {
+      es = new EventSource(getApiUrl('/api/secmon/targets/stream'));
+      const onLiveUpdate = () => {
+        void loadForensicSources(true);
+      };
+      es.addEventListener('target_drift_detected', onLiveUpdate);
+      es.addEventListener('target_scan_complete', onLiveUpdate);
+    } catch {
+      // Fallback to 20s polling if EventSource unavailable
+    }
+
+    return () => {
+      clearInterval(timer);
+      if (es) es.close();
+    };
   }, [loadForensicSources]);
 
   // Build unified normalized chronological event ledger
