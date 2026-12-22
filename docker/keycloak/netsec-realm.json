@@ -1,0 +1,50 @@
+{
+  "realm": "netsec-enterprise",
+  "displayName": "NetSec Hybrid Pentest & SIEM SSO",
+  "enabled": true,
+  "sslRequired": "external",
+  "registrationAllowed": false,
+  "loginWithEmailAllowed": true,
+  "duplicateEmailsAllowed": false,
+  "resetPasswordAllowed": true,
+  "bruteForceProtected": true,
+  "roles": {
+    "realm": [
+      {
+        "name": "admin",
+        "description": "Enterprise Security Administrator — full guardrails, kill-switch, and RBAC control"
+      },
+      {
+        "name": "analyst",
+        "description": "SOC Analyst & Purple-Team Operator — BAS drills, SIEM rules, SOAR actions, pentest findings"
+      },
+      {
+        "name": "viewer",
+        "description": "Read-only Executive / Auditor — dashboards, compliance posture, client portal reports"
+      }
+    ]
+  },
+  "clients": [
+    {
+      "clientId": "netsec-web-console",
+      "name": "NetSec Hybrid Security Console",
+      "enabled": true,
+      "protocol": "openid-connect",
+      "publicClient": true,
+      "standardFlowEnabled": true,
+      "directAccessGrantsEnabled": false,
+      "implicitFlowEnabled": false,
+      "attributes": {
+        "pkce.code.challenge.method": "S256"
+      },
+      "redirectUris": [
+        "https://localhost/*",
+        "http://localhost:3000/*"
+      ],
+      "webOrigins": [
+        "https://localhost",
+        "http://localhost:3000"
+      ]
+    }
+  ]
+}

@@ -6,30 +6,103 @@ services:
     container_name: netsec-siem
     restart: unless-stopped
     ports:
-      # NetSec Dashboard & REST / SSE API
+      # NetSec Hybrid Pentest & SIEM Dashboard / REST / SSE API
       - "3000:3000"
       # Standard On-Premise Syslog (RFC 3164 / RFC 5424) -> non-root container port 1514
       - "514:1514/udp"
       - "514:1514/tcp"
+      # Encrypted Syslog over TLS 1.3 (RFC 5425)
+      - "6514:6514/tcp"
     environment:
       NODE_ENV: production
       PORT: "3000"
       SYSLOG_BIND_HOST: "0.0.0.0"
       SYSLOG_UDP_PORT: "1514"
       SYSLOG_TCP_PORT: "1514"
+      SYSLOG_TLS_PORT: "${SYSLOG_TLS_PORT:-6514}"
+      SYSLOG_TLS_CERT_PATH: "${SYSLOG_TLS_CERT_PATH:-}"
+      SYSLOG_TLS_KEY_PATH: "${SYSLOG_TLS_KEY_PATH:-}"
+      SYSLOG_TLS_CA_PATH: "${SYSLOG_TLS_CA_PATH:-}"
       # Optional: Require Bearer token on HTTP batch ingestion (/api/siem/syslog/ingest)
       SYSLOG_INGEST_TOKEN: "${SYSLOG_INGEST_TOKEN:-}"
+      # On-Premise Keycloak OIDC / SSO Configuration
+      KEYCLOAK_ISSUER_URL: "${KEYCLOAK_ISSUER_URL:-http://keycloak:8080/realms/netsec-enterprise}"
+      KEYCLOAK_REALM: "${KEYCLOAK_REALM:-netsec-enterprise}"
+      KEYCLOAK_CLIENT_ID: "${KEYCLOAK_CLIENT_ID:-netsec-web-console}"
+      KEYCLOAK_CLIENT_SECRET: "${KEYCLOAK_CLIENT_SECRET:-}"
+      # Air-Gapped Offline CVE & STIX 2.1 Mirror Endpoint
+      OFFLINE_MIRROR_URL: "${OFFLINE_MIRROR_URL:-http://offline-feed-mirror:8085/stix21/collections/default/objects}"
       GEMINI_API_KEY: "${GEMINI_API_KEY:-}"
       VT_API_KEY: "${VT_API_KEY:-}"
       SHODAN_API_KEY: "${SHODAN_API_KEY:-}"
     volumes:
-      # Persist SQLite SIEM database (syslog-siem.db) & IOC records across container restarts
+      # Persist SQLite WAL databases across container restarts
       - netsec_siem_data:/app/data
+      # Optional read-only TLS certificate mount for RFC 5425 Syslog TLS 6514
+      - ./docker/certs:/app/certs:ro
+    depends_on:
+      - offline-feed-mirror
+    networks:
+      - siem-net
+
+  reverse-proxy:
+    image: caddy:2-alpine
+    container_name: netsec-reverse-proxy
+    restart: unless-stopped
+    ports:
+      - "80:80"
+      - "443:443"
+    environment:
+      CADDY_DOMAIN: "${CADDY_DOMAIN:-localhost}"
+    volumes:
+      - ./docker/caddy/Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+    depends_on:
+      - netsec-siem
+    networks:
+      - siem-net
+
+  keycloak:
+    image: quay.io/keycloak/keycloak:26.0
+    container_name: netsec-keycloak
+    restart: unless-stopped
+    command:
+      - start-dev
+      - --import-realm
+      - --http-port=8080
+    ports:
+      - "8080:8080"
+    environment:
+      # Supply credentials via your local .env file (never hardcode in version control)
+      KC_BOOTSTRAP_ADMIN_USERNAME: "${KEYCLOAK_ADMIN:-}"
+      KC_BOOTSTRAP_ADMIN_PASSWORD: "${KEYCLOAK_ADMIN_PASSWORD:-}"
+      KC_HTTP_ENABLED: "true"
+      KC_PROXY_HEADERS: "xforwarded"
+    volumes:
+      - ./docker/keycloak/netsec-realm.json:/opt/keycloak/data/import/netsec-realm.json:ro
+      - keycloak_data:/opt/keycloak/data
+    networks:
+      - siem-net
+
+  offline-feed-mirror:
+    build:
+      context: ./docker/offline-mirror
+      dockerfile: Dockerfile
+    container_name: netsec-offline-mirror
+    restart: unless-stopped
+    ports:
+      - "8085:8085"
+    environment:
+      PORT: "8085"
     networks:
       - siem-net
 
 volumes:
   netsec_siem_data:
+  caddy_data:
+  caddy_config:
+  keycloak_data:
 
 networks:
   siem-net:

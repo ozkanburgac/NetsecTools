@@ -1,480 +1,651 @@
-import React, { useState, useEffect, useMemo } from 'react';
+import React, { useState, useEffect, useMemo, useCallback } from 'react';
 import {
-  FileText, Download, ShieldCheck, ShieldAlert, Globe, Database, Search,
-  CheckCircle2, AlertTriangle, Sparkles, RefreshCw, Copy, Check, Printer, Layers
+  FileText,
+  Download,
+  FileJson,
+  Plus,
+  Trash2,
+  RefreshCw,
+  ShieldAlert,
+  CheckCircle2,
+  Calculator,
+  Building2,
 } from 'lucide-react';
 import jsPDF from 'jspdf';
-import { getAllHistoryRecords, ScanHistoryRecord } from '../utils/scanStorageIndexedDb';
+import { useToast } from './Toast';
 
-export interface AggregatedFinding {
+type FindingStatus = 'Open' | 'In Remediation' | 'Retest Ready' | 'Verified Fixed';
+type FindingSeverity = 'Critical' | 'High' | 'Medium' | 'Low' | 'Info';
+
+interface PentestFinding {
   id: string;
-  sourceModule: 'Web Analysis' | 'Vulnerability Scanner' | 'WPScan / WordPress Audit' | 'OWASP Top 10';
+  findingCode: string;
+  tenantId: string;
   title: string;
-  severity: 'Critical' | 'High' | 'Medium' | 'Low' | 'Pass';
-  cvssScore?: number;
-  cveId?: string;
-  targetEndpoint: string;
+  asset: string;
+  sourceModule: string;
+  cveId: string;
+  cvssVector: string;
+  cvssScore: number;
+  severity: FindingSeverity;
+  status: FindingStatus;
   description: string;
   remediation: string;
+  evidenceNotes: string;
+  owner: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+interface TenantOption {
+  id: string;
+  name: string;
+}
+
+function computeLocalCvss31(metrics: {
+  AV: string;
+  AC: string;
+  PR: string;
+  UI: string;
+  S: string;
+  C: string;
+  I: string;
+  A: string;
+}): { vector: string; score: number; severity: FindingSeverity } {
+  const vector = `CVSS:3.1/AV:${metrics.AV}/AC:${metrics.AC}/PR:${metrics.PR}/UI:${metrics.UI}/S:${metrics.S}/C:${metrics.C}/I:${metrics.I}/A:${metrics.A}`;
+  const avMap: Record<string, number> = { N: 0.85, A: 0.62, L: 0.55, P: 0.2 };
+  const acMap: Record<string, number> = { L: 0.77, H: 0.44 };
+  const uiMap: Record<string, number> = { N: 0.85, R: 0.62 };
+  const ciaMap: Record<string, number> = { H: 0.56, L: 0.22, N: 0 };
+  const scopeChanged = metrics.S === 'C';
+  const prMap: Record<string, number> = scopeChanged
+    ? { N: 0.85, L: 0.68, H: 0.5 }
+    : { N: 0.85, L: 0.62, H: 0.27 };
+
+  const av = avMap[metrics.AV] ?? 0.85;
+  const ac = acMap[metrics.AC] ?? 0.77;
+  const pr = prMap[metrics.PR] ?? 0.85;
+  const ui = uiMap[metrics.UI] ?? 0.85;
+  const c = ciaMap[metrics.C] ?? 0.56;
+  const i = ciaMap[metrics.I] ?? 0.56;
+  const a = ciaMap[metrics.A] ?? 0;
+
+  const iss = 1 - (1 - c) * (1 - i) * (1 - a);
+  const impact = scopeChanged
+    ? 7.52 * (iss - 0.029) - 3.25 * Math.pow(iss - 0.02, 15)
+    : 6.42 * iss;
+  const exploitability = 8.22 * av * ac * pr * ui;
+  let raw = 0;
+  if (impact > 0) {
+    raw = scopeChanged ? Math.min(1.08 * (impact + exploitability), 10) : Math.min(impact + exploitability, 10);
+  }
+  const score = Number((Math.ceil(raw * 10) / 10).toFixed(1));
+  const severity: FindingSeverity =
+    score >= 9.0 ? 'Critical' : score >= 7.0 ? 'High' : score >= 4.0 ? 'Medium' : score > 0 ? 'Low' : 'Info';
+
+  return { vector, score, severity };
 }
 
 export default function SecurityReportGenerator() {
-  const [reportTitle, setReportTitle] = useState('Enterprise Security Assessment & Compliance Report');
-  const [targetOrg, setTargetOrg] = useState('Acme Corp Security Operations');
-  const [targetUrl, setTargetUrl] = useState('https://example-wordpress-site.org');
+  const { showToast } = useToast();
+  const [reportTitle, setReportTitle] = useState('Corporate Penetration Testing & Posture Report');
+  const [targetOrg, setTargetOrg] = useState('Enterprise Security Operations');
+  const [selectedTenant, setSelectedTenant] = useState<string>('all');
+  const [statusFilter, setStatusFilter] = useState<string>('all');
+  const [tenants, setTenants] = useState<TenantOption[]>([]);
+  const [findings, setFindings] = useState<PentestFinding[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [showAddForm, setShowAddForm] = useState(false);
 
-  const [includeWebAnalysis, setIncludeWebAnalysis] = useState(true);
-  const [includeVulnScan, setIncludeVulnScan] = useState(true);
-  const [includeWpScan, setIncludeWpScan] = useState(true);
-  const [includeOwasp, setIncludeOwasp] = useState(true);
+  // Interactive CVSS v3.1 builder
+  const [cvssMetrics, setCvssMetrics] = useState({
+    AV: 'N',
+    AC: 'L',
+    PR: 'N',
+    UI: 'N',
+    S: 'U',
+    C: 'H',
+    I: 'H',
+    A: 'N',
+  });
+  const liveCvss = useMemo(() => computeLocalCvss31(cvssMetrics), [cvssMetrics]);
 
-  const [isGenerating, setIsGenerating] = useState(false);
-  const [historyRecords, setHistoryRecords] = useState<ScanHistoryRecord[]>([]);
-  const [copiedKey, setCopiedKey] = useState<string | null>(null);
+  const [draft, setDraft] = useState({
+    tenantId: 'tenant-hq',
+    title: '',
+    asset: '',
+    sourceModule: 'Penetration Test',
+    cveId: '',
+    owner: 'Security Engineering',
+    description: '',
+    remediation: '',
+    evidenceNotes: '',
+  });
+
+  const loadData = useCallback(async () => {
+    setLoading(true);
+    try {
+      const [fRes, tRes] = await Promise.all([
+        fetch(`/api/pentest/findings?tenantId=${encodeURIComponent(selectedTenant)}`),
+        fetch('/api/tenants'),
+      ]);
+      if (fRes.ok) {
+        const data = await fRes.json();
+        setFindings(Array.isArray(data.findings) ? data.findings : []);
+      }
+      if (tRes.ok) {
+        const tData = await tRes.json();
+        setTenants(Array.isArray(tData.tenants) ? tData.tenants : []);
+      }
+    } catch {
+      showToast('Failed to load penetration testing findings.', 'error');
+    } finally {
+      setLoading(false);
+    }
+  }, [selectedTenant, showToast]);
 
   useEffect(() => {
-    async function loadHistory() {
-      try {
-        const records = await getAllHistoryRecords();
-        setHistoryRecords(records);
-      } catch (e) {
-        console.error('Error loading history for report generator:', e);
+    loadData();
+  }, [loadData]);
+
+  const filteredFindings = useMemo(() => {
+    if (statusFilter === 'all') return findings;
+    return findings.filter((f) => f.status === statusFilter);
+  }, [findings, statusFilter]);
+
+  const stats = useMemo(() => {
+    const open = findings.filter((f) => f.status !== 'Verified Fixed');
+    const critical = open.filter((f) => f.severity === 'Critical').length;
+    const high = open.filter((f) => f.severity === 'High').length;
+    const medium = open.filter((f) => f.severity === 'Medium').length;
+    const fixed = findings.filter((f) => f.status === 'Verified Fixed').length;
+    const score = Math.max(0, 100 - critical * 22 - high * 12 - medium * 5);
+    return { total: findings.length, openCount: open.length, critical, high, medium, fixed, score };
+  }, [findings]);
+
+  const handleCreateFinding = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!draft.title.trim() || !draft.asset.trim()) return;
+    try {
+      const res = await fetch('/api/pentest/findings', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          ...draft,
+          cvssVector: liveCvss.vector,
+          cvssScore: liveCvss.score,
+          severity: liveCvss.severity,
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data?.error || 'Unable to log finding.');
+      setShowAddForm(false);
+      setDraft({
+        tenantId: selectedTenant === 'all' ? 'tenant-hq' : selectedTenant,
+        title: '',
+        asset: '',
+        sourceModule: 'Penetration Test',
+        cveId: '',
+        owner: 'Security Engineering',
+        description: '',
+        remediation: '',
+        evidenceNotes: '',
+      });
+      await loadData();
+      showToast('Penetration test finding saved with CVSS v3.1 score.', 'success');
+    } catch (err: any) {
+      showToast(err?.message || 'Error creating pentest finding.', 'error');
+    }
+  };
+
+  const handleStatusChange = async (id: string, status: FindingStatus) => {
+    const res = await fetch(`/api/pentest/findings/${encodeURIComponent(id)}`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ status }),
+    });
+    if (res.ok) {
+      await loadData();
+      showToast(`Finding updated to ${status}.`, 'success');
+    }
+  };
+
+  const handleDeleteFinding = async (id: string) => {
+    const res = await fetch(`/api/pentest/findings/${encodeURIComponent(id)}`, { method: 'DELETE' });
+    if (res.ok) {
+      await loadData();
+      showToast('Finding removed from tracker.', 'success');
+    }
+  };
+
+  const exportPdf = () => {
+    const doc = new jsPDF();
+    doc.setFontSize(18);
+    doc.setTextColor(15, 23, 42);
+    doc.text(reportTitle.slice(0, 65), 14, 20);
+
+    doc.setFontSize(10);
+    doc.setTextColor(100, 116, 139);
+    doc.text(`Organization: ${targetOrg}`, 14, 28);
+    doc.text(`Tenant Scope: ${selectedTenant === 'all' ? 'All Corporate Tenants' : selectedTenant}`, 14, 34);
+    doc.text(`Generated: ${new Date().toISOString()}`, 14, 40);
+
+    doc.setDrawColor(226, 232, 240);
+    doc.setFillColor(248, 250, 252);
+    doc.roundedRect(14, 46, 182, 22, 2, 2, 'FD');
+
+    doc.setFontSize(11);
+    doc.setTextColor(15, 23, 42);
+    doc.text(`Posture Health Score: ${stats.score}/100`, 20, 55);
+    doc.setFontSize(9.5);
+    doc.text(
+      `Open Findings: ${stats.openCount}  |  Critical: ${stats.critical}  |  High: ${stats.high}  |  Medium: ${stats.medium}  |  Verified Fixed: ${stats.fixed}`,
+      20,
+      62
+    );
+
+    let y = 78;
+    doc.setFontSize(12);
+    doc.setTextColor(15, 23, 42);
+    doc.text('Penetration Testing Findings & CVSS v3.1 Register', 14, y);
+    y += 8;
+
+    filteredFindings.forEach((f, idx) => {
+      if (y > 265) {
+        doc.addPage();
+        y = 20;
       }
-    }
-    loadHistory();
-  }, []);
-
-  const handleCopy = (text: string, key: string) => {
-    navigator.clipboard.writeText(text);
-    setCopiedKey(key);
-    setTimeout(() => setCopiedKey(null), 2000);
-  };
-
-  // Aggregated Findings Engine
-  const aggregatedFindings = useMemo<AggregatedFinding[]>(() => {
-    const findings: AggregatedFinding[] = [];
-
-    // 1. Web Analysis Scan Findings
-    if (includeWebAnalysis) {
-      findings.push({
-        id: 'web-01-csp',
-        sourceModule: 'Web Analysis',
-        title: 'Missing Content-Security-Policy (CSP) Header',
-        severity: 'High',
-        targetEndpoint: `${targetUrl}/`,
-        description: 'The server response lacks a Content-Security-Policy header. Attackers can execute reflected and stored Cross-Site Scripting (XSS).',
-        remediation: "Implement strict CSP headers disallowing 'unsafe-inline' scripts."
-      });
-
-      findings.push({
-        id: 'web-02-hsts',
-        sourceModule: 'Web Analysis',
-        title: 'HTTP Strict Transport Security (HSTS) Disables Preload',
-        severity: 'Medium',
-        targetEndpoint: `${targetUrl}/`,
-        description: 'The HSTS max-age is set below 31536000 seconds and lacks the preload directive.',
-        remediation: 'Configure HSTS response header: Strict-Transport-Security: max-age=31536000; includeSubDomains; preload'
-      });
-    }
-
-    // 2. Vulnerability Scanner & php2shell Findings
-    if (includeVulnScan) {
-      findings.push({
-        id: 'vuln-01-php2shell',
-        sourceModule: 'Vulnerability Scanner',
-        title: 'Batch Obfuscation Evasion Risk on Upload Handler',
-        severity: 'Critical',
-        cvssScore: 9.8,
-        cveId: 'CVE-2022-21661',
-        targetEndpoint: `${targetUrl}/wp-content/uploads/file-eval.php`,
-        description: 'php2shell batch detector flagged unquoted variable execution in file upload script.',
-        remediation: 'Sanitize file uploads using finfo_file MIME validation and disable script execution in /uploads/.'
-      });
-
-      findings.push({
-        id: 'vuln-02-waf-bypass',
-        sourceModule: 'Vulnerability Scanner',
-        title: 'WAF Header Trust Bypass via X-Forwarded-For Spoofing',
-        severity: 'High',
-        cvssScore: 8.1,
-        targetEndpoint: `${targetUrl}/admin`,
-        description: 'Reverse proxy trusts X-Forwarded-For: 127.0.0.1 header from untrusted clients.',
-        remediation: 'Configure WAF to strip incoming client X-Forwarded-For headers before proxying.'
-      });
-    }
-
-    // 3. WPScan & WordPress Deep Audit Findings
-    if (includeWpScan) {
-      findings.push({
-        id: 'wpscan-01-core',
-        sourceModule: 'WPScan / WordPress Audit',
-        title: 'Outdated WordPress Core (v5.8.2) SQL Injection Vulnerability',
-        severity: 'Critical',
-        cvssScore: 9.8,
-        cveId: 'CVE-2022-21661',
-        targetEndpoint: `${targetUrl}/readme.html`,
-        description: 'Detected WordPress 5.8.2 via generator meta tags. Contains SQL injection in WP_Query.',
-        remediation: 'Upgrade WordPress core to version 6.4 or higher immediately.'
-      });
-
-      findings.push({
-        id: 'wpscan-02-elementor',
-        sourceModule: 'WPScan / WordPress Audit',
-        title: 'Elementor Plugin DOM-based Cross-Site Scripting (XSS)',
-        severity: 'High',
-        cvssScore: 8.8,
-        cveId: 'CVE-2023-48777',
-        targetEndpoint: `${targetUrl}/wp-content/plugins/elementor/readme.txt`,
-        description: 'Elementor Website Builder v3.5.0 contains DOM XSS in SVG template import.',
-        remediation: 'Upgrade Elementor plugin to version 3.18.2 or higher.'
-      });
-
-      findings.push({
-        id: 'wpscan-03-rest',
-        sourceModule: 'WPScan / WordPress Audit',
-        title: 'Unauthenticated REST API User Account Enumeration',
-        severity: 'Medium',
-        cvssScore: 5.3,
-        cveId: 'CVE-2017-6090',
-        targetEndpoint: `${targetUrl}/wp-json/wp/v2/users`,
-        description: 'GET /wp-json/wp/v2/users exposes administrator login handles.',
-        remediation: 'Disable unauthenticated REST API user endpoints in functions.php.'
-      });
-    }
-
-    // 4. OWASP Top 10 Audit Findings
-    if (includeOwasp) {
-      findings.push({
-        id: 'owasp-01-cors',
-        sourceModule: 'OWASP Top 10',
-        title: 'OWASP A01: Broken Access Control via Wildcard CORS',
-        severity: 'High',
-        cvssScore: 7.5,
-        targetEndpoint: `${targetUrl}/wp-json/`,
-        description: 'Access-Control-Allow-Origin: * configured with credentials allowed.',
-        remediation: 'Restrict CORS allowed origins to explicit trusted domain names.'
-      });
-
-      findings.push({
-        id: 'owasp-02-xmlrpc',
-        sourceModule: 'OWASP Top 10',
-        title: 'OWASP A07: XML-RPC Brute Force Amplification Exposure',
-        severity: 'High',
-        cvssScore: 7.2,
-        cveId: 'CVE-2014-4329',
-        targetEndpoint: `${targetUrl}/xmlrpc.php`,
-        description: 'system.multicall enabled allowing 500 password attempts per request.',
-        remediation: 'Disable xmlrpc.php in Apache/Nginx web server configuration.'
-      });
-    }
-
-    return findings;
-  }, [targetUrl, includeWebAnalysis, includeVulnScan, includeWpScan, includeOwasp]);
-
-  const criticalCount = aggregatedFindings.filter(f => f.severity === 'Critical').length;
-  const highCount = aggregatedFindings.filter(f => f.severity === 'High').length;
-  const mediumCount = aggregatedFindings.filter(f => f.severity === 'Medium').length;
-
-  const executiveHealthScore = useMemo(() => {
-    let penalty = criticalCount * 25 + highCount * 15 + mediumCount * 5;
-    return Math.max(0, 100 - penalty);
-  }, [criticalCount, highCount, mediumCount]);
-
-  const generatePdfReport = () => {
-    setIsGenerating(true);
-
-    setTimeout(() => {
-      const doc = new jsPDF();
-
-      // Cover / Title Section
-      doc.setFontSize(20);
-      doc.setTextColor(24, 24, 27);
-      doc.text('EXECUTIVE SECURITY ASSESSMENT REPORT', 14, 20);
-
-      doc.setFontSize(11);
-      doc.setTextColor(113, 113, 122);
-      doc.text(`Organization: ${targetOrg}`, 14, 28);
-      doc.text(`Target Scope: ${targetUrl}`, 14, 34);
-      doc.text(`Generated Date: ${new Date().toLocaleDateString()} ${new Date().toLocaleTimeString()}`, 14, 40);
-
-      // Security Health Grade Box
-      doc.setDrawColor(228, 228, 231);
-      doc.setFillColor(244, 244, 245);
-      doc.roundedRect(14, 46, 182, 24, 3, 3, 'FD');
-
-      doc.setFontSize(12);
-      doc.setTextColor(24, 24, 27);
-      doc.text(`Overall Security Health Grade: ${executiveHealthScore}/100`, 20, 56);
-
       doc.setFontSize(10);
-      doc.setTextColor(220, 38, 38);
-      doc.text(`Critical: ${criticalCount}`, 20, 64);
-      doc.setTextColor(234, 88, 12);
-      doc.text(`High: ${highCount}`, 60, 64);
-      doc.setTextColor(217, 119, 6);
-      doc.text(`Medium: ${mediumCount}`, 95, 64);
-      doc.setTextColor(16, 185, 129);
-      doc.text(`Total Findings Audited: ${aggregatedFindings.length}`, 130, 64);
+      doc.setTextColor(f.severity === 'Critical' ? 220 : f.severity === 'High' ? 234 : 30, 38, 38);
+      doc.text(
+        `${idx + 1}. [${f.findingCode}] ${f.title} (${f.severity} · CVSS ${f.cvssScore.toFixed(1)})`,
+        14,
+        y
+      );
+      y += 5;
+      doc.setFontSize(8.5);
+      doc.setTextColor(71, 85, 105);
+      doc.text(
+        `Asset: ${f.asset}  |  Status: ${f.status}  |  Owner: ${f.owner}  |  Vector: ${f.cvssVector}`,
+        16,
+        y
+      );
+      y += 5;
+      if (f.remediation) {
+        const lines = doc.splitTextToSize(`Remediation: ${f.remediation}`, 176);
+        doc.text(lines, 16, y);
+        y += lines.length * 4.5 + 3;
+      } else {
+        y += 3;
+      }
+    });
 
-      // Section 1: Modules Included
-      let yPos = 80;
-      doc.setFontSize(13);
-      doc.setTextColor(24, 24, 27);
-      doc.text('1. Included Security Scan Modules', 14, yPos);
-      yPos += 8;
-
-      doc.setFontSize(9);
-      doc.setTextColor(82, 82, 91);
-      const modulesText = [
-        includeWebAnalysis ? '[X] Web Analysis & Security Response Headers' : '[ ] Web Analysis',
-        includeVulnScan ? '[X] Vulnerability Scanner & php2shell Evasion Audit' : '[ ] Vulnerability Scanner',
-        includeWpScan ? '[X] WPScan & WordPress Core/Plugin Fingerprinting' : '[ ] WPScan',
-        includeOwasp ? '[X] OWASP Top 10 Site Security Assessor' : '[ ] OWASP Top 10',
-      ].join('    ');
-      doc.text(modulesText, 14, yPos);
-      yPos += 12;
-
-      // Section 2: Aggregated Findings Breakdown
-      doc.setFontSize(13);
-      doc.setTextColor(24, 24, 27);
-      doc.text('2. Aggregated Findings & Severity Analysis', 14, yPos);
-      yPos += 8;
-
-      aggregatedFindings.forEach((f, idx) => {
-        if (yPos > 270) {
-          doc.addPage();
-          yPos = 20;
-        }
-
-        doc.setFontSize(10);
-        doc.setTextColor(f.severity === 'Critical' ? 220 : f.severity === 'High' ? 234 : 217, 38, 38);
-        doc.text(`${idx + 1}. [${f.severity.toUpperCase()}] [${f.sourceModule}] ${f.title}`, 14, yPos);
-        yPos += 5;
-
-        doc.setFontSize(8);
-        doc.setTextColor(82, 82, 91);
-        doc.text(`Target Endpoint: ${f.targetEndpoint}`, 18, yPos);
-        yPos += 4;
-
-        if (f.cveId) {
-          doc.text(`CVE Reference: ${f.cveId} (CVSS ${f.cvssScore})`, 18, yPos);
-          yPos += 4;
-        }
-
-        doc.text(`Description: ${f.description}`, 18, yPos);
-        yPos += 4;
-
-        doc.setTextColor(16, 185, 129);
-        doc.text(`Remediation: ${f.remediation}`, 18, yPos);
-        yPos += 8;
-      });
-
-      // Download PDF
-      doc.save(`security_assessment_report_${Date.now()}.pdf`);
-      setIsGenerating(false);
-    }, 600);
+    doc.save(`netsec-pentest-report-${Date.now()}.pdf`);
+    showToast('Exported penetration testing PDF report.', 'success');
   };
+
+  const exportJson = () => {
+    const payload = {
+      reportTitle,
+      organization: targetOrg,
+      tenantScope: selectedTenant,
+      generatedAt: new Date().toISOString(),
+      summary: stats,
+      findings: filteredFindings,
+    };
+    const blob = new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `netsec-pentest-findings-${Date.now()}.json`;
+    a.click();
+    URL.revokeObjectURL(url);
+    showToast('Exported structured JSON findings packet.', 'success');
+  };
+
+  const severityColor = (sev: FindingSeverity) =>
+    sev === 'Critical'
+      ? 'text-red-600 dark:text-red-400'
+      : sev === 'High'
+      ? 'text-orange-600 dark:text-orange-400'
+      : sev === 'Medium'
+      ? 'text-amber-600 dark:text-amber-400'
+      : 'text-emerald-600 dark:text-emerald-400';
 
   return (
-    <div className="bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 rounded-3xl p-6 shadow-sm space-y-6">
-      {/* Header */}
-      <div className="flex flex-col md:flex-row md:items-center justify-between gap-4 border-b border-zinc-200 dark:border-zinc-800 pb-5">
-        <div>
-          <div className="flex items-center gap-2 mb-1.5">
-            <span className="px-2.5 py-0.5 rounded-full text-xs font-bold bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 border border-emerald-500/20 flex items-center gap-1">
-              <Sparkles size={13} /> Executive Reporting Engine
-            </span>
-            <span className="px-2.5 py-0.5 rounded-full text-xs font-semibold bg-zinc-100 dark:bg-zinc-800 text-zinc-500">
-              PDF Export Ready
-            </span>
+    <div data-testid="security-report-generator" className="space-y-6">
+      {/* Header Bar */}
+      <div className="bg-white dark:bg-[#11161f] border border-slate-200 dark:border-slate-800 rounded-xl p-6 space-y-5">
+        <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
+          <div>
+            <div className="text-xs text-slate-500 dark:text-slate-400">
+              CVSS v3.1 Finding Lifecycle · Multi-Tenant Remediation Register · Executive Export
+            </div>
+            <h2 className="text-xl font-semibold tracking-tight text-slate-900 dark:text-slate-100 mt-0.5 flex items-center gap-2">
+              <FileText size={20} className="text-blue-600 dark:text-blue-400" />
+              <span>Security Report Generator &amp; Pentest Finding Tracker</span>
+            </h2>
           </div>
-          <h3 className="text-xl font-bold text-zinc-900 dark:text-zinc-100 flex items-center gap-2">
-            <FileText className="text-emerald-500" size={24} />
-            Generate Aggregated Security Assessment Report
-          </h3>
-          <p className="text-xs text-zinc-500 dark:text-zinc-400 mt-1 max-w-2xl leading-relaxed">
-            Consolidates security findings across Web Analysis, Vulnerability Scanner, WPScan, and OWASP Top 10 modules into a single formatted executive PDF report.
-          </p>
+
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={loadData}
+              disabled={loading}
+              className="p-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800"
+              title="Refresh findings"
+            >
+              <RefreshCw size={14} className={loading ? 'animate-spin' : ''} />
+            </button>
+            <button
+              type="button"
+              onClick={() => setShowAddForm((v) => !v)}
+              className="px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 hover:bg-slate-100 dark:hover:bg-slate-800 text-xs font-semibold text-slate-800 dark:text-slate-200 inline-flex items-center gap-1.5"
+            >
+              <Plus size={14} />
+              <span>{showAddForm ? 'Close Form' : 'Log Pentest Finding'}</span>
+            </button>
+            <button
+              type="button"
+              onClick={exportJson}
+              className="px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 hover:bg-slate-100 dark:hover:bg-slate-800 text-xs font-semibold text-slate-700 dark:text-slate-200 inline-flex items-center gap-1.5"
+            >
+              <FileJson size={14} />
+              <span>Export JSON</span>
+            </button>
+            <button
+              type="button"
+              onClick={exportPdf}
+              className="px-3.5 py-2 rounded-lg bg-blue-600 hover:bg-blue-500 text-white text-xs font-semibold inline-flex items-center gap-1.5"
+            >
+              <Download size={14} />
+              <span>Export Executive PDF</span>
+            </button>
+          </div>
         </div>
 
-        <button
-          onClick={generatePdfReport}
-          disabled={isGenerating}
-          className={`px-6 py-3 rounded-xl font-bold text-xs flex items-center justify-center gap-2 transition-all shadow-md ${
-            isGenerating
-              ? 'bg-zinc-700 text-zinc-400 cursor-not-allowed'
-              : 'bg-gradient-to-r from-emerald-600 to-teal-600 hover:from-emerald-500 hover:to-teal-500 text-white shadow-emerald-500/20'
-          }`}
-        >
-          {isGenerating ? (
-            <>
-              <RefreshCw size={16} className="animate-spin" />
-              Generating PDF...
-            </>
-          ) : (
-            <>
-              <Download size={16} />
-              Export Formatted PDF Summary
-            </>
-          )}
-        </button>
-      </div>
-
-      {/* Report Customization Form */}
-      <div className="grid grid-cols-1 md:grid-cols-3 gap-4 text-xs">
-        <div className="space-y-1">
-          <label className="font-bold text-zinc-700 dark:text-zinc-300 uppercase tracking-wider">Report Document Title</label>
+        {/* Report Metadata & Tenant Scope */}
+        <div className="grid grid-cols-1 md:grid-cols-3 gap-3 text-xs">
           <input
             type="text"
             value={reportTitle}
             onChange={(e) => setReportTitle(e.target.value)}
-            className="w-full px-3 py-2 bg-zinc-50 dark:bg-zinc-800 border border-zinc-200 dark:border-zinc-700 rounded-xl text-zinc-800 dark:text-zinc-200 font-semibold focus:outline-none focus:ring-2 focus:ring-emerald-500"
+            placeholder="Report Title"
+            className="px-3 py-2 rounded-lg bg-slate-50 dark:bg-[#0b0f15] border border-slate-200 dark:border-slate-800 text-slate-900 dark:text-slate-100"
           />
-        </div>
-
-        <div className="space-y-1">
-          <label className="font-bold text-zinc-700 dark:text-zinc-300 uppercase tracking-wider">Organization Name</label>
           <input
             type="text"
             value={targetOrg}
             onChange={(e) => setTargetOrg(e.target.value)}
-            className="w-full px-3 py-2 bg-zinc-50 dark:bg-zinc-800 border border-zinc-200 dark:border-zinc-700 rounded-xl text-zinc-800 dark:text-zinc-200 font-semibold focus:outline-none focus:ring-2 focus:ring-emerald-500"
+            placeholder="Organization Name"
+            className="px-3 py-2 rounded-lg bg-slate-50 dark:bg-[#0b0f15] border border-slate-200 dark:border-slate-800 text-slate-900 dark:text-slate-100"
           />
-        </div>
-
-        <div className="space-y-1">
-          <label className="font-bold text-zinc-700 dark:text-zinc-300 uppercase tracking-wider">Target Domain / Scope</label>
-          <input
-            type="text"
-            value={targetUrl}
-            onChange={(e) => setTargetUrl(e.target.value)}
-            className="w-full px-3 py-2 bg-zinc-50 dark:bg-zinc-800 border border-zinc-200 dark:border-zinc-700 rounded-xl font-mono text-zinc-800 dark:text-zinc-200 focus:outline-none focus:ring-2 focus:ring-emerald-500"
-          />
-        </div>
-      </div>
-
-      {/* Modules Selection Checkboxes */}
-      <div className="space-y-2">
-        <label className="text-xs font-bold text-zinc-600 dark:text-zinc-400 uppercase tracking-wider">
-          Scan Modules to Include in PDF Summary
-        </label>
-        <div className="grid grid-cols-2 md:grid-cols-4 gap-3 text-xs">
-          <label className="flex items-center gap-2 p-3 rounded-xl bg-zinc-50 dark:bg-zinc-800/50 border border-zinc-200 dark:border-zinc-700/60 cursor-pointer hover:bg-zinc-100 dark:hover:bg-zinc-800">
-            <input
-              type="checkbox"
-              checked={includeWebAnalysis}
-              onChange={(e) => setIncludeWebAnalysis(e.target.checked)}
-              className="rounded text-emerald-600 focus:ring-emerald-500"
-            />
-            <span className="font-semibold text-zinc-800 dark:text-zinc-200">Web Analysis</span>
-          </label>
-
-          <label className="flex items-center gap-2 p-3 rounded-xl bg-zinc-50 dark:bg-zinc-800/50 border border-zinc-200 dark:border-zinc-700/60 cursor-pointer hover:bg-zinc-100 dark:hover:bg-zinc-800">
-            <input
-              type="checkbox"
-              checked={includeVulnScan}
-              onChange={(e) => setIncludeVulnScan(e.target.checked)}
-              className="rounded text-emerald-600 focus:ring-emerald-500"
-            />
-            <span className="font-semibold text-zinc-800 dark:text-zinc-200">Vulnerability Scanner</span>
-          </label>
-
-          <label className="flex items-center gap-2 p-3 rounded-xl bg-zinc-50 dark:bg-zinc-800/50 border border-zinc-200 dark:border-zinc-700/60 cursor-pointer hover:bg-zinc-100 dark:hover:bg-zinc-800">
-            <input
-              type="checkbox"
-              checked={includeWpScan}
-              onChange={(e) => setIncludeWpScan(e.target.checked)}
-              className="rounded text-emerald-600 focus:ring-emerald-500"
-            />
-            <span className="font-semibold text-zinc-800 dark:text-zinc-200">WPScan & WP Core</span>
-          </label>
-
-          <label className="flex items-center gap-2 p-3 rounded-xl bg-zinc-50 dark:bg-zinc-800/50 border border-zinc-200 dark:border-zinc-700/60 cursor-pointer hover:bg-zinc-100 dark:hover:bg-zinc-800">
-            <input
-              type="checkbox"
-              checked={includeOwasp}
-              onChange={(e) => setIncludeOwasp(e.target.checked)}
-              className="rounded text-emerald-600 focus:ring-emerald-500"
-            />
-            <span className="font-semibold text-zinc-800 dark:text-zinc-200">OWASP Top 10</span>
-          </label>
-        </div>
-      </div>
-
-      {/* Aggregated Preview Metrics */}
-      <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 text-xs">
-        <div className="bg-zinc-50 dark:bg-zinc-800/60 p-3.5 rounded-xl border border-zinc-200 dark:border-zinc-700 text-center">
-          <div className="text-zinc-400 font-bold uppercase text-[10px]">Security Grade</div>
-          <div className={`text-xl font-extrabold mt-0.5 ${
-            executiveHealthScore >= 80 ? 'text-emerald-500' : executiveHealthScore >= 50 ? 'text-amber-500' : 'text-red-500'
-          }`}>
-            {executiveHealthScore}/100
+          <div className="flex items-center gap-2">
+            <Building2 size={14} className="text-slate-400 shrink-0" />
+            <select
+              value={selectedTenant}
+              onChange={(e) => setSelectedTenant(e.target.value)}
+              className="flex-1 px-3 py-2 rounded-lg bg-slate-50 dark:bg-[#0b0f15] border border-slate-200 dark:border-slate-800 text-slate-900 dark:text-slate-100"
+            >
+              <option value="all">All Corporate Tenants</option>
+              {tenants.map((t) => (
+                <option key={t.id} value={t.id}>
+                  {t.name}
+                </option>
+              ))}
+            </select>
           </div>
         </div>
 
-        <div className="bg-red-500/10 p-3.5 rounded-xl border border-red-500/20 text-center">
-          <div className="text-red-500 font-bold uppercase text-[10px]">Critical Issues</div>
-          <div className="text-xl font-extrabold text-red-500 mt-0.5">{criticalCount}</div>
-        </div>
-
-        <div className="bg-amber-500/10 p-3.5 rounded-xl border border-amber-500/20 text-center">
-          <div className="text-amber-500 font-bold uppercase text-[10px]">High Severity</div>
-          <div className="text-xl font-extrabold text-amber-500 mt-0.5">{highCount}</div>
-        </div>
-
-        <div className="bg-emerald-500/10 p-3.5 rounded-xl border border-emerald-500/20 text-center">
-          <div className="text-emerald-500 font-bold uppercase text-[10px]">Findings to Export</div>
-          <div className="text-xl font-extrabold text-emerald-500 mt-0.5">{aggregatedFindings.length}</div>
+        {/* KPI Strip */}
+        <div className="grid grid-cols-2 sm:grid-cols-5 gap-3 pt-2 border-t border-slate-200 dark:border-slate-800">
+          <div className="p-3 rounded-lg bg-slate-50 dark:bg-[#0b0f15] border border-slate-200/80 dark:border-slate-800">
+            <div className="text-[11px] text-slate-500">Posture Health</div>
+            <div className="text-xl font-bold font-mono tabular-nums text-slate-900 dark:text-slate-100 mt-0.5">
+              {stats.score}/100
+            </div>
+          </div>
+          <div className="p-3 rounded-lg bg-slate-50 dark:bg-[#0b0f15] border border-slate-200/80 dark:border-slate-800">
+            <div className="text-[11px] text-slate-500">Open Critical</div>
+            <div className="text-xl font-bold font-mono tabular-nums text-red-600 dark:text-red-400 mt-0.5">
+              {stats.critical}
+            </div>
+          </div>
+          <div className="p-3 rounded-lg bg-slate-50 dark:bg-[#0b0f15] border border-slate-200/80 dark:border-slate-800">
+            <div className="text-[11px] text-slate-500">Open High</div>
+            <div className="text-xl font-bold font-mono tabular-nums text-orange-600 dark:text-orange-400 mt-0.5">
+              {stats.high}
+            </div>
+          </div>
+          <div className="p-3 rounded-lg bg-slate-50 dark:bg-[#0b0f15] border border-slate-200/80 dark:border-slate-800">
+            <div className="text-[11px] text-slate-500">Open Total</div>
+            <div className="text-xl font-bold font-mono tabular-nums text-slate-900 dark:text-slate-100 mt-0.5">
+              {stats.openCount}
+            </div>
+          </div>
+          <div className="p-3 rounded-lg bg-slate-50 dark:bg-[#0b0f15] border border-slate-200/80 dark:border-slate-800">
+            <div className="text-[11px] text-slate-500">Verified Fixed</div>
+            <div className="text-xl font-bold font-mono tabular-nums text-emerald-600 dark:text-emerald-400 mt-0.5">
+              {stats.fixed}
+            </div>
+          </div>
         </div>
       </div>
 
-      {/* Findings Preview Table */}
-      <div className="space-y-2">
-        <div className="text-xs font-bold text-zinc-600 dark:text-zinc-400 uppercase tracking-wider">
-          Aggregated Findings Preview ({aggregatedFindings.length} Items)
+      {/* Log New Finding + Interactive CVSS v3.1 Calculator */}
+      {showAddForm && (
+        <form
+          onSubmit={handleCreateFinding}
+          className="bg-white dark:bg-[#11161f] border border-slate-200 dark:border-slate-800 rounded-xl p-6 space-y-4 text-xs"
+        >
+          <div className="flex flex-wrap items-center justify-between gap-2 pb-3 border-b border-slate-200 dark:border-slate-800">
+            <div className="flex items-center gap-2 font-semibold text-sm text-slate-900 dark:text-slate-100">
+              <Calculator size={16} className="text-blue-600 dark:text-blue-400" />
+              <span>Log Penetration Testing Finding &amp; Interactive CVSS v3.1 Calculator</span>
+            </div>
+            <div className="font-mono tabular-nums text-sm">
+              <span className="text-slate-500 mr-2">{liveCvss.vector}</span>
+              <strong className={severityColor(liveCvss.severity)}>
+                {liveCvss.score.toFixed(1)} · {liveCvss.severity}
+              </strong>
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+            <input
+              required
+              type="text"
+              value={draft.title}
+              onChange={(e) => setDraft({ ...draft, title: e.target.value })}
+              placeholder="Finding Title (e.g. Broken Object Level Authorization)"
+              className="md:col-span-2 px-3 py-2 rounded-lg bg-slate-50 dark:bg-[#0b0f15] border border-slate-200 dark:border-slate-800"
+            />
+            <input
+              required
+              type="text"
+              value={draft.asset}
+              onChange={(e) => setDraft({ ...draft, asset: e.target.value })}
+              placeholder="Target Asset / Endpoint (e.g. api.corp.local)"
+              className="px-3 py-2 rounded-lg font-mono bg-slate-50 dark:bg-[#0b0f15] border border-slate-200 dark:border-slate-800"
+            />
+          </div>
+
+          <div className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-8 gap-2">
+            {(
+              [
+                { k: 'AV', label: 'Vector', opts: [['N', 'Network'], ['A', 'Adjacent'], ['L', 'Local'], ['P', 'Physical']] },
+                { k: 'AC', label: 'Complexity', opts: [['L', 'Low'], ['H', 'High']] },
+                { k: 'PR', label: 'Privileges', opts: [['N', 'None'], ['L', 'Low'], ['H', 'High']] },
+                { k: 'UI', label: 'User Int.', opts: [['N', 'None'], ['R', 'Required']] },
+                { k: 'S', label: 'Scope', opts: [['U', 'Unchanged'], ['C', 'Changed']] },
+                { k: 'C', label: 'Confid.', opts: [['H', 'High'], ['L', 'Low'], ['N', 'None']] },
+                { k: 'I', label: 'Integrity', opts: [['H', 'High'], ['L', 'Low'], ['N', 'None']] },
+                { k: 'A', label: 'Availab.', opts: [['H', 'High'], ['L', 'Low'], ['N', 'None']] },
+              ] as const
+            ).map((m) => (
+              <label key={m.k} className="space-y-1">
+                <span className="text-[10px] font-semibold uppercase text-slate-500">{m.label} ({m.k})</span>
+                <select
+                  value={(cvssMetrics as any)[m.k]}
+                  onChange={(e) => setCvssMetrics({ ...cvssMetrics, [m.k]: e.target.value })}
+                  className="w-full px-2 py-1.5 rounded-md bg-slate-50 dark:bg-[#0b0f15] border border-slate-200 dark:border-slate-800"
+                >
+                  {m.opts.map(([val, lbl]) => (
+                    <option key={val} value={val}>
+                      {lbl}
+                    </option>
+                  ))}
+                </select>
+              </label>
+            ))}
+          </div>
+
+          <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+            <select
+              value={draft.tenantId}
+              onChange={(e) => setDraft({ ...draft, tenantId: e.target.value })}
+              className="px-3 py-2 rounded-lg bg-slate-50 dark:bg-[#0b0f15] border border-slate-200 dark:border-slate-800"
+            >
+              {tenants.map((t) => (
+                <option key={t.id} value={t.id}>
+                  {t.name}
+                </option>
+              ))}
+            </select>
+            <input
+              type="text"
+              value={draft.cveId}
+              onChange={(e) => setDraft({ ...draft, cveId: e.target.value })}
+              placeholder="CVE / CWE Reference (optional)"
+              className="px-3 py-2 rounded-lg font-mono bg-slate-50 dark:bg-[#0b0f15] border border-slate-200 dark:border-slate-800"
+            />
+            <input
+              type="text"
+              value={draft.owner}
+              onChange={(e) => setDraft({ ...draft, owner: e.target.value })}
+              placeholder="Remediation Owner"
+              className="px-3 py-2 rounded-lg bg-slate-50 dark:bg-[#0b0f15] border border-slate-200 dark:border-slate-800"
+            />
+          </div>
+
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+            <textarea
+              rows={2}
+              value={draft.description}
+              onChange={(e) => setDraft({ ...draft, description: e.target.value })}
+              placeholder="Technical description & impact..."
+              className="px-3 py-2 rounded-lg bg-slate-50 dark:bg-[#0b0f15] border border-slate-200 dark:border-slate-800"
+            />
+            <textarea
+              rows={2}
+              value={draft.remediation}
+              onChange={(e) => setDraft({ ...draft, remediation: e.target.value })}
+              placeholder="Actionable remediation guidance..."
+              className="px-3 py-2 rounded-lg bg-slate-50 dark:bg-[#0b0f15] border border-slate-200 dark:border-slate-800"
+            />
+          </div>
+
+          <div className="flex justify-end gap-2">
+            <button
+              type="button"
+              onClick={() => setShowAddForm(false)}
+              className="px-3.5 py-2 rounded-lg border border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300"
+            >
+              Cancel
+            </button>
+            <button
+              type="submit"
+              className="px-4 py-2 rounded-lg bg-blue-600 hover:bg-blue-500 text-white font-semibold"
+            >
+              Save Finding to Register
+            </button>
+          </div>
+        </form>
+      )}
+
+      {/* Findings Table */}
+      <div className="bg-white dark:bg-[#11161f] border border-slate-200 dark:border-slate-800 rounded-xl overflow-hidden">
+        <div className="px-6 py-3.5 border-b border-slate-200 dark:border-slate-800 flex flex-wrap items-center justify-between gap-3">
+          <div className="text-sm font-semibold text-slate-900 dark:text-slate-100">
+            Active Penetration Testing Findings ({filteredFindings.length})
+          </div>
+          <div className="flex items-center gap-2 text-xs">
+            {(['all', 'Open', 'In Remediation', 'Retest Ready', 'Verified Fixed'] as const).map((st) => (
+              <button
+                key={st}
+                type="button"
+                onClick={() => setStatusFilter(st)}
+                className={`px-2.5 py-1 rounded-md font-medium transition-colors ${
+                  statusFilter === st
+                    ? 'bg-blue-600/10 text-blue-700 dark:text-blue-400 font-semibold'
+                    : 'text-slate-500 hover:text-slate-900 dark:hover:text-slate-200'
+                }`}
+              >
+                {st === 'all' ? 'All' : st}
+              </button>
+            ))}
+          </div>
         </div>
 
-        <div className="overflow-x-auto border border-zinc-200 dark:border-zinc-800 rounded-xl">
-          <table className="w-full text-left text-xs">
-            <thead>
-              <tr className="bg-zinc-50 dark:bg-zinc-800/80 border-b border-zinc-200 dark:border-zinc-800 text-zinc-400 uppercase text-[10px]">
-                <th className="p-3 font-semibold">Severity</th>
-                <th className="p-3 font-semibold">Source Module</th>
-                <th className="p-3 font-semibold">Finding Title</th>
-                <th className="p-3 font-semibold">CVE / CVSS</th>
-                <th className="p-3 font-semibold">Target Endpoint</th>
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-zinc-100 dark:divide-zinc-800/60 font-mono">
-              {aggregatedFindings.map((finding) => (
-                <tr key={finding.id} className="hover:bg-zinc-50 dark:hover:bg-zinc-800/40">
-                  <td className="p-3">
-                    <span className={`px-2 py-0.5 rounded-full text-[10px] font-bold font-sans uppercase border ${
-                      finding.severity === 'Critical'
-                        ? 'bg-red-500/10 text-red-600 dark:text-red-400 border-red-500/30'
-                        : finding.severity === 'High'
-                        ? 'bg-orange-500/10 text-orange-600 dark:text-orange-400 border-orange-500/30'
-                        : 'bg-amber-500/10 text-amber-600 dark:text-amber-400 border-amber-500/30'
-                    }`}>
-                      {finding.severity}
-                    </span>
-                  </td>
-                  <td className="p-3 font-sans font-semibold text-zinc-600 dark:text-zinc-300">
-                    {finding.sourceModule}
-                  </td>
-                  <td className="p-3 font-sans font-bold text-zinc-800 dark:text-zinc-200">
-                    {finding.title}
-                  </td>
-                  <td className="p-3 text-purple-600 dark:text-purple-400 font-bold text-[11px]">
-                    {finding.cveId ? `${finding.cveId} (CVSS ${finding.cvssScore})` : '-'}
-                  </td>
-                  <td className="p-3 text-zinc-500 truncate max-w-xs text-[11px]">
-                    {finding.targetEndpoint}
-                  </td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
+        <div className="divide-y divide-slate-200 dark:divide-slate-800">
+          {filteredFindings.map((f) => (
+            <div key={f.id} className="px-6 py-4 flex flex-col lg:flex-row lg:items-start justify-between gap-4">
+              <div className="space-y-1.5 min-w-0">
+                <div className="flex flex-wrap items-center gap-2 text-xs">
+                  <span className="font-mono font-semibold text-blue-600 dark:text-blue-400">{f.findingCode}</span>
+                  <span className="text-slate-300 dark:text-slate-700">·</span>
+                  <span className={`font-mono font-bold uppercase ${severityColor(f.severity)}`}>
+                    {f.severity} ({f.cvssScore.toFixed(1)})
+                  </span>
+                  <span className="text-slate-300 dark:text-slate-700">·</span>
+                  <span className="font-mono text-slate-500">{f.asset}</span>
+                  {f.cveId && (
+                    <>
+                      <span className="text-slate-300 dark:text-slate-700">·</span>
+                      <span className="font-mono text-slate-600 dark:text-slate-300">{f.cveId}</span>
+                    </>
+                  )}
+                </div>
+                <div className="text-sm font-semibold text-slate-900 dark:text-slate-100">{f.title}</div>
+                {f.description && <p className="text-xs text-slate-600 dark:text-slate-400">{f.description}</p>}
+                {f.remediation && (
+                  <p className="text-xs text-slate-500 dark:text-slate-400">
+                    <strong className="text-slate-700 dark:text-slate-300">Remediation:</strong> {f.remediation}
+                  </p>
+                )}
+                <div className="text-[11px] font-mono text-slate-400">
+                  {f.cvssVector} · Owner: {f.owner} · Source: {f.sourceModule}
+                </div>
+              </div>
+
+              <div className="flex items-center gap-2 shrink-0">
+                <select
+                  value={f.status}
+                  onChange={(e) => handleStatusChange(f.id, e.target.value as FindingStatus)}
+                  className="px-2.5 py-1.5 rounded-md text-xs font-medium bg-slate-50 dark:bg-[#0b0f15] border border-slate-200 dark:border-slate-700 text-slate-800 dark:text-slate-200"
+                >
+                  <option value="Open">Open</option>
+                  <option value="In Remediation">In Remediation</option>
+                  <option value="Retest Ready">Retest Ready</option>
+                  <option value="Verified Fixed">Verified Fixed</option>
+                </select>
+                <button
+                  type="button"
+                  onClick={() => handleDeleteFinding(f.id)}
+                  title="Delete finding"
+                  className="p-1.5 rounded-md text-slate-400 hover:text-red-500 transition-colors"
+                >
+                  <Trash2 size={14} />
+                </button>
+              </div>
+            </div>
+          ))}
+          {filteredFindings.length === 0 && (
+            <div className="p-10 text-center text-xs text-slate-500 space-y-1">
+              <CheckCircle2 size={20} className="mx-auto text-emerald-500" />
+              <div>No penetration testing findings match the active filter.</div>
+            </div>
+          )}
         </div>
       </div>
     </div>

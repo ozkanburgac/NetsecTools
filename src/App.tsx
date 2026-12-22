@@ -30,6 +30,11 @@ import {
   Columns2,
   Maximize2,
   Minimize2,
+  Crosshair,
+  Code2,
+  Container,
+  Flame,
+  Building2,
 } from 'lucide-react';
 import { clsx } from 'clsx';
 import { twMerge } from 'tailwind-merge';
@@ -88,6 +93,12 @@ import {
 } from './components/WorkspaceNavigation';
 import CorporateExecutiveStrip from './components/CorporateExecutiveStrip';
 import ComplianceRiskCenterView from './components/ComplianceRiskCenterView';
+import BreachAttackSimView from './components/BreachAttackSimView';
+import DetectionStudioView from './components/DetectionStudioView';
+import EnterpriseCmdbView from './components/EnterpriseCmdbView';
+import DockerPostureInspectorView from './components/DockerPostureInspectorView';
+import HoneypotCanaryView from './components/HoneypotCanaryView';
+import MultiTenantPortalView from './components/MultiTenantPortalView';
 import GlobalAlertDrawer, { useGlobalAlertFeed } from './components/GlobalAlertDrawer';
 import {
   useWorkspaceNavigation,
@@ -215,7 +226,14 @@ function AppContent({
             if (!next.includes('compliance')) next = [...next, 'compliance'];
             localStorage.setItem('netsec_migrated_compliance_v1', '1');
           }
-          if (!migratedGeoMap || !migratedMetasploit || !migratedIocDb || !migratedSyslogSiem || !migratedSocCases || !migratedSoarHub || !migratedCompliance) {
+          const migratedHybridModules = localStorage.getItem('netsec_migrated_hybrid_modules_v1');
+          if (!migratedHybridModules) {
+            for (const hybridId of ['bas', 'detectionstudio', 'cmdb', 'dockerposture', 'deception', 'tenantportal']) {
+              if (!next.includes(hybridId)) next = [...next, hybridId];
+            }
+            localStorage.setItem('netsec_migrated_hybrid_modules_v1', '1');
+          }
+          if (!migratedGeoMap || !migratedMetasploit || !migratedIocDb || !migratedSyslogSiem || !migratedSocCases || !migratedSoarHub || !migratedCompliance || !migratedHybridModules) {
             localStorage.setItem('netsec_enabled_tabs', JSON.stringify(next));
           }
           return next;
@@ -229,8 +247,10 @@ function AppContent({
     localStorage.setItem('netsec_migrated_soccases_v1', '1');
     localStorage.setItem('netsec_migrated_soarhub_v1', '1');
     localStorage.setItem('netsec_migrated_compliance_v1', '1');
+    localStorage.setItem('netsec_migrated_hybrid_modules_v1', '1');
     return [
-      'dashboard', 'compliance', 'metadefender', 'secmon', 'syslogsiem', 'soccases', 'soarhub', 'threathistory', 'networkmap', 'reportgen',
+      'dashboard', 'compliance', 'bas', 'detectionstudio', 'cmdb', 'dockerposture', 'deception', 'tenantportal',
+      'metadefender', 'secmon', 'syslogsiem', 'soccases', 'soarhub', 'threathistory', 'networkmap', 'reportgen',
       'iocdb', 'threatgeomap', 'fingerprint', 'dns', 'ping', 'portscan', 'nmap', 'zmap',
       'nettools', 'webanalysis', 'smtp', 'emailtest', 'webshell', 'vulnscan', 'metasploit',
       'threatintel', 'osint', 'pcap', 'ipcalc', 'wpscan', 'cve', 'password', 'settings'
@@ -322,7 +342,8 @@ function AppContent({
 
   const handleResetTabs = () => {
     const defaultTabs = [
-      'dashboard', 'compliance', 'metadefender', 'secmon', 'syslogsiem', 'soccases', 'soarhub', 'threathistory', 'networkmap', 'reportgen',
+      'dashboard', 'compliance', 'bas', 'detectionstudio', 'cmdb', 'dockerposture', 'deception', 'tenantportal',
+      'metadefender', 'secmon', 'syslogsiem', 'soccases', 'soarhub', 'threathistory', 'networkmap', 'reportgen',
       'iocdb', 'threatgeomap', 'fingerprint', 'dns', 'ping', 'portscan', 'nmap', 'zmap',
       'nettools', 'webanalysis', 'smtp', 'emailtest', 'webshell', 'vulnscan', 'metasploit',
       'threatintel', 'osint', 'pcap', 'ipcalc', 'wpscan', 'cve', 'password', 'settings'
@@ -431,6 +452,14 @@ function AppContent({
     { id: 'threathistory', name: 'SIEM Threat History', category: 'Overview & SIEM', icon: ShieldAlert },
     { id: 'networkmap', name: 'Network Topology Map', category: 'Overview & SIEM', icon: Globe },
     { id: 'reportgen', name: 'Security Report Generator', category: 'Overview & SIEM', icon: FileText },
+
+    // Hybrid Pentest & Defense Modules
+    { id: 'bas', name: 'Breach & Attack Simulation', category: 'Hybrid Pentest & Defense', icon: Crosshair },
+    { id: 'detectionstudio', name: 'Detection Engineering Studio', category: 'Hybrid Pentest & Defense', icon: Code2 },
+    { id: 'cmdb', name: 'Enterprise CMDB Inventory', category: 'Hybrid Pentest & Defense', icon: Server },
+    { id: 'dockerposture', name: 'Docker & Host Posture (CIS)', category: 'Hybrid Pentest & Defense', icon: Container },
+    { id: 'deception', name: 'Honeypot & Canary Tokens', category: 'Hybrid Pentest & Defense', icon: Flame },
+    { id: 'tenantportal', name: 'Multi-Tenant Client Portal', category: 'Hybrid Pentest & Defense', icon: Building2 },
 
     // Dedicated Security Monitoring Service Menu
     { id: 'secmon', name: 'Security Monitoring Service', category: 'Security Monitoring Service', icon: Activity },
@@ -1170,6 +1199,12 @@ function AppContent({
                 }}
               />
             )}
+            {activeTab === 'bas' && <BreachAttackSimView onNavigateTab={handleSelectNavTab} />}
+            {activeTab === 'detectionstudio' && <DetectionStudioView />}
+            {activeTab === 'cmdb' && <EnterpriseCmdbView />}
+            {activeTab === 'dockerposture' && <DockerPostureInspectorView />}
+            {activeTab === 'deception' && <HoneypotCanaryView onNavigateTab={handleSelectNavTab} />}
+            {activeTab === 'tenantportal' && <MultiTenantPortalView />}
             {activeTab === 'metadefender' && <MetaDefenderSandbox initialTarget={globalTarget} />}
             {activeTab === 'secmon' && (
               <SecurityMonitoringService

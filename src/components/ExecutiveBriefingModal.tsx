@@ -24,6 +24,7 @@ interface BriefingSchedule {
   id: string;
   name: string;
   cadence: 'daily' | 'weekly' | 'monthly';
+  cronExpression?: string;
   audience: string;
   recipients: string[];
   sections: string[];
@@ -68,6 +69,7 @@ export default function ExecutiveBriefingModal({
   const [newSched, setNewSched] = useState({
     name: '',
     cadence: 'weekly' as 'daily' | 'weekly' | 'monthly',
+    cronExpression: '0 8 * * 1',
     audience: 'CISO & Board Risk Committee',
     recipients: 'ciso@enterprise.local, compliance@enterprise.local',
   });
@@ -153,6 +155,7 @@ export default function ExecutiveBriefingModal({
         body: JSON.stringify({
           name: newSched.name.trim(),
           cadence: newSched.cadence,
+          cronExpression: newSched.cronExpression.trim() || undefined,
           audience: newSched.audience.trim() || 'Executive Leadership',
           recipients: newSched.recipients
             .split(',')
@@ -169,6 +172,7 @@ export default function ExecutiveBriefingModal({
       setNewSched({
         name: '',
         cadence: 'weekly',
+        cronExpression: '0 8 * * 1',
         audience: 'CISO & Board Risk Committee',
         recipients: 'ciso@enterprise.local, compliance@enterprise.local',
       });
@@ -397,7 +401,14 @@ export default function ExecutiveBriefingModal({
                     <option value="monthly">Monthly</option>
                   </select>
                 </div>
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+                  <input
+                    type="text"
+                    value={newSched.cronExpression}
+                    onChange={(e) => setNewSched({ ...newSched, cronExpression: e.target.value })}
+                    placeholder="5-field POSIX cron (0 8 * * 1)"
+                    className="px-3 py-2 rounded-md font-mono bg-white dark:bg-[#0b0f15] border border-slate-200 dark:border-slate-700"
+                  />
                   <input
                     type="text"
                     value={newSched.audience}
@@ -440,6 +451,14 @@ export default function ExecutiveBriefingModal({
                       <span className="font-mono capitalize text-blue-600 dark:text-blue-400">
                         {sched.cadence}
                       </span>
+                      {sched.cronExpression && (
+                        <>
+                          <span className="text-slate-400" aria-hidden="true">·</span>
+                          <span className="font-mono text-slate-500 dark:text-slate-400">
+                            {sched.cronExpression}
+                          </span>
+                        </>
+                      )}
                       <span className="text-slate-400" aria-hidden="true">·</span>
                       <span
                         className={

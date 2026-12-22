@@ -181,6 +181,9 @@ export interface ExecutiveBriefingSchedule {
   id: string;
   name: string;
   cadence: BriefingCadence;
+  cronExpression: string;
+  timezone: string;
+  autoDispatch: boolean;
   audience: string;
   recipients: string[];
   sections: string[];
@@ -281,8 +284,75 @@ db.exec(`
   );
 `);
 
-function computeNextRunIso(cadence: BriefingCadence, fromDate = new Date()): string {
+// Idempotent schema migrations for cron scheduling metadata
+(() => {
+  const cols = db.prepare("PRAGMA table_info(executive_briefing_schedules)").all() as Array<{ name: string }>;
+  const names = new Set(cols.map((c) => c.name));
+  if (!names.has("cron_expression")) {
+    db.exec("ALTER TABLE executive_briefing_schedules ADD COLUMN cron_expression TEXT NOT NULL DEFAULT '0 8 * * 1'");
+  }
+  if (!names.has("timezone")) {
+    db.exec("ALTER TABLE executive_briefing_schedules ADD COLUMN timezone TEXT NOT NULL DEFAULT 'UTC'");
+  }
+  if (!names.has("auto_dispatch")) {
+    db.exec("ALTER TABLE executive_briefing_schedules ADD COLUMN auto_dispatch INTEGER NOT NULL DEFAULT 1");
+  }
+})();
+
+export function defaultCronForCadence(cadence: BriefingCadence): string {
+  if (cadence === "daily") return "0 7 * * *";
+  if (cadence === "monthly") return "0 8 1 * *";
+  return "0 8 * * 1";
+}
+
+export function validateCronExpression(raw: string): { valid: boolean; normalized: string; error?: string } {
+  const cleaned = String(raw || "").trim().replace(/\s+/g, " ");
+  const parts = cleaned.split(" ");
+  if (parts.length !== 5) {
+    return { valid: false, normalized: cleaned, error: "Cron expression must have exactly 5 fields (min hour dom month dow)." };
+  }
+  const fieldPattern = /^(\*|\d+(-\d+)?(,\d+(-\d+)?)*)(\/\d+)?$/;
+  for (const p of parts) {
+    if (!fieldPattern.test(p)) {
+      return { valid: false, normalized: cleaned, error: `Invalid cron field syntax: "${p}".` };
+    }
+  }
+  return { valid: true, normalized: cleaned };
+}
+
+function computeNextRunIso(cadence: BriefingCadence, fromDate = new Date(), cronExpression?: string): string {
   const next = new Date(fromDate.getTime());
+  const cron = cronExpression ? validateCronExpression(cronExpression) : null;
+  if (cron?.valid) {
+    const [minStr, hourStr, domStr, , dowStr] = cron.normalized.split(" ");
+    const minute = /^\d+$/.test(minStr) ? Math.min(59, Number(minStr)) : 0;
+    const hour = /^\d+$/.test(hourStr) ? Math.min(23, Number(hourStr)) : 8;
+    if (/^\d+$/.test(domStr)) {
+      next.setUTCMonth(next.getUTCMonth() + 1, Math.max(1, Math.min(28, Number(domStr))));
+      next.setUTCHours(hour, minute, 0, 0);
+      return next.toISOString();
+    }
+    if (dowStr !== "*") {
+      const targetDays = dowStr
+        .split(",")
+        .map((d) => Number(d))
+        .filter((d) => Number.isInteger(d) && d >= 0 && d <= 6);
+      if (targetDays.length > 0) {
+        for (let add = 1; add <= 7; add++) {
+          const probe = new Date(fromDate.getTime());
+          probe.setUTCDate(probe.getUTCDate() + add);
+          probe.setUTCHours(hour, minute, 0, 0);
+          if (targetDays.includes(probe.getUTCDay())) {
+            return probe.toISOString();
+          }
+        }
+      }
+    }
+    next.setUTCDate(next.getUTCDate() + 1);
+    next.setUTCHours(hour, minute, 0, 0);
+    return next.toISOString();
+  }
+
   if (cadence === "daily") {
     next.setUTCDate(next.getUTCDate() + 1);
     next.setUTCHours(7, 0, 0, 0);
@@ -1434,6 +1504,9 @@ export function listBriefingSchedules(): ExecutiveBriefingSchedule[] {
       id: r.id,
       name: r.name,
       cadence: r.cadence as BriefingCadence,
+      cronExpression: r.cron_expression || defaultCronForCadence(r.cadence as BriefingCadence),
+      timezone: r.timezone || "UTC",
+      autoDispatch: r.auto_dispatch !== undefined ? Boolean(r.auto_dispatch) : true,
       audience: r.audience,
       recipients,
       sections,
@@ -1448,6 +1521,9 @@ export function listBriefingSchedules(): ExecutiveBriefingSchedule[] {
 export function createBriefingSchedule(input: {
   name: string;
   cadence: BriefingCadence;
+  cronExpression?: string;
+  timezone?: string;
+  autoDispatch?: boolean;
   audience: string;
   recipients?: string[];
   sections?: string[];
@@ -1458,6 +1534,12 @@ export function createBriefingSchedule(input: {
     input.cadence === "daily" || input.cadence === "weekly" || input.cadence === "monthly"
       ? input.cadence
       : "weekly";
+  const rawCron = input.cronExpression ? String(input.cronExpression) : defaultCronForCadence(cadence);
+  const cronCheck = validateCronExpression(rawCron);
+  if (!cronCheck.valid) return { ok: false, error: cronCheck.error };
+
+  const timezone = String(input.timezone || "UTC").trim().slice(0, 48) || "UTC";
+  const autoDispatch = input.autoDispatch !== undefined ? Boolean(input.autoDispatch) : true;
   const audience = String(input.audience || "Executive Leadership").trim().slice(0, 100);
   const recipients = Array.isArray(input.recipients)
     ? input.recipients.map((r) => String(r).trim()).filter(Boolean).slice(0, 15)
@@ -1469,13 +1551,25 @@ export function createBriefingSchedule(input: {
 
   const id = `sched-${crypto.randomBytes(5).toString("hex")}`;
   const createdAt = new Date().toISOString();
-  const nextRunAt = computeNextRunIso(cadence);
+  const nextRunAt = computeNextRunIso(cadence, new Date(), cronCheck.normalized);
 
   db.prepare(
     `INSERT INTO executive_briefing_schedules (
-      id, name, cadence, audience, recipients_json, sections_json, enabled, last_run_at, next_run_at, created_at
-    ) VALUES (?, ?, ?, ?, ?, ?, 1, NULL, ?, ?)`
-  ).run(id, name, cadence, audience, JSON.stringify(recipients), JSON.stringify(sections), nextRunAt, createdAt);
+      id, name, cadence, cron_expression, timezone, auto_dispatch, audience, recipients_json, sections_json, enabled, last_run_at, next_run_at, created_at
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 1, NULL, ?, ?)`
+  ).run(
+    id,
+    name,
+    cadence,
+    cronCheck.normalized,
+    timezone,
+    autoDispatch ? 1 : 0,
+    audience,
+    JSON.stringify(recipients),
+    JSON.stringify(sections),
+    nextRunAt,
+    createdAt
+  );
 
   return {
     ok: true,
@@ -1483,6 +1577,9 @@ export function createBriefingSchedule(input: {
       id,
       name,
       cadence,
+      cronExpression: cronCheck.normalized,
+      timezone,
+      autoDispatch,
       audience,
       recipients,
       sections,
@@ -1499,6 +1596,9 @@ export function updateBriefingSchedule(
   patch: Partial<{
     name: string;
     cadence: BriefingCadence;
+    cronExpression: string;
+    timezone: string;
+    autoDispatch: boolean;
     audience: string;
     recipients: string[];
     sections: string[];
@@ -1513,18 +1613,43 @@ export function updateBriefingSchedule(
     patch.cadence === "daily" || patch.cadence === "weekly" || patch.cadence === "monthly"
       ? patch.cadence
       : existing.cadence;
+
+  let cronExpression = existing.cronExpression;
+  if (patch.cronExpression !== undefined) {
+    const check = validateCronExpression(patch.cronExpression);
+    if (!check.valid) return { ok: false, error: check.error };
+    cronExpression = check.normalized;
+  } else if (patch.cadence) {
+    cronExpression = defaultCronForCadence(cadence);
+  }
+
+  const timezone = patch.timezone !== undefined ? String(patch.timezone).trim().slice(0, 48) || existing.timezone : existing.timezone;
+  const autoDispatch = patch.autoDispatch !== undefined ? Boolean(patch.autoDispatch) : existing.autoDispatch;
   const audience =
     patch.audience !== undefined ? String(patch.audience).trim().slice(0, 100) || existing.audience : existing.audience;
   const recipients = Array.isArray(patch.recipients) ? patch.recipients : existing.recipients;
   const sections = Array.isArray(patch.sections) && patch.sections.length > 0 ? patch.sections : existing.sections;
   const enabled = patch.enabled !== undefined ? Boolean(patch.enabled) : existing.enabled;
-  const nextRunAt = patch.cadence ? computeNextRunIso(cadence) : existing.nextRunAt;
+  const nextRunAt =
+    patch.cadence || patch.cronExpression ? computeNextRunIso(cadence, new Date(), cronExpression) : existing.nextRunAt;
 
   db.prepare(
     `UPDATE executive_briefing_schedules
-     SET name = ?, cadence = ?, audience = ?, recipients_json = ?, sections_json = ?, enabled = ?, next_run_at = ?
+     SET name = ?, cadence = ?, cron_expression = ?, timezone = ?, auto_dispatch = ?, audience = ?, recipients_json = ?, sections_json = ?, enabled = ?, next_run_at = ?
      WHERE id = ?`
-  ).run(name, cadence, audience, JSON.stringify(recipients), JSON.stringify(sections), enabled ? 1 : 0, nextRunAt, id);
+  ).run(
+    name,
+    cadence,
+    cronExpression,
+    timezone,
+    autoDispatch ? 1 : 0,
+    audience,
+    JSON.stringify(recipients),
+    JSON.stringify(sections),
+    enabled ? 1 : 0,
+    nextRunAt,
+    id
+  );
 
   return {
     ok: true,
@@ -1532,6 +1657,9 @@ export function updateBriefingSchedule(
       ...existing,
       name,
       cadence,
+      cronExpression,
+      timezone,
+      autoDispatch,
       audience,
       recipients,
       sections,

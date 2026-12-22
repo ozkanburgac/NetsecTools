@@ -15,10 +15,13 @@ import {
   Timer,
   ShieldCheck,
   CalendarClock,
+  OctagonAlert,
 } from 'lucide-react';
 import { useSecurityMonitor } from '../context/SecurityMonitorContext';
 import type { CorporateProfile } from '../hooks/useWorkspaceNavigation';
 import ExecutiveBriefingModal from './ExecutiveBriefingModal';
+import ExecutiveBriefingCronDropdown from './ExecutiveBriefingCronDropdown';
+import HybridGuardrailCenterModal from './HybridGuardrailCenterModal';
 import {
   useLiveTick,
   formatDurationCompact,
@@ -168,17 +171,24 @@ export default function CorporateExecutiveStrip({
   const [metrics, setMetrics] = useState<ExecutiveMetrics | null>(null);
   const [refreshing, setRefreshing] = useState(false);
   const [isBriefingModalOpen, setIsBriefingModalOpen] = useState(false);
+  const [isGuardrailModalOpen, setIsGuardrailModalOpen] = useState(false);
+  const [killSwitchActive, setKillSwitchActive] = useState(false);
 
   const loadExecutiveMetrics = useCallback(async () => {
     setRefreshing(true);
     try {
-      const [siemRes, casesRes, driftRes, complianceRes, briefRes] = await Promise.all([
+      const [siemRes, casesRes, driftRes, complianceRes, briefRes, guardRes] = await Promise.all([
         fetch('/api/siem/syslog/status').catch(() => null),
         fetch('/api/soc/cases').catch(() => null),
         fetch('/api/soar/drift-rules').catch(() => null),
         fetch('/api/compliance/posture').catch(() => null),
         fetch('/api/briefings/schedules').catch(() => null),
+        fetch('/api/hybrid/guardrails').catch(() => null),
       ]);
+      if (guardRes && guardRes.ok) {
+        const gData = await guardRes.json();
+        setKillSwitchActive(Boolean(gData?.killSwitchActive));
+      }
 
       const siem = siemRes && siemRes.ok ? await siemRes.json() : null;
       const casesData = casesRes && casesRes.ok ? await casesRes.json() : null;
@@ -413,6 +423,30 @@ export default function CorporateExecutiveStrip({
               </span>
             </span>
           </button>
+
+          <button
+            type="button"
+            data-testid="executive-guardrails-trigger"
+            onClick={() => setIsGuardrailModalOpen(true)}
+            className={`px-3 py-2 rounded-lg border text-xs font-semibold inline-flex items-center gap-1.5 transition-colors whitespace-nowrap ${
+              killSwitchActive
+                ? 'border-red-500/50 bg-red-600 text-white hover:bg-red-500'
+                : 'border-slate-200 dark:border-slate-700/80 bg-slate-50 dark:bg-slate-900 hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-200'
+            }`}
+            title="Manage authorized scope guardrails, emergency kill-switch, and pentest-to-SIEM controls"
+          >
+            <OctagonAlert size={14} className={killSwitchActive ? 'text-white' : 'text-amber-600 dark:text-amber-400'} />
+            <span>{killSwitchActive ? 'Kill-Switch ACTIVE' : 'Guardrails'}</span>
+          </button>
+
+          <ExecutiveBriefingCronDropdown
+            organizationName={corporateProfile.organizationName}
+            department={corporateProfile.department}
+            onSchedulesChanged={(activeCount) =>
+              setMetrics((prev) => (prev ? { ...prev, activeBriefingSchedules: activeCount } : prev))
+            }
+            onOpenFullModal={() => setIsBriefingModalOpen(true)}
+          />
 
           <button
             type="button"
@@ -677,6 +711,13 @@ export default function CorporateExecutiveStrip({
           setMetrics((prev) => (prev ? { ...prev, activeBriefingSchedules: activeCount } : prev))
         }
         onOpenComplianceCenter={() => onNavigateTab('compliance')}
+      />
+
+      {/* Hybrid Scope Guardrails, Kill-Switch & Pentest-to-SIEM Control Center */}
+      <HybridGuardrailCenterModal
+        isOpen={isGuardrailModalOpen}
+        onClose={() => setIsGuardrailModalOpen(false)}
+        onKillSwitchChanged={(active) => setKillSwitchActive(active)}
       />
     </section>
   );

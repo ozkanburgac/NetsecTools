@@ -1,0 +1,37 @@
+# Enterprise TLS 1.3 Reverse Proxy for NetSec Hybrid Pentest & SIEM Console
+# Replace CADDY_DOMAIN in .env with your internal FQDN (e.g. secops.corp.local)
+{$CADDY_DOMAIN:localhost} {
+	encode zstd gzip
+
+	tls internal {
+		protocols tls1.3
+		# Optional Mutual TLS (mTLS) client certificate verification:
+		# Uncomment and mount your enterprise Root CA PEM at /etc/caddy/certs/client-ca.pem
+		# client_auth {
+		# 	mode require_and_verify
+		# 	trusted_ca_cert_file /etc/caddy/certs/client-ca.pem
+		# }
+	}
+
+	header {
+		Strict-Transport-Security "max-age=31536000; includeSubDomains"
+		X-Content-Type-Options "nosniff"
+		X-Frame-Options "SAMEORIGIN"
+		Referrer-Policy "strict-origin-when-cross-origin"
+		-Server
+	}
+
+	# Route Keycloak OIDC authentication traffic under /auth
+	handle_path /auth/* {
+		reverse_proxy keycloak:8080
+	}
+
+	# Proxy SSE & Web UI / REST API to NetSec Hybrid SIEM server
+	handle {
+		reverse_proxy netsec-siem:3000 {
+			flush_interval -1
+			header_up X-Forwarded-Proto {scheme}
+			header_up X-Real-IP {remote_host}
+		}
+	}
+}

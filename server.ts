@@ -171,6 +171,7 @@ import {
   generateExecutiveBriefing,
   listBriefingHistory,
 } from "./src/utils/complianceRiskService.server.ts";
+import { registerEnterpriseHybridRoutes } from "./src/utils/enterpriseHybridRoutes.server.ts";
 import {
   getEdlFeedConfig,
   updateEdlFeedConfig,
@@ -1247,6 +1248,7 @@ async function startServer() {
       const bindHost = typeof req.body?.bindHost === "string" ? req.body.bindHost.trim() : undefined;
       const udpPort = req.body?.udpPort !== undefined ? Number(req.body.udpPort) : undefined;
       const tcpPort = req.body?.tcpPort !== undefined ? Number(req.body.tcpPort) : undefined;
+      const tlsPort = req.body?.tlsPort !== undefined ? Number(req.body.tlsPort) : undefined;
 
       if (udpPort !== undefined && (!Number.isInteger(udpPort) || udpPort < 1 || udpPort > 65535)) {
         return res.status(400).json({ error: "Invalid UDP port (must be 1-65535)." });
@@ -1254,8 +1256,11 @@ async function startServer() {
       if (tcpPort !== undefined && (!Number.isInteger(tcpPort) || tcpPort < 1 || tcpPort > 65535)) {
         return res.status(400).json({ error: "Invalid TCP port (must be 1-65535)." });
       }
+      if (tlsPort !== undefined && (!Number.isInteger(tlsPort) || tlsPort < 1 || tlsPort > 65535)) {
+        return res.status(400).json({ error: "Invalid TLS port (must be 1-65535)." });
+      }
 
-      const status = await startSyslogCollector({ bindHost, udpPort, tcpPort });
+      const status = await startSyslogCollector({ bindHost, udpPort, tcpPort, tlsPort });
       return res.json(status);
     } catch (err: any) {
       return res.status(500).json({ error: err?.message || "Failed to update syslog listener." });
@@ -10356,6 +10361,9 @@ Sent automatically by NetSec Port Monitoring Engine.
       return res.status(500).json({ error: err.message || "Failed to generate remediation guide" });
     }
   });
+
+  // Register Corporate Hybrid Pentesting & Monitoring APIs
+  registerEnterpriseHybridRoutes(app, { requireSocRole, getReqClientIp });
 
   // Ensure unmatched /api/* routes always return JSON 404 instead of falling through to SPA HTML
   app.use("/api", (req, res) => {
