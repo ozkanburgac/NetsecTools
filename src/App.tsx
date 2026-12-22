@@ -30,6 +30,10 @@ import {
   Columns2,
   Maximize2,
   Minimize2,
+  Container,
+  Crosshair,
+  FileCode2,
+  Building2,
 } from 'lucide-react';
 import { clsx } from 'clsx';
 import { twMerge } from 'tailwind-merge';
@@ -89,6 +93,13 @@ import {
 import CorporateExecutiveStrip from './components/CorporateExecutiveStrip';
 import ComplianceRiskCenterView from './components/ComplianceRiskCenterView';
 import GlobalAlertDrawer, { useGlobalAlertFeed } from './components/GlobalAlertDrawer';
+import DockerPostureInspectorView from './components/DockerPostureInspectorView';
+import BreachAttackSimView from './components/BreachAttackSimView';
+import EnterpriseCmdbView from './components/EnterpriseCmdbView';
+import HoneypotCanaryView from './components/HoneypotCanaryView';
+import DetectionStudioView from './components/DetectionStudioView';
+import MultiTenantPortalView from './components/MultiTenantPortalView';
+import HybridGuardrailCenterModal from './components/HybridGuardrailCenterModal';
 import {
   useWorkspaceNavigation,
   type WorkspacePreset,
@@ -152,7 +163,48 @@ function AppContent({
   const [quickActionPanel, setQuickActionPanel] = useState<QuickActionPanelData | null>(null);
   const [pendingSandboxPayload, setPendingSandboxPayload] = useState<IncomingSandboxPayload | null>(null);
   const [isAlertDrawerOpen, setIsAlertDrawerOpen] = useState(false);
+  const [isGuardrailModalOpen, setIsGuardrailModalOpen] = useState(false);
+  const [killSwitchActive, setKillSwitchActive] = useState(false);
+  const [enterpriseTenants, setEnterpriseTenants] = useState<Array<{ id: string; name: string; environment: string }>>([]);
+  const [activeTenantId, setActiveTenantId] = useState<string>(() => {
+    try {
+      return localStorage.getItem('netsec_active_tenant_id') || 'tenant-hq';
+    } catch {
+      return 'tenant-hq';
+    }
+  });
   const globalAlertFeed = useGlobalAlertFeed(25000);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem('netsec_active_tenant_id', activeTenantId);
+    } catch {}
+  }, [activeTenantId]);
+
+  useEffect(() => {
+    let active = true;
+    (async () => {
+      try {
+        const [tenantsRes, guardRes] = await Promise.all([
+          fetch('/api/enterprise/tenants'),
+          fetch('/api/guardrails/state'),
+        ]);
+        if (active && tenantsRes.ok) {
+          const data = await tenantsRes.json();
+          if (Array.isArray(data.tenants)) setEnterpriseTenants(data.tenants);
+        }
+        if (active && guardRes.ok) {
+          const g = await guardRes.json();
+          setKillSwitchActive(Boolean(g?.killSwitch?.active));
+        }
+      } catch {
+        // Ignore startup network hiccup
+      }
+    })();
+    return () => {
+      active = false;
+    };
+  }, []);
 
   const workspaceNav = useWorkspaceNavigation();
 
@@ -215,7 +267,14 @@ function AppContent({
             if (!next.includes('compliance')) next = [...next, 'compliance'];
             localStorage.setItem('netsec_migrated_compliance_v1', '1');
           }
-          if (!migratedGeoMap || !migratedMetasploit || !migratedIocDb || !migratedSyslogSiem || !migratedSocCases || !migratedSoarHub || !migratedCompliance) {
+          const migratedHybridEnterprise = localStorage.getItem('netsec_migrated_enterprise_hybrid_v1');
+          if (!migratedHybridEnterprise) {
+            for (const newId of ['tenantportal', 'cmdb', 'dockerposture', 'baspurple', 'honeypot', 'detectionstudio']) {
+              if (!next.includes(newId)) next = [...next, newId];
+            }
+            localStorage.setItem('netsec_migrated_enterprise_hybrid_v1', '1');
+          }
+          if (!migratedGeoMap || !migratedMetasploit || !migratedIocDb || !migratedSyslogSiem || !migratedSocCases || !migratedSoarHub || !migratedCompliance || !migratedHybridEnterprise) {
             localStorage.setItem('netsec_enabled_tabs', JSON.stringify(next));
           }
           return next;
@@ -229,8 +288,10 @@ function AppContent({
     localStorage.setItem('netsec_migrated_soccases_v1', '1');
     localStorage.setItem('netsec_migrated_soarhub_v1', '1');
     localStorage.setItem('netsec_migrated_compliance_v1', '1');
+    localStorage.setItem('netsec_migrated_enterprise_hybrid_v1', '1');
     return [
-      'dashboard', 'compliance', 'metadefender', 'secmon', 'syslogsiem', 'soccases', 'soarhub', 'threathistory', 'networkmap', 'reportgen',
+      'dashboard', 'compliance', 'tenantportal', 'cmdb', 'dockerposture', 'baspurple', 'honeypot', 'detectionstudio',
+      'metadefender', 'secmon', 'syslogsiem', 'soccases', 'soarhub', 'threathistory', 'networkmap', 'reportgen',
       'iocdb', 'threatgeomap', 'fingerprint', 'dns', 'ping', 'portscan', 'nmap', 'zmap',
       'nettools', 'webanalysis', 'smtp', 'emailtest', 'webshell', 'vulnscan', 'metasploit',
       'threatintel', 'osint', 'pcap', 'ipcalc', 'wpscan', 'cve', 'password', 'settings'
@@ -322,7 +383,8 @@ function AppContent({
 
   const handleResetTabs = () => {
     const defaultTabs = [
-      'dashboard', 'compliance', 'metadefender', 'secmon', 'syslogsiem', 'soccases', 'soarhub', 'threathistory', 'networkmap', 'reportgen',
+      'dashboard', 'compliance', 'tenantportal', 'cmdb', 'dockerposture', 'baspurple', 'honeypot', 'detectionstudio',
+      'metadefender', 'secmon', 'syslogsiem', 'soccases', 'soarhub', 'threathistory', 'networkmap', 'reportgen',
       'iocdb', 'threatgeomap', 'fingerprint', 'dns', 'ping', 'portscan', 'nmap', 'zmap',
       'nettools', 'webanalysis', 'smtp', 'emailtest', 'webshell', 'vulnscan', 'metasploit',
       'threatintel', 'osint', 'pcap', 'ipcalc', 'wpscan', 'cve', 'password', 'settings'
@@ -425,12 +487,20 @@ function AppContent({
     // Overview & SIEM Monitoring
     { id: 'dashboard', name: 'Dashboard Overview', category: 'Overview & SIEM', icon: LayoutDashboard },
     { id: 'compliance', name: 'Compliance & Risk Posture', category: 'Overview & SIEM', icon: ShieldCheck },
+    { id: 'tenantportal', name: 'Multi-Tenant Executive Portal', category: 'Overview & SIEM', icon: Building2 },
+    { id: 'cmdb', name: 'Enterprise CMDB & Assets', category: 'Overview & SIEM', icon: Database },
     { id: 'syslogsiem', name: 'SIEM Syslog Collector', category: 'Overview & SIEM', icon: Radio },
     { id: 'soccases', name: 'SOC Cases & Governance', category: 'Overview & SIEM', icon: Briefcase },
     { id: 'soarhub', name: 'SOAR & Defense Hub', category: 'Overview & SIEM', icon: Zap },
     { id: 'threathistory', name: 'SIEM Threat History', category: 'Overview & SIEM', icon: ShieldAlert },
     { id: 'networkmap', name: 'Network Topology Map', category: 'Overview & SIEM', icon: Globe },
     { id: 'reportgen', name: 'Security Report Generator', category: 'Overview & SIEM', icon: FileText },
+
+    // Hybrid Validation & Deception
+    { id: 'dockerposture', name: 'Docker & Host Posture', category: 'Hybrid Validation & Deception', icon: Container },
+    { id: 'baspurple', name: 'Breach & Attack Simulation', category: 'Hybrid Validation & Deception', icon: Crosshair },
+    { id: 'honeypot', name: 'Honeypot & Canary Deception', category: 'Hybrid Validation & Deception', icon: Radar },
+    { id: 'detectionstudio', name: 'Detection Studio (Sigma/YARA)', category: 'Hybrid Validation & Deception', icon: FileCode2 },
 
     // Dedicated Security Monitoring Service Menu
     { id: 'secmon', name: 'Security Monitoring Service', category: 'Security Monitoring Service', icon: Activity },
@@ -809,6 +879,11 @@ function AppContent({
         profile={workspaceNav.corporateProfile}
         socUser={socUser}
         onEditProfile={() => openCustomizer('corporate')}
+        tenants={enterpriseTenants}
+        activeTenantId={activeTenantId}
+        onSelectTenant={setActiveTenantId}
+        killSwitchActive={killSwitchActive}
+        onOpenGuardrails={() => setIsGuardrailModalOpen(true)}
       />
 
       <div className="flex flex-1 min-h-0 overflow-hidden">
@@ -913,6 +988,8 @@ function AppContent({
                   <CorporateExecutiveStrip
                     corporateProfile={workspaceNav.corporateProfile}
                     onNavigateTab={handleSelectNavTab}
+                    onOpenGuardrails={() => setIsGuardrailModalOpen(true)}
+                    killSwitchActive={killSwitchActive}
                     actionsSlot={
                       <>
                         <DashboardQuickActions onResultPanel={setQuickActionPanel} />
@@ -1170,6 +1247,22 @@ function AppContent({
                 }}
               />
             )}
+            {activeTab === 'tenantportal' && (
+              <MultiTenantPortalView
+                activeTenantId={activeTenantId}
+                onSelectTenant={setActiveTenantId}
+              />
+            )}
+            {activeTab === 'cmdb' && <EnterpriseCmdbView activeTenantId={activeTenantId} />}
+            {activeTab === 'dockerposture' && <DockerPostureInspectorView />}
+            {activeTab === 'baspurple' && (
+              <BreachAttackSimView
+                activeTenantId={activeTenantId}
+                onNavigateTab={handleSelectNavTab}
+              />
+            )}
+            {activeTab === 'honeypot' && <HoneypotCanaryView activeTenantId={activeTenantId} />}
+            {activeTab === 'detectionstudio' && <DetectionStudioView />}
             {activeTab === 'metadefender' && <MetaDefenderSandbox initialTarget={globalTarget} />}
             {activeTab === 'secmon' && (
               <SecurityMonitoringService
@@ -1282,6 +1375,14 @@ function AppContent({
           if (target) setGlobalTarget(target);
           handleSelectNavTab(tabId);
         }}
+      />
+
+      {/* Hybrid Guardrail, Emergency Kill-Switch, Queued Jobs, SOAR Reliability & STIX/TAXII Modal */}
+      <HybridGuardrailCenterModal
+        isOpen={isGuardrailModalOpen}
+        activeTenantId={activeTenantId}
+        onClose={() => setIsGuardrailModalOpen(false)}
+        onKillSwitchChanged={setKillSwitchActive}
       />
     </div>
   );

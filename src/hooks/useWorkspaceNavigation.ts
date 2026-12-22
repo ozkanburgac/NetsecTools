@@ -39,6 +39,7 @@ export interface WorkspacePreset {
 
 export const DEFAULT_CATEGORIES = [
   'Overview & SIEM',
+  'Hybrid Validation & Deception',
   'Security Monitoring Service',
   'CDR & Sandbox',
   'Vulnerability & Auditing',
@@ -50,10 +51,12 @@ export const DEFAULT_CATEGORIES = [
 export const DEFAULT_PINNED_TABS = [
   'dashboard',
   'compliance',
+  'tenantportal',
   'secmon',
   'syslogsiem',
   'soarhub',
   'soccases',
+  'baspurple',
 ];
 
 export const DEFAULT_WIDGET_SPANS: Record<string, WidgetSpanMode> = {
@@ -74,14 +77,15 @@ export const WORKSPACE_PRESETS: WorkspacePreset[] = [
   {
     id: 'full_suite',
     name: 'Full Enterprise Suite',
-    description: 'All 33 security modules active with expansive 1480px workspace and 2-column telemetry grid.',
+    description: 'All 39 security, hybrid testing, deception, and monitoring modules active with expansive 1480px workspace.',
     enabledTabIds: [
-      'dashboard', 'compliance', 'metadefender', 'secmon', 'syslogsiem', 'soccases', 'soarhub', 'threathistory', 'networkmap', 'reportgen',
+      'dashboard', 'compliance', 'tenantportal', 'cmdb', 'dockerposture', 'baspurple', 'honeypot', 'detectionstudio',
+      'metadefender', 'secmon', 'syslogsiem', 'soccases', 'soarhub', 'threathistory', 'networkmap', 'reportgen',
       'iocdb', 'threatgeomap', 'fingerprint', 'dns', 'ping', 'portscan', 'nmap', 'zmap',
       'nettools', 'webanalysis', 'smtp', 'emailtest', 'webshell', 'vulnscan', 'metasploit',
       'threatintel', 'osint', 'pcap', 'ipcalc', 'wpscan', 'cve', 'password', 'settings',
     ],
-    pinnedTabIds: ['dashboard', 'compliance', 'secmon', 'syslogsiem', 'soarhub', 'soccases'],
+    pinnedTabIds: ['dashboard', 'compliance', 'tenantportal', 'secmon', 'syslogsiem', 'soarhub', 'soccases', 'baspurple'],
     navLayout: 'sidebar',
     canvasWidth: 'wide',
     dashboardGrid: 'expansive',
@@ -89,25 +93,25 @@ export const WORKSPACE_PRESETS: WorkspacePreset[] = [
   {
     id: 'soc_ops',
     name: 'SOC Operations Center',
-    description: 'Focused on real-time SIEM ingestion, SOAR playbooks, case management, compliance posture, and executive reporting.',
+    description: 'Focused on real-time SIEM ingestion, SOAR playbooks, detection engineering, deception, case management, and tenant SLAs.',
     enabledTabIds: [
-      'dashboard', 'compliance', 'secmon', 'syslogsiem', 'soccases', 'soarhub', 'threathistory',
-      'iocdb', 'threatgeomap', 'reportgen', 'metadefender', 'settings',
+      'dashboard', 'compliance', 'tenantportal', 'cmdb', 'detectionstudio', 'honeypot', 'secmon',
+      'syslogsiem', 'soccases', 'soarhub', 'threathistory', 'iocdb', 'threatgeomap', 'reportgen', 'metadefender', 'settings',
     ],
-    pinnedTabIds: ['dashboard', 'compliance', 'syslogsiem', 'soarhub', 'soccases', 'secmon'],
+    pinnedTabIds: ['dashboard', 'compliance', 'syslogsiem', 'soarhub', 'soccases', 'detectionstudio'],
     navLayout: 'sidebar',
     canvasWidth: 'full',
     dashboardGrid: 'expansive',
   },
   {
     id: 'threat_hunt',
-    name: 'Threat Intelligence & Forensics',
-    description: 'Streamlined for threat intelligence, IOC enrichment, CVE triage, PCAP forensics, and external recon.',
+    name: 'Threat Intelligence & Purple Team',
+    description: 'Streamlined for BAS validation, Sigma/YARA engineering, honeypots, IOC enrichment, CVE triage, and PCAP forensics.',
     enabledTabIds: [
-      'dashboard', 'compliance', 'osint', 'threatintel', 'iocdb', 'threatgeomap', 'cve',
-      'pcap', 'webanalysis', 'dns', 'fingerprint', 'metadefender', 'settings',
+      'dashboard', 'compliance', 'baspurple', 'detectionstudio', 'honeypot', 'dockerposture', 'cmdb',
+      'osint', 'threatintel', 'iocdb', 'threatgeomap', 'cve', 'pcap', 'webanalysis', 'dns', 'fingerprint', 'metadefender', 'settings',
     ],
-    pinnedTabIds: ['dashboard', 'osint', 'iocdb', 'cve', 'pcap'],
+    pinnedTabIds: ['dashboard', 'baspurple', 'detectionstudio', 'honeypot', 'iocdb', 'pcap'],
     navLayout: 'rail',
     canvasWidth: 'full',
     dashboardGrid: 'expansive',
@@ -115,12 +119,12 @@ export const WORKSPACE_PRESETS: WorkspacePreset[] = [
   {
     id: 'network_recon',
     name: 'Attack Surface & Compliance Audit',
-    description: 'Curated for compliance scoring, port discovery, Nmap/ZMap sweeps, vulnerability auditing, and topology mapping.',
+    description: 'Curated for compliance scoring, Docker CIS/Trivy posture, CMDB inventory, Nmap/ZMap sweeps, and vulnerability auditing.',
     enabledTabIds: [
-      'dashboard', 'compliance', 'secmon', 'nmap', 'zmap', 'portscan', 'networkmap',
+      'dashboard', 'compliance', 'cmdb', 'dockerposture', 'baspurple', 'secmon', 'nmap', 'zmap', 'portscan', 'networkmap',
       'vulnscan', 'metasploit', 'wpscan', 'webshell', 'ipcalc', 'nettools', 'ping', 'dns', 'settings',
     ],
-    pinnedTabIds: ['dashboard', 'compliance', 'secmon', 'nmap', 'vulnscan', 'networkmap'],
+    pinnedTabIds: ['dashboard', 'compliance', 'cmdb', 'dockerposture', 'nmap', 'vulnscan'],
     navLayout: 'topbar',
     canvasWidth: 'full',
     dashboardGrid: 'expansive',

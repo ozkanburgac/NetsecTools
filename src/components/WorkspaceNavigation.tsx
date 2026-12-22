@@ -75,12 +75,22 @@ interface CorporateGovernanceBarProps {
   profile: CorporateProfile;
   socUser: { username: string; role: string } | null;
   onEditProfile: () => void;
+  tenants?: Array<{ id: string; name: string; environment: string }>;
+  activeTenantId?: string;
+  onSelectTenant?: (tenantId: string) => void;
+  killSwitchActive?: boolean;
+  onOpenGuardrails?: () => void;
 }
 
 export function CorporateGovernanceBar({
   profile,
   socUser,
   onEditProfile,
+  tenants = [],
+  activeTenantId,
+  onSelectTenant,
+  killSwitchActive = false,
+  onOpenGuardrails,
 }: CorporateGovernanceBarProps) {
   const [now, setNow] = useState(() => new Date());
 
@@ -117,17 +127,49 @@ export function CorporateGovernanceBar({
         <span className="font-medium text-slate-800 dark:text-slate-200 truncate">
           {profile.organizationName}
         </span>
+        {tenants.length > 0 && onSelectTenant && (
+          <>
+            <span className="hidden sm:inline text-slate-300 dark:text-slate-700" aria-hidden="true">·</span>
+            <label className="hidden sm:inline-flex items-center gap-1 text-slate-500 dark:text-slate-400 shrink-0">
+              <span className="sr-only">Active Tenant</span>
+              <select
+                value={activeTenantId || tenants[0]?.id}
+                onChange={(e) => onSelectTenant(e.target.value)}
+                aria-label="Active Enterprise Tenant"
+                className="bg-transparent text-[11px] font-semibold text-blue-700 dark:text-blue-400 focus:outline-none cursor-pointer pr-1"
+              >
+                {tenants.map((t) => (
+                  <option key={t.id} value={t.id} className="bg-white dark:bg-[#0d1117] text-slate-900 dark:text-slate-100">
+                    {t.name} ({t.environment})
+                  </option>
+                ))}
+              </select>
+            </label>
+          </>
+        )}
         <span className="hidden md:inline text-slate-300 dark:text-slate-700" aria-hidden="true">·</span>
         <span className="hidden md:inline text-slate-500 dark:text-slate-400 truncate">
           {profile.department}
         </span>
-        <span className="hidden sm:inline text-slate-300 dark:text-slate-700" aria-hidden="true">·</span>
-        <span className="hidden sm:inline font-mono text-slate-500 dark:text-slate-400 shrink-0">
-          {profile.environment}
-        </span>
       </div>
 
       <div className="flex items-center gap-3 shrink-0">
+        {onOpenGuardrails && (
+          <button
+            type="button"
+            onClick={onOpenGuardrails}
+            className={cn(
+              'inline-flex items-center gap-1 font-semibold whitespace-nowrap transition-colors',
+              killSwitchActive
+                ? 'text-red-600 dark:text-red-400 hover:underline'
+                : 'text-slate-500 hover:text-blue-600 dark:hover:text-blue-400'
+            )}
+            title="Open Scope Guardrails, Emergency Kill-Switch, Queued Scans & Reliability Controls"
+          >
+            <ShieldAlert size={11} />
+            <span>{killSwitchActive ? 'KILL-SWITCH ACTIVE' : 'Guardrails'}</span>
+          </button>
+        )}
         {socUser && (
           <span className="hidden lg:inline text-slate-500 dark:text-slate-400 whitespace-nowrap">
             Operator: <strong className="font-medium text-slate-700 dark:text-slate-200">{socUser.username}</strong> ({socUser.role})

@@ -1,0 +1,19 @@
+global:
+  scrape_interval: 15s
+  evaluation_interval: 15s
+
+scrape_configs:
+  - job_name: "netsec-enterprise-siem"
+    metrics_path: /metrics
+    static_configs:
+      - targets: ["netsec-siem:3000"]
+        labels:
+          service: "netsec-hybrid-soc"
+          environment: "on-premise"
+
+  - job_name: "offline-feed-mirror"
+    metrics_path: /health
+    static_configs:
+      - targets: ["offline-feed-mirror:8088"]
+        labels:
+          service: "airgap-threat-mirror"
