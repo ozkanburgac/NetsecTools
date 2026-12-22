@@ -87,6 +87,8 @@ import {
   type NavTabDefinition,
 } from './components/WorkspaceNavigation';
 import CorporateExecutiveStrip from './components/CorporateExecutiveStrip';
+import ComplianceRiskCenterView from './components/ComplianceRiskCenterView';
+import GlobalAlertDrawer, { useGlobalAlertFeed } from './components/GlobalAlertDrawer';
 import {
   useWorkspaceNavigation,
   type WorkspacePreset,
@@ -149,6 +151,8 @@ function AppContent({
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [quickActionPanel, setQuickActionPanel] = useState<QuickActionPanelData | null>(null);
   const [pendingSandboxPayload, setPendingSandboxPayload] = useState<IncomingSandboxPayload | null>(null);
+  const [isAlertDrawerOpen, setIsAlertDrawerOpen] = useState(false);
+  const globalAlertFeed = useGlobalAlertFeed(25000);
 
   const workspaceNav = useWorkspaceNavigation();
 
@@ -206,7 +210,12 @@ function AppContent({
             if (!next.includes('soarhub')) next = [...next, 'soarhub'];
             localStorage.setItem('netsec_migrated_soarhub_v1', '1');
           }
-          if (!migratedGeoMap || !migratedMetasploit || !migratedIocDb || !migratedSyslogSiem || !migratedSocCases || !migratedSoarHub) {
+          const migratedCompliance = localStorage.getItem('netsec_migrated_compliance_v1');
+          if (!migratedCompliance) {
+            if (!next.includes('compliance')) next = [...next, 'compliance'];
+            localStorage.setItem('netsec_migrated_compliance_v1', '1');
+          }
+          if (!migratedGeoMap || !migratedMetasploit || !migratedIocDb || !migratedSyslogSiem || !migratedSocCases || !migratedSoarHub || !migratedCompliance) {
             localStorage.setItem('netsec_enabled_tabs', JSON.stringify(next));
           }
           return next;
@@ -219,8 +228,9 @@ function AppContent({
     localStorage.setItem('netsec_migrated_syslogsiem_v1', '1');
     localStorage.setItem('netsec_migrated_soccases_v1', '1');
     localStorage.setItem('netsec_migrated_soarhub_v1', '1');
+    localStorage.setItem('netsec_migrated_compliance_v1', '1');
     return [
-      'dashboard', 'metadefender', 'secmon', 'syslogsiem', 'soccases', 'soarhub', 'threathistory', 'networkmap', 'reportgen',
+      'dashboard', 'compliance', 'metadefender', 'secmon', 'syslogsiem', 'soccases', 'soarhub', 'threathistory', 'networkmap', 'reportgen',
       'iocdb', 'threatgeomap', 'fingerprint', 'dns', 'ping', 'portscan', 'nmap', 'zmap',
       'nettools', 'webanalysis', 'smtp', 'emailtest', 'webshell', 'vulnscan', 'metasploit',
       'threatintel', 'osint', 'pcap', 'ipcalc', 'wpscan', 'cve', 'password', 'settings'
@@ -312,7 +322,7 @@ function AppContent({
 
   const handleResetTabs = () => {
     const defaultTabs = [
-      'dashboard', 'metadefender', 'secmon', 'syslogsiem', 'soccases', 'soarhub', 'threathistory', 'networkmap', 'reportgen',
+      'dashboard', 'compliance', 'metadefender', 'secmon', 'syslogsiem', 'soccases', 'soarhub', 'threathistory', 'networkmap', 'reportgen',
       'iocdb', 'threatgeomap', 'fingerprint', 'dns', 'ping', 'portscan', 'nmap', 'zmap',
       'nettools', 'webanalysis', 'smtp', 'emailtest', 'webshell', 'vulnscan', 'metasploit',
       'threatintel', 'osint', 'pcap', 'ipcalc', 'wpscan', 'cve', 'password', 'settings'
@@ -414,6 +424,7 @@ function AppContent({
   const tabs = [
     // Overview & SIEM Monitoring
     { id: 'dashboard', name: 'Dashboard Overview', category: 'Overview & SIEM', icon: LayoutDashboard },
+    { id: 'compliance', name: 'Compliance & Risk Posture', category: 'Overview & SIEM', icon: ShieldCheck },
     { id: 'syslogsiem', name: 'SIEM Syslog Collector', category: 'Overview & SIEM', icon: Radio },
     { id: 'soccases', name: 'SOC Cases & Governance', category: 'Overview & SIEM', icon: Briefcase },
     { id: 'soarhub', name: 'SOAR & Defense Hub', category: 'Overview & SIEM', icon: Zap },
@@ -867,6 +878,9 @@ function AppContent({
             onToggleTheme={toggleTheme}
             onOpenCustomizer={openCustomizer}
             onGoHome={() => handleSelectNavTab('dashboard')}
+            alertUnreadCount={globalAlertFeed.feed?.unreadCount ?? 0}
+            alertCriticalCount={globalAlertFeed.feed?.criticalUnreadCount ?? 0}
+            onOpenAlertDrawer={() => setIsAlertDrawerOpen(true)}
           />
 
           {/* Secondary Horizontal Navigation Ribbon when Top Bar mode is active */}
@@ -1147,6 +1161,15 @@ function AppContent({
             />
 
             {/* Direct Tool / Service Views */}
+            {activeTab === 'compliance' && (
+              <ComplianceRiskCenterView
+                organizationName={workspaceNav.corporateProfile.organizationName}
+                onNavigateTab={(tabId, target) => {
+                  if (target) setGlobalTarget(target);
+                  handleSelectNavTab(tabId);
+                }}
+              />
+            )}
             {activeTab === 'metadefender' && <MetaDefenderSandbox initialTarget={globalTarget} />}
             {activeTab === 'secmon' && (
               <SecurityMonitoringService
@@ -1246,6 +1269,20 @@ function AppContent({
           </main>
         </div>
       </div>
+
+      {/* Global Escalation, SLA Breach & Governance Approval Slide-Over Drawer */}
+      <GlobalAlertDrawer
+        isOpen={isAlertDrawerOpen}
+        feed={globalAlertFeed.feed}
+        loading={globalAlertFeed.loading}
+        onRefresh={globalAlertFeed.refresh}
+        onUpdateFeed={globalAlertFeed.setFeed}
+        onClose={() => setIsAlertDrawerOpen(false)}
+        onNavigateTab={(tabId, target) => {
+          if (target) setGlobalTarget(target);
+          handleSelectNavTab(tabId);
+        }}
+      />
     </div>
   );
 }

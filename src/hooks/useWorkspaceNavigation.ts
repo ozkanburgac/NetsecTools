@@ -49,6 +49,7 @@ export const DEFAULT_CATEGORIES = [
 
 export const DEFAULT_PINNED_TABS = [
   'dashboard',
+  'compliance',
   'secmon',
   'syslogsiem',
   'soarhub',
@@ -73,14 +74,14 @@ export const WORKSPACE_PRESETS: WorkspacePreset[] = [
   {
     id: 'full_suite',
     name: 'Full Enterprise Suite',
-    description: 'All 32 security modules active with expansive 1480px workspace and 2-column telemetry grid.',
+    description: 'All 33 security modules active with expansive 1480px workspace and 2-column telemetry grid.',
     enabledTabIds: [
-      'dashboard', 'metadefender', 'secmon', 'syslogsiem', 'soccases', 'soarhub', 'threathistory', 'networkmap', 'reportgen',
+      'dashboard', 'compliance', 'metadefender', 'secmon', 'syslogsiem', 'soccases', 'soarhub', 'threathistory', 'networkmap', 'reportgen',
       'iocdb', 'threatgeomap', 'fingerprint', 'dns', 'ping', 'portscan', 'nmap', 'zmap',
       'nettools', 'webanalysis', 'smtp', 'emailtest', 'webshell', 'vulnscan', 'metasploit',
       'threatintel', 'osint', 'pcap', 'ipcalc', 'wpscan', 'cve', 'password', 'settings',
     ],
-    pinnedTabIds: ['dashboard', 'secmon', 'syslogsiem', 'soarhub', 'soccases'],
+    pinnedTabIds: ['dashboard', 'compliance', 'secmon', 'syslogsiem', 'soarhub', 'soccases'],
     navLayout: 'sidebar',
     canvasWidth: 'wide',
     dashboardGrid: 'expansive',
@@ -88,12 +89,12 @@ export const WORKSPACE_PRESETS: WorkspacePreset[] = [
   {
     id: 'soc_ops',
     name: 'SOC Operations Center',
-    description: 'Focused on real-time SIEM ingestion, SOAR playbooks, case management, monitoring, and executive reporting.',
+    description: 'Focused on real-time SIEM ingestion, SOAR playbooks, case management, compliance posture, and executive reporting.',
     enabledTabIds: [
-      'dashboard', 'secmon', 'syslogsiem', 'soccases', 'soarhub', 'threathistory',
+      'dashboard', 'compliance', 'secmon', 'syslogsiem', 'soccases', 'soarhub', 'threathistory',
       'iocdb', 'threatgeomap', 'reportgen', 'metadefender', 'settings',
     ],
-    pinnedTabIds: ['dashboard', 'syslogsiem', 'soarhub', 'soccases', 'secmon'],
+    pinnedTabIds: ['dashboard', 'compliance', 'syslogsiem', 'soarhub', 'soccases', 'secmon'],
     navLayout: 'sidebar',
     canvasWidth: 'full',
     dashboardGrid: 'expansive',
@@ -103,7 +104,7 @@ export const WORKSPACE_PRESETS: WorkspacePreset[] = [
     name: 'Threat Intelligence & Forensics',
     description: 'Streamlined for threat intelligence, IOC enrichment, CVE triage, PCAP forensics, and external recon.',
     enabledTabIds: [
-      'dashboard', 'osint', 'threatintel', 'iocdb', 'threatgeomap', 'cve',
+      'dashboard', 'compliance', 'osint', 'threatintel', 'iocdb', 'threatgeomap', 'cve',
       'pcap', 'webanalysis', 'dns', 'fingerprint', 'metadefender', 'settings',
     ],
     pinnedTabIds: ['dashboard', 'osint', 'iocdb', 'cve', 'pcap'],
@@ -114,12 +115,12 @@ export const WORKSPACE_PRESETS: WorkspacePreset[] = [
   {
     id: 'network_recon',
     name: 'Attack Surface & Compliance Audit',
-    description: 'Curated for port discovery, Nmap/ZMap sweeps, vulnerability auditing, topology mapping, and IP subnetting.',
+    description: 'Curated for compliance scoring, port discovery, Nmap/ZMap sweeps, vulnerability auditing, and topology mapping.',
     enabledTabIds: [
-      'dashboard', 'secmon', 'nmap', 'zmap', 'portscan', 'networkmap',
+      'dashboard', 'compliance', 'secmon', 'nmap', 'zmap', 'portscan', 'networkmap',
       'vulnscan', 'metasploit', 'wpscan', 'webshell', 'ipcalc', 'nettools', 'ping', 'dns', 'settings',
     ],
-    pinnedTabIds: ['dashboard', 'secmon', 'nmap', 'vulnscan', 'networkmap'],
+    pinnedTabIds: ['dashboard', 'compliance', 'secmon', 'nmap', 'vulnscan', 'networkmap'],
     navLayout: 'topbar',
     canvasWidth: 'full',
     dashboardGrid: 'expansive',

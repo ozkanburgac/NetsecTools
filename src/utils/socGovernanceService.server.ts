@@ -36,6 +36,9 @@ export interface SocAuthStatus {
 
 export interface SocAuditLogEntry {
   id: string;
+  chainSeq: number;
+  prevHash: string;
+  entryHash: string;
   actor: string;
   actorRole: string;
   action: string;
@@ -43,6 +46,20 @@ export interface SocAuditLogEntry {
   details: Record<string, unknown>;
   ipAddress: string;
   createdAt: string;
+}
+
+export interface AuditChainVerificationResult {
+  valid: boolean;
+  totalChecked: number;
+  brokenCount: number;
+  genesisHash: string;
+  headHash: string;
+  verifiedAt: string;
+  brokenEntries: Array<{
+    id: string;
+    chainSeq: number;
+    reason: string;
+  }>;
 }
 
 export type SocSlaStatus = "healthy" | "at_risk" | "breached" | "met";
@@ -443,6 +460,101 @@ db.exec(`
   );
   CREATE INDEX IF NOT EXISTS idx_soc_feed_runs_started ON soc_feed_sync_runs(started_at DESC);
 `);
+
+const AUDIT_GENESIS_HASH = "0".repeat(64);
+
+function computeAuditEntryHash(parts: {
+  chainSeq: number;
+  id: string;
+  prevHash: string;
+  actor: string;
+  actorRole: string;
+  action: string;
+  resource: string;
+  detailsJson: string;
+  ipAddress: string;
+  createdAt: string;
+}): string {
+  const payload = [
+    String(parts.chainSeq),
+    parts.id,
+    parts.prevHash,
+    parts.actor,
+    parts.actorRole,
+    parts.action,
+    parts.resource,
+    parts.detailsJson,
+    parts.ipAddress,
+    parts.createdAt,
+  ].join("|");
+  return crypto.createHash("sha256").update(payload).digest("hex");
+}
+
+// Safely migrate soc_audit_log for cryptographic hash chaining and backfill legacy entries
+(() => {
+  const cols = db.prepare("PRAGMA table_info(soc_audit_log)").all() as Array<{ name: string }>;
+  const colNames = new Set(cols.map((c) => c.name));
+  if (!colNames.has("chain_seq")) {
+    db.exec("ALTER TABLE soc_audit_log ADD COLUMN chain_seq INTEGER NOT NULL DEFAULT 0");
+  }
+  if (!colNames.has("prev_hash")) {
+    db.exec("ALTER TABLE soc_audit_log ADD COLUMN prev_hash TEXT NOT NULL DEFAULT ''");
+  }
+  if (!colNames.has("entry_hash")) {
+    db.exec("ALTER TABLE soc_audit_log ADD COLUMN entry_hash TEXT NOT NULL DEFAULT ''");
+  }
+  db.exec("CREATE INDEX IF NOT EXISTS idx_soc_audit_chain_seq ON soc_audit_log(chain_seq DESC)");
+
+  const unchained = db
+    .prepare("SELECT COUNT(*) as c FROM soc_audit_log WHERE entry_hash = '' OR chain_seq = 0")
+    .get() as { c: number };
+
+  if (unchained.c > 0) {
+    const allRows = db
+      .prepare(
+        `SELECT rowid, id, actor, actor_role, action, resource, details_json, ip_address, created_at
+         FROM soc_audit_log
+         ORDER BY created_at ASC, rowid ASC`
+      )
+      .all() as Array<{
+      rowid: number;
+      id: string;
+      actor: string;
+      actor_role: string;
+      action: string;
+      resource: string;
+      details_json: string;
+      ip_address: string;
+      created_at: string;
+    }>;
+
+    const updateStmt = db.prepare(
+      "UPDATE soc_audit_log SET chain_seq = ?, prev_hash = ?, entry_hash = ? WHERE id = ?"
+    );
+    const backfillTx = db.transaction(() => {
+      let prevHash = AUDIT_GENESIS_HASH;
+      let seq = 1;
+      for (const row of allRows) {
+        const entryHash = computeAuditEntryHash({
+          chainSeq: seq,
+          id: row.id,
+          prevHash,
+          actor: row.actor,
+          actorRole: row.actor_role,
+          action: row.action,
+          resource: row.resource,
+          detailsJson: row.details_json || "{}",
+          ipAddress: row.ip_address || "",
+          createdAt: row.created_at,
+        });
+        updateStmt.run(seq, prevHash, entryHash, row.id);
+        prevHash = entryHash;
+        seq += 1;
+      }
+    });
+    backfillTx();
+  }
+})();
 
 function sanitizeEnv(raw: string | undefined): string {
   if (!raw) return "";
@@ -927,28 +1039,61 @@ export function recordAuditEvent(input: {
   const id = `aud-${crypto.randomBytes(8).toString("hex")}`;
   const createdAt = new Date().toISOString();
   const detailsObj = input.details || {};
-  db.prepare(
-    `INSERT INTO soc_audit_log (id, actor, actor_role, action, resource, details_json, ip_address, created_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?)`
-  ).run(
-    id,
-    String(input.actor || "system").slice(0, 64),
-    String(input.actorRole || "system").slice(0, 32),
-    String(input.action || "event").slice(0, 80),
-    String(input.resource || "").slice(0, 140),
-    JSON.stringify(detailsObj).slice(0, 4000),
-    String(input.ipAddress || "").slice(0, 64),
-    createdAt
-  );
+  const actor = String(input.actor || "system").slice(0, 64);
+  const actorRole = String(input.actorRole || "system").slice(0, 32);
+  const action = String(input.action || "event").slice(0, 80);
+  const resource = String(input.resource || "").slice(0, 140);
+  const detailsJson = JSON.stringify(detailsObj).slice(0, 4000);
+  const ipAddress = String(input.ipAddress || "").slice(0, 64);
+
+  let chainSeq = 1;
+  let prevHash = AUDIT_GENESIS_HASH;
+  let entryHash = "";
+
+  const insertTx = db.transaction(() => {
+    const latest = db
+      .prepare(
+        `SELECT chain_seq, entry_hash
+         FROM soc_audit_log
+         ORDER BY chain_seq DESC, rowid DESC
+         LIMIT 1`
+      )
+      .get() as { chain_seq: number; entry_hash: string } | undefined;
+
+    chainSeq = latest ? Number(latest.chain_seq || 0) + 1 : 1;
+    prevHash = latest && latest.entry_hash ? latest.entry_hash : AUDIT_GENESIS_HASH;
+    entryHash = computeAuditEntryHash({
+      chainSeq,
+      id,
+      prevHash,
+      actor,
+      actorRole,
+      action,
+      resource,
+      detailsJson,
+      ipAddress,
+      createdAt,
+    });
+
+    db.prepare(
+      `INSERT INTO soc_audit_log (
+        id, chain_seq, prev_hash, entry_hash, actor, actor_role, action, resource, details_json, ip_address, created_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+    ).run(id, chainSeq, prevHash, entryHash, actor, actorRole, action, resource, detailsJson, ipAddress, createdAt);
+  });
+  insertTx();
 
   return {
     id,
-    actor: input.actor,
-    actorRole: input.actorRole,
-    action: input.action,
-    resource: input.resource,
+    chainSeq,
+    prevHash,
+    entryHash,
+    actor,
+    actorRole,
+    action,
+    resource,
     details: detailsObj,
-    ipAddress: input.ipAddress || "",
+    ipAddress,
     createdAt,
   };
 }
@@ -958,7 +1103,7 @@ export function listAuditLogs(options?: {
   action?: string;
   actor?: string;
   search?: string;
-}): { entries: SocAuditLogEntry[]; total: number } {
+}): { entries: SocAuditLogEntry[]; total: number; headHash: string } {
   const limit = Math.max(1, Math.min(500, Number(options?.limit) || 150));
   const clauses: string[] = [];
   const params: unknown[] = [];
@@ -973,21 +1118,30 @@ export function listAuditLogs(options?: {
   }
   if (options?.search && options.search.trim()) {
     const q = `%${options.search.trim().toLowerCase()}%`;
-    clauses.push("(LOWER(actor) LIKE ? OR LOWER(action) LIKE ? OR LOWER(resource) LIKE ? OR LOWER(details_json) LIKE ?)");
-    params.push(q, q, q, q);
+    clauses.push(
+      "(LOWER(actor) LIKE ? OR LOWER(action) LIKE ? OR LOWER(resource) LIKE ? OR LOWER(details_json) LIKE ? OR LOWER(entry_hash) LIKE ?)"
+    );
+    params.push(q, q, q, q, q);
   }
 
   const whereSql = clauses.length > 0 ? `WHERE ${clauses.join(" AND ")}` : "";
   const totalRow = db.prepare(`SELECT COUNT(*) as c FROM soc_audit_log ${whereSql}`).get(...params) as { c: number };
+  const headRow = db
+    .prepare("SELECT entry_hash FROM soc_audit_log ORDER BY chain_seq DESC, rowid DESC LIMIT 1")
+    .get() as { entry_hash: string } | undefined;
+
   const rows = db
     .prepare(
-      `SELECT id, actor, actor_role, action, resource, details_json, ip_address, created_at
+      `SELECT id, chain_seq, prev_hash, entry_hash, actor, actor_role, action, resource, details_json, ip_address, created_at
        FROM soc_audit_log ${whereSql}
-       ORDER BY created_at DESC
+       ORDER BY chain_seq DESC, created_at DESC
        LIMIT ?`
     )
     .all(...params, limit) as Array<{
     id: string;
+    chain_seq: number;
+    prev_hash: string;
+    entry_hash: string;
     actor: string;
     actor_role: string;
     action: string;
@@ -1006,6 +1160,9 @@ export function listAuditLogs(options?: {
     }
     return {
       id: r.id,
+      chainSeq: Number(r.chain_seq || 0),
+      prevHash: r.prev_hash || AUDIT_GENESIS_HASH,
+      entryHash: r.entry_hash || "",
       actor: r.actor,
       actorRole: r.actor_role,
       action: r.action,
@@ -1016,7 +1173,88 @@ export function listAuditLogs(options?: {
     };
   });
 
-  return { entries, total: totalRow.c };
+  return {
+    entries,
+    total: totalRow.c,
+    headHash: headRow?.entry_hash || AUDIT_GENESIS_HASH,
+  };
+}
+
+export function verifyAuditLogIntegrity(): AuditChainVerificationResult {
+  const rows = db
+    .prepare(
+      `SELECT id, chain_seq, prev_hash, entry_hash, actor, actor_role, action, resource, details_json, ip_address, created_at
+       FROM soc_audit_log
+       ORDER BY chain_seq ASC, rowid ASC`
+    )
+    .all() as Array<{
+    id: string;
+    chain_seq: number;
+    prev_hash: string;
+    entry_hash: string;
+    actor: string;
+    actor_role: string;
+    action: string;
+    resource: string;
+    details_json: string;
+    ip_address: string;
+    created_at: string;
+  }>;
+
+  const brokenEntries: Array<{ id: string; chainSeq: number; reason: string }> = [];
+  let expectedPrevHash = AUDIT_GENESIS_HASH;
+  let expectedSeq = 1;
+  let headHash = AUDIT_GENESIS_HASH;
+
+  for (const row of rows) {
+    const seq = Number(row.chain_seq || 0);
+    if (seq !== expectedSeq) {
+      brokenEntries.push({
+        id: row.id,
+        chainSeq: seq,
+        reason: `Sequence gap detected: expected #${expectedSeq}, found #${seq}`,
+      });
+    }
+    if (row.prev_hash !== expectedPrevHash) {
+      brokenEntries.push({
+        id: row.id,
+        chainSeq: seq,
+        reason: "Previous hash link mismatch (possible insertion or deletion)",
+      });
+    }
+    const recomputed = computeAuditEntryHash({
+      chainSeq: seq,
+      id: row.id,
+      prevHash: row.prev_hash,
+      actor: row.actor,
+      actorRole: row.actor_role,
+      action: row.action,
+      resource: row.resource,
+      detailsJson: row.details_json || "{}",
+      ipAddress: row.ip_address || "",
+      createdAt: row.created_at,
+    });
+    if (recomputed !== row.entry_hash) {
+      brokenEntries.push({
+        id: row.id,
+        chainSeq: seq,
+        reason: "SHA-256 payload digest mismatch (entry content modified)",
+      });
+    }
+    expectedPrevHash = row.entry_hash || recomputed;
+    headHash = row.entry_hash || recomputed;
+    expectedSeq = seq + 1;
+  }
+
+  return {
+    valid: brokenEntries.length === 0,
+    totalChecked: rows.length,
+    brokenCount: brokenEntries.length,
+    genesisHash: AUDIT_GENESIS_HASH,
+    headHash,
+    verifiedAt: new Date().toISOString(),
+    brokenEntries: brokenEntries.slice(0, 25),
+  };
 }
 
 // ============================================================
@@ -2253,6 +2491,52 @@ export function decideSocCaseApproval(
     },
     caseRecord: getSocCaseById(caseId) || undefined,
   };
+}
+
+export function listPendingSocApprovals(): SocCaseApproval[] {
+  const rows = db
+    .prepare(
+      `SELECT a.id, a.case_id, a.action_type, a.status, a.reason, a.requested_by, a.requested_at,
+              a.reviewed_by, a.review_note, a.reviewed_at,
+              c.case_number, c.title AS case_title, c.severity AS case_severity, c.status AS case_status
+       FROM soc_case_approvals a
+       INNER JOIN soc_cases c ON c.id = a.case_id
+       WHERE a.status = 'pending'
+       ORDER BY a.requested_at DESC`
+    )
+    .all() as Array<{
+    id: string;
+    case_id: string;
+    action_type: SocApprovalActionType;
+    status: SocApprovalStatus;
+    reason: string;
+    requested_by: string;
+    requested_at: string;
+    reviewed_by: string | null;
+    review_note: string | null;
+    reviewed_at: string | null;
+    case_number: string;
+    case_title: string;
+    case_severity: SocCaseSeverity;
+    case_status: SocCaseStatus;
+  }>;
+
+  return rows.map((r) => ({
+    id: r.id,
+    caseId: r.case_id,
+    caseNumber: r.case_number,
+    caseTitle: r.case_title,
+    caseSeverity: r.case_severity,
+    caseStatus: r.case_status,
+    actionType: r.action_type,
+    status: r.status,
+    reason: r.reason,
+    requestedBy: r.requested_by,
+    requestedAt: r.requested_at,
+    reviewedBy: r.reviewed_by,
+    reviewNote: r.review_note,
+    reviewedAt: r.reviewed_at,
+  }));
 }
 
 // ---------- ANALYST WORKLOAD, SHIFT HANDOFFS & AUDIT PACKAGE ----------

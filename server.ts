@@ -149,11 +149,28 @@ import {
   getSocWorkloadAndHandoffs,
   createSocShiftHandoff,
   buildSocAuditPackage,
+  verifyAuditLogIntegrity,
+  listPendingSocApprovals,
   getThreatFeedSyncStatus,
   updateFeedSyncConfig,
   runThreatFeedSync,
   type SocRole,
 } from "./src/utils/socGovernanceService.server.ts";
+import {
+  evaluateCompliancePosture,
+  attestComplianceControl,
+  listUnifiedAssetRiskProfiles,
+  upsertCorporateAssetMetadata,
+  getGlobalAlertFeed,
+  acknowledgeGlobalAlert,
+  acknowledgeAllGlobalAlerts,
+  listBriefingSchedules,
+  createBriefingSchedule,
+  updateBriefingSchedule,
+  deleteBriefingSchedule,
+  generateExecutiveBriefing,
+  listBriefingHistory,
+} from "./src/utils/complianceRiskService.server.ts";
 import {
   getEdlFeedConfig,
   updateEdlFeedConfig,
@@ -2654,6 +2671,314 @@ async function startServer() {
       return res.json(pkg);
     } catch (err: any) {
       return res.status(500).json({ error: err?.message || "Failed to build audit package." });
+    }
+  });
+
+  // Cryptographic Audit Log Hash-Chain Integrity Verification
+  app.get("/api/soc/audit/verify", (_req, res) => {
+    try {
+      return res.json(verifyAuditLogIntegrity());
+    } catch (err: any) {
+      return res.status(500).json({ error: err?.message || "Failed to verify audit log integrity." });
+    }
+  });
+
+  app.get("/api/soc/approvals/pending", (_req, res) => {
+    try {
+      return res.json({ approvals: listPendingSocApprovals() });
+    } catch (err: any) {
+      return res.status(500).json({ error: err?.message || "Failed to load pending approvals." });
+    }
+  });
+
+  // Corporate Compliance & Risk Posture Center
+  app.get("/api/compliance/posture", (_req, res) => {
+    try {
+      return res.json(evaluateCompliancePosture());
+    } catch (err: any) {
+      return res.status(500).json({ error: err?.message || "Failed to evaluate compliance posture." });
+    }
+  });
+
+  app.patch("/api/compliance/controls/:controlId/attest", (req, res) => {
+    const access = requireSocRole(req, res, "analyst");
+    if (!access) return;
+    try {
+      const controlId = String(req.params.controlId || "").trim();
+      if (!controlId) {
+        return res.status(400).json({ error: "Control ID is required." });
+      }
+      const posture = attestComplianceControl(controlId, {
+        statusOverride: req.body?.statusOverride,
+        owner: req.body?.owner,
+        evidenceNote: req.body?.evidenceNote,
+        reviewedBy: access.user?.displayName || access.actor,
+      });
+      recordAuditEvent({
+        actor: access.actor,
+        actorRole: access.actorRole,
+        action: "compliance.control.attest",
+        resource: controlId,
+        details: {
+          statusOverride: req.body?.statusOverride ?? "unchanged",
+          owner: req.body?.owner,
+          overallScorePct: posture.overallScorePct,
+        },
+        ipAddress: getReqClientIp(req),
+      });
+      return res.json(posture);
+    } catch (err: any) {
+      return res.status(500).json({ error: err?.message || "Failed to attest compliance control." });
+    }
+  });
+
+  app.post("/api/compliance/controls/:controlId/open-case", (req, res) => {
+    const access = requireSocRole(req, res, "analyst");
+    if (!access) return;
+    try {
+      const controlId = String(req.params.controlId || "").trim();
+      const posture = evaluateCompliancePosture();
+      const ctrl = posture.controls.find((c) => c.id === controlId);
+      if (!ctrl) {
+        return res.status(404).json({ error: "Compliance control not found." });
+      }
+      const created = createSocCase({
+        title: `[Compliance Gap] ${ctrl.frameworkName} ${ctrl.code}: ${ctrl.title}`,
+        description: `Automated compliance remediation case.\n\nControl: ${ctrl.frameworkName} ${ctrl.code} (${ctrl.category})\nLive Signal: ${ctrl.liveMetricLabel}\nEvidence Summary: ${ctrl.liveEvidenceSummary}\nRecommended Remediation: ${ctrl.remediationAction}`,
+        severity: ctrl.effectiveStatus === "fail" ? "High" : "Medium",
+        assignee: ctrl.owner || "Security Governance",
+        mitreTactic: "Governance & Compliance",
+        sourceType: "manual",
+        tags: ["compliance", ctrl.framework.toLowerCase(), ctrl.code.toLowerCase().replace(/\s+/g, "-")],
+        createdBy: access.user?.displayName || access.actor,
+      });
+      if (!created.ok || !created.caseRecord) {
+        return res.status(400).json({ error: created.error || "Unable to open remediation case." });
+      }
+      const updatedPosture = attestComplianceControl(controlId, {
+        linkedCaseId: created.caseRecord.caseNumber,
+        reviewedBy: access.user?.displayName || access.actor,
+      });
+      recordAuditEvent({
+        actor: access.actor,
+        actorRole: access.actorRole,
+        action: "compliance.control.open_case",
+        resource: `${controlId} -> ${created.caseRecord.caseNumber}`,
+        details: {
+          controlId,
+          caseNumber: created.caseRecord.caseNumber,
+          caseId: created.caseRecord.id,
+        },
+        ipAddress: getReqClientIp(req),
+      });
+      return res.status(201).json({ caseRecord: created.caseRecord, posture: updatedPosture });
+    } catch (err: any) {
+      return res.status(500).json({ error: err?.message || "Failed to open compliance case." });
+    }
+  });
+
+  // Unified Corporate Asset Risk Profiles
+  app.get("/api/assets/risk-profiles", (_req, res) => {
+    try {
+      return res.json(listUnifiedAssetRiskProfiles());
+    } catch (err: any) {
+      return res.status(500).json({ error: err?.message || "Failed to compute unified asset risk profiles." });
+    }
+  });
+
+  app.put("/api/assets/risk-profiles", (req, res) => {
+    const access = requireSocRole(req, res, "analyst");
+    if (!access) return;
+    try {
+      const result = upsertCorporateAssetMetadata(req.body || {});
+      if (!result.ok || !result.data) {
+        return res.status(400).json({ error: result.error || "Invalid asset metadata." });
+      }
+      recordAuditEvent({
+        actor: access.actor,
+        actorRole: access.actorRole,
+        action: "asset.risk_profile.upsert",
+        resource: String(req.body?.assetKey || ""),
+        details: {
+          criticalityTier: req.body?.criticalityTier,
+          businessOwner: req.body?.businessOwner,
+          department: req.body?.department,
+        },
+        ipAddress: getReqClientIp(req),
+      });
+      return res.json(result.data);
+    } catch (err: any) {
+      return res.status(500).json({ error: err?.message || "Failed to save asset risk profile." });
+    }
+  });
+
+  // Global Alert & Escalation Drawer Feed
+  app.get("/api/alerts/global", (_req, res) => {
+    try {
+      return res.json(getGlobalAlertFeed());
+    } catch (err: any) {
+      return res.status(500).json({ error: err?.message || "Failed to load global alerts." });
+    }
+  });
+
+  app.post("/api/alerts/global/:alertId/acknowledge", (req, res) => {
+    const access = requireSocRole(req, res, "analyst");
+    if (!access) return;
+    try {
+      const alertId = decodeURIComponent(req.params.alertId || "");
+      const feed = acknowledgeGlobalAlert(alertId, access.user?.displayName || access.actor);
+      recordAuditEvent({
+        actor: access.actor,
+        actorRole: access.actorRole,
+        action: "alert.global.acknowledge",
+        resource: alertId,
+        details: { unreadRemaining: feed.unreadCount },
+        ipAddress: getReqClientIp(req),
+      });
+      return res.json(feed);
+    } catch (err: any) {
+      return res.status(500).json({ error: err?.message || "Failed to acknowledge alert." });
+    }
+  });
+
+  app.post("/api/alerts/global/acknowledge-all", (req, res) => {
+    const access = requireSocRole(req, res, "analyst");
+    if (!access) return;
+    try {
+      const feed = acknowledgeAllGlobalAlerts(access.user?.displayName || access.actor);
+      recordAuditEvent({
+        actor: access.actor,
+        actorRole: access.actorRole,
+        action: "alert.global.acknowledge_all",
+        resource: "global-alert-drawer",
+        details: { unreadRemaining: feed.unreadCount },
+        ipAddress: getReqClientIp(req),
+      });
+      return res.json(feed);
+    } catch (err: any) {
+      return res.status(500).json({ error: err?.message || "Failed to acknowledge all alerts." });
+    }
+  });
+
+  // Scheduled & On-Demand Executive Briefings
+  app.get("/api/briefings/schedules", (_req, res) => {
+    try {
+      return res.json({
+        schedules: listBriefingSchedules(),
+        history: listBriefingHistory(25),
+      });
+    } catch (err: any) {
+      return res.status(500).json({ error: err?.message || "Failed to load executive briefings." });
+    }
+  });
+
+  app.post("/api/briefings/schedules", (req, res) => {
+    const access = requireSocRole(req, res, "analyst");
+    if (!access) return;
+    try {
+      const result = createBriefingSchedule(req.body || {});
+      if (!result.ok || !result.schedule) {
+        return res.status(400).json({ error: result.error || "Failed to create schedule." });
+      }
+      recordAuditEvent({
+        actor: access.actor,
+        actorRole: access.actorRole,
+        action: "briefing.schedule.create",
+        resource: result.schedule.name,
+        details: { id: result.schedule.id, cadence: result.schedule.cadence },
+        ipAddress: getReqClientIp(req),
+      });
+      return res.status(201).json({
+        schedule: result.schedule,
+        schedules: listBriefingSchedules(),
+        history: listBriefingHistory(25),
+      });
+    } catch (err: any) {
+      return res.status(500).json({ error: err?.message || "Failed to create briefing schedule." });
+    }
+  });
+
+  app.patch("/api/briefings/schedules/:id", (req, res) => {
+    const access = requireSocRole(req, res, "analyst");
+    if (!access) return;
+    try {
+      const result = updateBriefingSchedule(req.params.id, req.body || {});
+      if (!result.ok || !result.schedule) {
+        return res.status(404).json({ error: result.error || "Schedule not found." });
+      }
+      recordAuditEvent({
+        actor: access.actor,
+        actorRole: access.actorRole,
+        action: "briefing.schedule.update",
+        resource: result.schedule.name,
+        details: { id: result.schedule.id, enabled: result.schedule.enabled, cadence: result.schedule.cadence },
+        ipAddress: getReqClientIp(req),
+      });
+      return res.json({
+        schedule: result.schedule,
+        schedules: listBriefingSchedules(),
+        history: listBriefingHistory(25),
+      });
+    } catch (err: any) {
+      return res.status(500).json({ error: err?.message || "Failed to update briefing schedule." });
+    }
+  });
+
+  app.delete("/api/briefings/schedules/:id", (req, res) => {
+    const access = requireSocRole(req, res, "analyst");
+    if (!access) return;
+    try {
+      const ok = deleteBriefingSchedule(req.params.id);
+      if (!ok) return res.status(404).json({ error: "Schedule not found." });
+      recordAuditEvent({
+        actor: access.actor,
+        actorRole: access.actorRole,
+        action: "briefing.schedule.delete",
+        resource: req.params.id,
+        details: {},
+        ipAddress: getReqClientIp(req),
+      });
+      return res.json({
+        ok: true,
+        schedules: listBriefingSchedules(),
+        history: listBriefingHistory(25),
+      });
+    } catch (err: any) {
+      return res.status(500).json({ error: err?.message || "Failed to delete briefing schedule." });
+    }
+  });
+
+  app.post("/api/briefings/generate", (req, res) => {
+    const access = requireSocRole(req, res, "analyst");
+    if (!access) return;
+    try {
+      const briefing = generateExecutiveBriefing({
+        scheduleId: req.body?.scheduleId || null,
+        title: req.body?.title,
+        audience: req.body?.audience,
+        organizationName: req.body?.organizationName,
+        generatedBy: access.user?.displayName || access.actor,
+      });
+      recordAuditEvent({
+        actor: access.actor,
+        actorRole: access.actorRole,
+        action: "briefing.executive.generate",
+        resource: briefing.title,
+        details: {
+          briefingId: briefing.id,
+          complianceScore: briefing.overallComplianceScore,
+          avgAssetRiskScore: briefing.avgAssetRiskScore,
+          signatureSha256: briefing.signatureSha256.slice(0, 16),
+        },
+        ipAddress: getReqClientIp(req),
+      });
+      return res.status(201).json({
+        briefing,
+        schedules: listBriefingSchedules(),
+        history: listBriefingHistory(25),
+      });
+    } catch (err: any) {
+      return res.status(500).json({ error: err?.message || "Failed to generate executive briefing." });
     }
   });
 

@@ -27,6 +27,7 @@ import {
   LayoutGrid,
   Building2,
   Clock,
+  Bell,
 } from 'lucide-react';
 import { clsx } from 'clsx';
 import { twMerge } from 'tailwind-merge';
@@ -1274,6 +1275,9 @@ export interface WorkspaceTopBarProps {
   onToggleTheme: () => void;
   onOpenCustomizer: (section?: CustomizerSection) => void;
   onGoHome: () => void;
+  alertUnreadCount?: number;
+  alertCriticalCount?: number;
+  onOpenAlertDrawer?: () => void;
 }
 
 export function WorkspaceTopBar({
@@ -1300,6 +1304,9 @@ export function WorkspaceTopBar({
   onToggleTheme,
   onOpenCustomizer,
   onGoHome,
+  alertUnreadCount = 0,
+  alertCriticalCount = 0,
+  onOpenAlertDrawer,
 }: WorkspaceTopBarProps) {
   const [layoutMenuOpen, setLayoutMenuOpen] = useState(false);
   const layoutMenuRef = useRef<HTMLDivElement>(null);
@@ -1589,6 +1596,33 @@ export function WorkspaceTopBar({
             </div>
           )}
         </div>
+
+        {/* Global Escalation & Approval Alert Drawer Trigger */}
+        {onOpenAlertDrawer && (
+          <button
+            type="button"
+            data-testid="global-alert-drawer-trigger"
+            onClick={onOpenAlertDrawer}
+            className={cn(
+              'relative px-2.5 py-1.5 rounded-md border text-xs font-semibold inline-flex items-center gap-1.5 transition-colors whitespace-nowrap shrink-0',
+              alertCriticalCount > 0
+                ? 'bg-red-500/10 border-red-500/40 text-red-700 dark:text-red-300 hover:bg-red-500/15'
+                : alertUnreadCount > 0
+                ? 'bg-amber-500/10 border-amber-500/40 text-amber-700 dark:text-amber-300 hover:bg-amber-500/15'
+                : 'bg-slate-50 dark:bg-[#11161f] border-slate-200 dark:border-slate-800 text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'
+            )}
+            title="Open SLA Breach, Governance Approval & Drift Escalation Inbox"
+            aria-label={`Escalation alerts (${alertUnreadCount} unread)`}
+          >
+            <Bell size={14} />
+            <span className="hidden xl:inline">Alerts</span>
+            {alertUnreadCount > 0 && (
+              <span className="font-mono tabular-nums text-[11px] font-bold">
+                {alertUnreadCount > 99 ? '99+' : alertUnreadCount}
+              </span>
+            )}
+          </button>
+        )}
 
         {/* Operator RBAC Access Button */}
         <button
