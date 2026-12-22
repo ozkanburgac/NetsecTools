@@ -24,8 +24,6 @@ interface BriefingSchedule {
   id: string;
   name: string;
   cadence: 'daily' | 'weekly' | 'monthly';
-  cronExpression: string;
-  timezone: string;
   audience: string;
   recipients: string[];
   sections: string[];
@@ -40,7 +38,7 @@ interface ExecutiveBriefingModalProps {
   organizationName: string;
   department: string;
   onClose: () => void;
-  onSchedulesChanged?: (activeCount: number, schedules?: BriefingSchedule[]) => void;
+  onSchedulesChanged?: (activeCount: number) => void;
   onOpenComplianceCenter: () => void;
 }
 
@@ -84,7 +82,7 @@ export default function ExecutiveBriefingModal({
       const nextHistory: BriefingPdfInput[] = Array.isArray(data.history) ? data.history : [];
       setSchedules(nextSchedules);
       setHistory(nextHistory);
-      onSchedulesChanged?.(nextSchedules.filter((s) => s.enabled).length, nextSchedules);
+      onSchedulesChanged?.(nextSchedules.filter((s) => s.enabled).length);
     } catch (err: any) {
       showToast(err?.message || 'Unable to load briefing schedules.', 'error');
     } finally {
@@ -125,7 +123,7 @@ export default function ExecutiveBriefingModal({
       const nextHistory: BriefingPdfInput[] = Array.isArray(data.history) ? data.history : history;
       setSchedules(nextSchedules);
       setHistory(nextHistory);
-      onSchedulesChanged?.(nextSchedules.filter((s) => s.enabled).length, nextSchedules);
+      onSchedulesChanged?.(nextSchedules.filter((s) => s.enabled).length);
 
       if (data.briefing) {
         setLastExported(data.briefing);
@@ -166,7 +164,7 @@ export default function ExecutiveBriefingModal({
       if (!res.ok) throw new Error(data?.error || 'Failed to save schedule.');
       const nextSchedules: BriefingSchedule[] = Array.isArray(data.schedules) ? data.schedules : [];
       setSchedules(nextSchedules);
-      onSchedulesChanged?.(nextSchedules.filter((s) => s.enabled).length, nextSchedules);
+      onSchedulesChanged?.(nextSchedules.filter((s) => s.enabled).length);
       setShowNewSchedule(false);
       setNewSched({
         name: '',
@@ -193,7 +191,7 @@ export default function ExecutiveBriefingModal({
       if (!res.ok) throw new Error(data?.error || 'Failed to update schedule.');
       const nextSchedules: BriefingSchedule[] = Array.isArray(data.schedules) ? data.schedules : [];
       setSchedules(nextSchedules);
-      onSchedulesChanged?.(nextSchedules.filter((s) => s.enabled).length, nextSchedules);
+      onSchedulesChanged?.(nextSchedules.filter((s) => s.enabled).length);
       showToast(`${sched.name} ${!sched.enabled ? 'resumed' : 'paused'}.`, 'success');
     } catch (err: any) {
       showToast(err?.message || 'Unable to update schedule.', 'error');
@@ -209,7 +207,7 @@ export default function ExecutiveBriefingModal({
       if (!res.ok) throw new Error(data?.error || 'Failed to delete schedule.');
       const nextSchedules: BriefingSchedule[] = Array.isArray(data.schedules) ? data.schedules : [];
       setSchedules(nextSchedules);
-      onSchedulesChanged?.(nextSchedules.filter((s) => s.enabled).length, nextSchedules);
+      onSchedulesChanged?.(nextSchedules.filter((s) => s.enabled).length);
       showToast(`Removed schedule "${sched.name}".`, 'success');
     } catch (err: any) {
       showToast(err?.message || 'Unable to delete schedule.', 'error');
@@ -442,14 +440,6 @@ export default function ExecutiveBriefingModal({
                       <span className="font-mono capitalize text-blue-600 dark:text-blue-400">
                         {sched.cadence}
                       </span>
-                      {sched.cronExpression && (
-                        <>
-                          <span className="text-slate-400" aria-hidden="true">·</span>
-                          <span className="font-mono tabular-nums text-slate-600 dark:text-slate-300">
-                            {sched.cronExpression}
-                          </span>
-                        </>
-                      )}
                       <span className="text-slate-400" aria-hidden="true">·</span>
                       <span
                         className={

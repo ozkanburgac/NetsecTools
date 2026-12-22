@@ -15,14 +15,10 @@ import {
   Timer,
   ShieldCheck,
   CalendarClock,
-  OctagonAlert,
 } from 'lucide-react';
 import { useSecurityMonitor } from '../context/SecurityMonitorContext';
 import type { CorporateProfile } from '../hooks/useWorkspaceNavigation';
 import ExecutiveBriefingModal from './ExecutiveBriefingModal';
-import ExecutiveBriefingCronDropdown, {
-  type CronBriefingSchedule,
-} from './ExecutiveBriefingCronDropdown';
 import {
   useLiveTick,
   formatDurationCompact,
@@ -58,8 +54,6 @@ interface CorporateExecutiveStripProps {
   onNavigateTab: (tabId: string) => void;
   actionsSlot: React.ReactNode;
   quickLaunchSlot?: React.ReactNode;
-  onOpenGuardrails?: () => void;
-  killSwitchActive?: boolean;
 }
 
 const KPI_EASE: [number, number, number, number] = [0.16, 1, 0.3, 1];
@@ -159,8 +153,6 @@ export default function CorporateExecutiveStrip({
   onNavigateTab,
   actionsSlot,
   quickLaunchSlot,
-  onOpenGuardrails,
-  killSwitchActive = false,
 }: CorporateExecutiveStripProps) {
   const prefersReducedMotion = useReducedMotion();
   const nowMs = useLiveTick(1000);
@@ -174,7 +166,6 @@ export default function CorporateExecutiveStrip({
   } = useSecurityMonitor();
 
   const [metrics, setMetrics] = useState<ExecutiveMetrics | null>(null);
-  const [briefingSchedules, setBriefingSchedules] = useState<CronBriefingSchedule[]>([]);
   const [refreshing, setRefreshing] = useState(false);
   const [isBriefingModalOpen, setIsBriefingModalOpen] = useState(false);
 
@@ -194,10 +185,7 @@ export default function CorporateExecutiveStrip({
       const driftData = driftRes && driftRes.ok ? await driftRes.json() : null;
       const complianceData = complianceRes && complianceRes.ok ? await complianceRes.json() : null;
       const briefData = briefRes && briefRes.ok ? await briefRes.json() : null;
-      const schedulesList: CronBriefingSchedule[] = Array.isArray(briefData?.schedules)
-        ? briefData.schedules
-        : [];
-      setBriefingSchedules(schedulesList);
+      const schedulesList = Array.isArray(briefData?.schedules) ? briefData.schedules : [];
 
       const casesList: SocCaseRecord[] = Array.isArray(casesData?.cases) ? casesData.cases : [];
       const activeCases = casesList.filter((c) => c.status !== 'closed');
@@ -253,12 +241,6 @@ export default function CorporateExecutiveStrip({
     const timer = setInterval(loadExecutiveMetrics, 30000);
     return () => clearInterval(timer);
   }, [loadExecutiveMetrics]);
-
-  const handleSchedulesUpdated = useCallback((nextSchedules: CronBriefingSchedule[]) => {
-    setBriefingSchedules(nextSchedules);
-    const activeCount = nextSchedules.filter((s) => s.enabled).length;
-    setMetrics((prev) => (prev ? { ...prev, activeBriefingSchedules: activeCount } : prev));
-  }, []);
 
   const mttdLive = useMemo(
     () => evaluateLiveTimer(metrics?.activeCases || [], 'mttd', nowMs),
@@ -373,7 +355,7 @@ export default function CorporateExecutiveStrip({
   return (
     <section
       data-testid="corporate-executive-strip"
-      className="bg-white dark:bg-[#11161f] border border-slate-200 dark:border-slate-800 rounded-xl overflow-visible"
+      className="bg-white dark:bg-[#11161f] border border-slate-200 dark:border-slate-800 rounded-xl overflow-hidden"
     >
       {/* Top Executive Header Row */}
       <div className="px-6 py-5 flex flex-col xl:flex-row xl:items-center justify-between gap-4 border-b border-slate-200/90 dark:border-slate-800/90">
@@ -431,31 +413,6 @@ export default function CorporateExecutiveStrip({
               </span>
             </span>
           </button>
-
-          {onOpenGuardrails && (
-            <button
-              type="button"
-              data-testid="executive-guardrails-trigger"
-              onClick={onOpenGuardrails}
-              className={`px-3 py-2 rounded-lg border text-xs font-semibold inline-flex items-center gap-1.5 transition-colors whitespace-nowrap ${
-                killSwitchActive
-                  ? 'border-red-500 bg-red-600 text-white hover:bg-red-500'
-                  : 'border-slate-200 dark:border-slate-700/80 bg-slate-50 dark:bg-slate-900 hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-200'
-              }`}
-              title="Open Authorized Scope Guardrails, Global Kill-Switch, Test-to-SIEM & SOAR Controls"
-            >
-              <OctagonAlert size={14} className={killSwitchActive ? 'text-white' : 'text-amber-600 dark:text-amber-400'} />
-              <span>{killSwitchActive ? 'Kill-Switch Active' : 'Guardrails'}</span>
-            </button>
-          )}
-
-          <ExecutiveBriefingCronDropdown
-            organizationName={corporateProfile.organizationName}
-            department={corporateProfile.department}
-            schedules={briefingSchedules}
-            onSchedulesUpdated={handleSchedulesUpdated}
-            onOpenFullModal={() => setIsBriefingModalOpen(true)}
-          />
 
           <button
             type="button"
@@ -545,9 +502,7 @@ export default function CorporateExecutiveStrip({
       {/* Live MTTD & MTTR SLA Breach Timers Band */}
       <div
         data-testid="executive-sla-timers"
-        className={`grid grid-cols-1 lg:grid-cols-2 divide-y lg:divide-y-0 lg:divide-x divide-slate-200/90 dark:divide-slate-800/90 border-t border-slate-200/90 dark:border-slate-800/90 bg-slate-50/45 dark:bg-[#0e131c] ${
-          quickLaunchSlot ? '' : 'rounded-b-xl overflow-hidden'
-        }`}
+        className="grid grid-cols-1 lg:grid-cols-2 divide-y lg:divide-y-0 lg:divide-x divide-slate-200/90 dark:divide-slate-800/90 border-t border-slate-200/90 dark:border-slate-800/90 bg-slate-50/45 dark:bg-[#0e131c]"
       >
         {slaPanels.map((panel, idx) => {
           const Icon = panel.icon;
@@ -707,7 +662,7 @@ export default function CorporateExecutiveStrip({
 
       {/* Optional Quick-Launch Strip */}
       {quickLaunchSlot && (
-        <div className="px-6 py-3 bg-slate-50/70 dark:bg-[#0d1118] border-t border-slate-200/90 dark:border-slate-800/90 rounded-b-xl">
+        <div className="px-6 py-3 bg-slate-50/70 dark:bg-[#0d1118] border-t border-slate-200/90 dark:border-slate-800/90">
           {quickLaunchSlot}
         </div>
       )}
@@ -718,15 +673,9 @@ export default function CorporateExecutiveStrip({
         organizationName={corporateProfile.organizationName}
         department={corporateProfile.department}
         onClose={() => setIsBriefingModalOpen(false)}
-        onSchedulesChanged={(activeCount, updatedSchedules) => {
-          if (updatedSchedules) {
-            handleSchedulesUpdated(updatedSchedules);
-          } else {
-            setMetrics((prev) =>
-              prev ? { ...prev, activeBriefingSchedules: activeCount } : prev
-            );
-          }
-        }}
+        onSchedulesChanged={(activeCount) =>
+          setMetrics((prev) => (prev ? { ...prev, activeBriefingSchedules: activeCount } : prev))
+        }
         onOpenComplianceCenter={() => onNavigateTab('compliance')}
       />
     </section>

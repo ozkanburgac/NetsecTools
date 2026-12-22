@@ -170,9 +170,7 @@ import {
   deleteBriefingSchedule,
   generateExecutiveBriefing,
   listBriefingHistory,
-  startExecutiveBriefingScheduler,
 } from "./src/utils/complianceRiskService.server.ts";
-import { registerEnterpriseHybridRoutes } from "./src/utils/enterpriseHybridRoutes.server.ts";
 import {
   getEdlFeedConfig,
   updateEdlFeedConfig,
@@ -2887,11 +2885,7 @@ async function startServer() {
         actorRole: access.actorRole,
         action: "briefing.schedule.create",
         resource: result.schedule.name,
-        details: {
-          id: result.schedule.id,
-          cadence: result.schedule.cadence,
-          cronExpression: result.schedule.cronExpression,
-        },
+        details: { id: result.schedule.id, cadence: result.schedule.cadence },
         ipAddress: getReqClientIp(req),
       });
       return res.status(201).json({
@@ -2910,20 +2904,14 @@ async function startServer() {
     try {
       const result = updateBriefingSchedule(req.params.id, req.body || {});
       if (!result.ok || !result.schedule) {
-        const statusCode = result.error && /not found/i.test(result.error) ? 404 : 400;
-        return res.status(statusCode).json({ error: result.error || "Schedule not found." });
+        return res.status(404).json({ error: result.error || "Schedule not found." });
       }
       recordAuditEvent({
         actor: access.actor,
         actorRole: access.actorRole,
         action: "briefing.schedule.update",
         resource: result.schedule.name,
-        details: {
-          id: result.schedule.id,
-          enabled: result.schedule.enabled,
-          cadence: result.schedule.cadence,
-          cronExpression: result.schedule.cronExpression,
-        },
+        details: { id: result.schedule.id, enabled: result.schedule.enabled, cadence: result.schedule.cadence },
         ipAddress: getReqClientIp(req),
       });
       return res.json({
@@ -2935,11 +2923,6 @@ async function startServer() {
       return res.status(500).json({ error: err?.message || "Failed to update briefing schedule." });
     }
   });
-
-  // Register Enterprise Hybrid Platform Routes (Multi-Tenancy, Guardrails, Kill-Switch,
-  // Queued Jobs, SOAR Reliability, STIX/TAXII, Suricata Overlay, Evidence Mapping,
-  // Docker Posture, BAS, CMDB, Canary Deception, Sigma/YARA Studio, and Prometheus /metrics)
-  registerEnterpriseHybridRoutes(app, { requireSocRole, getReqClientIp });
 
   app.delete("/api/briefings/schedules/:id", (req, res) => {
     const access = requireSocRole(req, res, "analyst");
@@ -10413,11 +10396,10 @@ Sent automatically by NetSec Port Monitoring Engine.
   app.listen(PORT, "0.0.0.0", () => {
     console.log(`Server running on http://localhost:${PORT}`);
     startEmailSchedulerDaemon();
-    startExecutiveBriefingScheduler();
     startSyslogCollector()
       .then((st) => {
         console.log(
-          `[Syslog SIEM] Collector ready on ${st.bindHost} — UDP:${st.udpPort} (${st.udpRunning ? "UP" : st.udpError || "DOWN"}) | TCP:${st.tcpPort} (${st.tcpRunning ? "UP" : st.tcpError || "DOWN"}) | TLS:${st.tlsPort} (${st.tlsRunning ? "UP" : st.tlsCertConfigured ? st.tlsError || "DOWN" : "STANDBY"})`
+          `[Syslog SIEM] Collector ready on ${st.bindHost} — UDP:${st.udpPort} (${st.udpRunning ? "UP" : st.udpError || "DOWN"}) | TCP:${st.tcpPort} (${st.tcpRunning ? "UP" : st.tcpError || "DOWN"})`
         );
       })
       .catch((err) => {

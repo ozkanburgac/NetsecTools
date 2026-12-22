@@ -1,6 +1,5 @@
 import dgram from "dgram";
 import net from "net";
-import tls from "tls";
 import fs from "fs";
 import path from "path";
 import crypto from "crypto";
@@ -121,7 +120,7 @@ export {
   type CustomParserTemplate,
 };
 
-export type SyslogProtocol = "UDP" | "TCP" | "TLS" | "HTTP";
+export type SyslogProtocol = "UDP" | "TCP" | "HTTP";
 export type SiemAlertSeverity = "Critical" | "High" | "Medium" | "Low";
 export type SyslogRuleGroupBy = "extracted_ip" | "source_ip" | "hostname" | "global";
 export type SyslogAlertStatus = "open" | "acknowledged" | "resolved";
@@ -236,14 +235,10 @@ export interface SyslogCollectorStatus {
   bindHost: string;
   udpPort: number;
   tcpPort: number;
-  tlsPort: number;
   udpRunning: boolean;
   tcpRunning: boolean;
-  tlsRunning: boolean;
-  tlsCertConfigured: boolean;
   udpError: string | null;
   tcpError: string | null;
-  tlsError: string | null;
   startedAt: string | null;
   activeTcpClients: number;
   ingestTokenConfigured: boolean;
@@ -433,18 +428,6 @@ let correlationCallback: CorrelationCallback | null = null;
 export function setSyslogCorrelationCallback(cb: CorrelationCallback | null): void {
   correlationCallback = cb;
 }
-
-type SigmaHookCallback = (event: SyslogEventRecord) => void;
-let sigmaHookCallback: SigmaHookCallback | null = null;
-
-export function setSyslogSigmaHook(cb: SigmaHookCallback | null): void {
-  sigmaHookCallback = cb;
-}
-
-let tlsServer: tls.Server | null = null;
-let tlsRunning = false;
-let tlsError: string | null = null;
-let currentTlsPort = Number(process.env.SYSLOG_TLS_PORT || 6514);
 
 function parseValidPort(raw: string | undefined, fallback: number): number {
   const cleaned = sanitizeEnvValue(raw);
@@ -2165,14 +2148,6 @@ export function ingestRawSyslog(
     }
   }
 
-  if (sigmaHookCallback) {
-    try {
-      sigmaHookCallback(record);
-    } catch {
-      // ignore non-fatal sigma hook errors
-    }
-  }
-
   // Auto-raise SIEM alert & outbound notification on IOC Database IP hit
   if (iocMatch) {
     const iocAlertSev: SiemAlertSeverity =
@@ -2520,98 +2495,8 @@ export async function startSyslogCollector(options?: {
     });
   });
 
-  const tlsPromise = new Promise<void>((resolve) => {
-    const certPath = process.env.SYSLOG_TLS_CERT_PATH || "";
-    const keyPath = process.env.SYSLOG_TLS_KEY_PATH || "";
-    const caPath = process.env.SYSLOG_TLS_CA_PATH || "";
-    currentTlsPort = parseValidPort(process.env.SYSLOG_TLS_PORT, 6514);
-
-    if (!certPath || !keyPath || !fs.existsSync(certPath) || !fs.existsSync(keyPath)) {
-      tlsRunning = false;
-      tlsError = null;
-      resolve();
-      return;
-    }
-
-    try {
-      const tlsOpts: tls.TlsOptions = {
-        cert: fs.readFileSync(certPath),
-        key: fs.readFileSync(keyPath),
-        minVersion: "TLSv1.2",
-        ...(caPath && fs.existsSync(caPath)
-          ? { ca: fs.readFileSync(caPath), requestCert: process.env.SYSLOG_TLS_REQUIRE_CLIENT_CERT === "true" }
-          : {}),
-      };
-      const server = tls.createServer(tlsOpts, (socket) => {
-        if (tcpClients.size >= MAX_TCP_CLIENTS) {
-          socket.end();
-          return;
-        }
-        tcpClients.add(socket);
-        socket.setEncoding("utf8");
-        socket.setTimeout(120000);
-
-        let buffer = "";
-        const remoteAddr = normalizeRemoteIp(socket.remoteAddress);
-        const remotePort = socket.remotePort || 0;
-
-        socket.on("data", (chunk: string) => {
-          buffer += chunk;
-          if (buffer.length > MAX_TCP_BUFFER_BYTES) {
-            buffer = buffer.slice(-MAX_TCP_BUFFER_BYTES);
-          }
-          const { frames, remainder } = drainTcpFrames(buffer);
-          buffer = remainder;
-          for (const frame of frames) {
-            if (frame.trim()) {
-              ingestRawSyslog(frame, remoteAddr, remotePort, "TLS");
-            }
-          }
-        });
-
-        socket.on("end", () => {
-          if (buffer.trim()) {
-            ingestRawSyslog(buffer.trim(), remoteAddr, remotePort, "TLS");
-            buffer = "";
-          }
-          tcpClients.delete(socket);
-        });
-        socket.on("timeout", () => {
-          socket.end();
-          tcpClients.delete(socket);
-        });
-        socket.on("error", () => tcpClients.delete(socket));
-        socket.on("close", () => tcpClients.delete(socket));
-      });
-
-      let settled = false;
-      server.on("error", (err: NodeJS.ErrnoException) => {
-        tlsError = err.message || "TLS 6514 listener failed";
-        tlsRunning = false;
-        if (!settled) {
-          settled = true;
-          resolve();
-        }
-      });
-
-      server.listen(currentTlsPort, currentBindHost, () => {
-        tlsServer = server;
-        tlsRunning = true;
-        tlsError = null;
-        if (!settled) {
-          settled = true;
-          resolve();
-        }
-      });
-    } catch (err: any) {
-      tlsError = err?.message || "Invalid Syslog TLS certificate configuration";
-      tlsRunning = false;
-      resolve();
-    }
-  });
-
-  await Promise.all([udpPromise, tcpPromise, tlsPromise]);
-  if (udpRunning || tcpRunning || tlsRunning) {
+  await Promise.all([udpPromise, tcpPromise]);
+  if (udpRunning || tcpRunning) {
     startedAt = new Date().toISOString();
   }
   return getSyslogCollectorStatus();
@@ -2657,21 +2542,6 @@ export async function stopSyslogCollector(): Promise<SyslogCollectorStatus> {
   }
   tcpRunning = false;
 
-  if (tlsServer) {
-    const srv = tlsServer;
-    tlsServer = null;
-    closePromises.push(
-      new Promise<void>((resolve) => {
-        try {
-          srv.close(() => resolve());
-        } catch {
-          resolve();
-        }
-      })
-    );
-  }
-  tlsRunning = false;
-
   await Promise.all(closePromises);
   startedAt = null;
   return getSyslogCollectorStatus();
@@ -2712,25 +2582,14 @@ export function getSyslogCollectorStatus(): SyslogCollectorStatus {
   const eventsPerSecond = Number((eventsLastMinute / 60).toFixed(2));
 
   const autoSummary = getAutomationSummaryCounts();
-  const tlsCertConfigured = Boolean(
-    process.env.SYSLOG_TLS_CERT_PATH &&
-      process.env.SYSLOG_TLS_KEY_PATH &&
-      fs.existsSync(process.env.SYSLOG_TLS_CERT_PATH) &&
-      fs.existsSync(process.env.SYSLOG_TLS_KEY_PATH)
-  );
-
   return {
     bindHost: currentBindHost,
     udpPort: currentUdpPort,
     tcpPort: currentTcpPort,
-    tlsPort: currentTlsPort,
     udpRunning,
     tcpRunning,
-    tlsRunning,
-    tlsCertConfigured,
     udpError,
     tcpError,
-    tlsError,
     startedAt,
     activeTcpClients: tcpClients.size,
     ingestTokenConfigured: Boolean(getConfiguredSyslogIngestToken()),

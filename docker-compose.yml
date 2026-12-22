@@ -5,158 +5,31 @@ services:
       dockerfile: Dockerfile
     container_name: netsec-siem
     restart: unless-stopped
-    security_opt:
-      - no-new-privileges:true
     ports:
-      # NetSec Dashboard, REST/SSE API & Prometheus /metrics
+      # NetSec Dashboard & REST / SSE API
       - "3000:3000"
       # Standard On-Premise Syslog (RFC 3164 / RFC 5424) -> non-root container port 1514
       - "514:1514/udp"
       - "514:1514/tcp"
-      # Encrypted Syslog over TLS (RFC 5425)
-      - "6514:6514/tcp"
     environment:
       NODE_ENV: production
       PORT: "3000"
       SYSLOG_BIND_HOST: "0.0.0.0"
       SYSLOG_UDP_PORT: "1514"
       SYSLOG_TCP_PORT: "1514"
-      SYSLOG_TLS_PORT: "6514"
-      SYSLOG_TLS_CERT_PATH: "${SYSLOG_TLS_CERT_PATH:-}"
-      SYSLOG_TLS_KEY_PATH: "${SYSLOG_TLS_KEY_PATH:-}"
-      SYSLOG_TLS_CA_PATH: "${SYSLOG_TLS_CA_PATH:-}"
-      SYSLOG_TLS_REQUIRE_CLIENT_CERT: "${SYSLOG_TLS_REQUIRE_CLIENT_CERT:-false}"
+      # Optional: Require Bearer token on HTTP batch ingestion (/api/siem/syslog/ingest)
       SYSLOG_INGEST_TOKEN: "${SYSLOG_INGEST_TOKEN:-}"
-      OFFLINE_MIRROR_URL: "${OFFLINE_MIRROR_URL:-http://offline-feed-mirror:8088}"
-      KEYCLOAK_ISSUER_URL: "${KEYCLOAK_ISSUER_URL:-http://keycloak:8080/realms/netsec-enterprise}"
-      KEYCLOAK_CLIENT_ID: "${KEYCLOAK_CLIENT_ID:-netsec-siem-portal}"
-      KEYCLOAK_CLIENT_SECRET: "${KEYCLOAK_CLIENT_SECRET:-}"
-      SOC_ADMIN_PASSWORD: "${SOC_ADMIN_PASSWORD:-}"
       GEMINI_API_KEY: "${GEMINI_API_KEY:-}"
       VT_API_KEY: "${VT_API_KEY:-}"
       SHODAN_API_KEY: "${SHODAN_API_KEY:-}"
     volumes:
-      # Persist local SQLite WAL databases across container restarts
+      # Persist SQLite SIEM database (syslog-siem.db) & IOC records across container restarts
       - netsec_siem_data:/app/data
-      # Optional mount for Syslog TLS 6514 certificates (cert.pem / key.pem / ca.pem)
-      - netsec_tls_certs:/app/certs:ro
-    depends_on:
-      - offline-feed-mirror
-    networks:
-      - siem-net
-
-  # 1. Reverse Proxy with TLS 1.3 & optional mTLS client certificate enforcement
-  reverse-proxy:
-    image: caddy:2.8-alpine
-    container_name: netsec-reverse-proxy
-    restart: unless-stopped
-    security_opt:
-      - no-new-privileges:true
-    ports:
-      - "80:80"
-      - "443:443"
-    environment:
-      NETSEC_DOMAIN: "${NETSEC_DOMAIN:-localhost}"
-    volumes:
-      - ./docker/caddy/Caddyfile:/etc/caddy/Caddyfile:ro
-      - caddy_data:/data
-      - caddy_config:/config
-    depends_on:
-      - netsec-siem
-    networks:
-      - siem-net
-
-  # 2. Prometheus telemetry & health metrics scraper (scrapes netsec-siem:3000/metrics)
-  prometheus:
-    image: prom/prometheus:v2.55.1
-    container_name: netsec-prometheus
-    restart: unless-stopped
-    security_opt:
-      - no-new-privileges:true
-    ports:
-      - "9090:9090"
-    command:
-      - "--config.file=/etc/prometheus/prometheus.yml"
-      - "--storage.tsdb.path=/prometheus"
-      - "--storage.tsdb.retention.time=30d"
-    volumes:
-      - ./docker/prometheus/prometheus.yml:/etc/prometheus/prometheus.yml:ro
-      - prometheus_data:/prometheus
-    depends_on:
-      - netsec-siem
-    networks:
-      - siem-net
-
-  # 3. Grafana dashboards pre-provisioned with Prometheus & NetSec Hybrid SOC dashboard
-  grafana:
-    image: grafana/grafana:11.3.0
-    container_name: netsec-grafana
-    restart: unless-stopped
-    security_opt:
-      - no-new-privileges:true
-    ports:
-      - "3001:3000"
-    environment:
-      GF_SECURITY_ADMIN_USER: "${GRAFANA_ADMIN_USER:?Set GRAFANA_ADMIN_USER in .env}"
-      GF_SECURITY_ADMIN_PASSWORD: "${GRAFANA_ADMIN_PASSWORD:?Set GRAFANA_ADMIN_PASSWORD in .env}"
-      GF_USERS_ALLOW_SIGN_UP: "false"
-      GF_ANALYTICS_REPORTING_ENABLED: "false"
-    volumes:
-      - ./docker/grafana/provisioning/datasources/prometheus.yml:/etc/grafana/provisioning/datasources/prometheus.yml:ro
-      - ./docker/grafana/provisioning/dashboards/dashboards.yml:/etc/grafana/provisioning/dashboards/dashboards.yml:ro
-      - ./docker/grafana/dashboards:/var/lib/grafana/dashboards:ro
-      - grafana_data:/var/lib/grafana
-    depends_on:
-      - prometheus
-    networks:
-      - siem-net
-
-  # 4. Keycloak On-Premise SSO & RBAC Identity Provider (OIDC + realm auto-import)
-  keycloak:
-    image: quay.io/keycloak/keycloak:26.0
-    container_name: netsec-keycloak
-    restart: unless-stopped
-    security_opt:
-      - no-new-privileges:true
-    command: ["start-dev", "--import-realm"]
-    ports:
-      - "8080:8080"
-    environment:
-      KC_BOOTSTRAP_ADMIN_USERNAME: "${KEYCLOAK_ADMIN:?Set KEYCLOAK_ADMIN in .env}"
-      KC_BOOTSTRAP_ADMIN_PASSWORD: "${KEYCLOAK_ADMIN_PASSWORD:?Set KEYCLOAK_ADMIN_PASSWORD in .env}"
-      KC_HTTP_ENABLED: "true"
-      KC_PROXY_HEADERS: "xforwarded"
-    volumes:
-      - ./docker/keycloak/netsec-realm.json:/opt/keycloak/data/import/netsec-realm.json:ro
-      - keycloak_data:/opt/keycloak/data
-    networks:
-      - siem-net
-
-  # 5. Air-Gapped Offline CVE & STIX/IOC Threat Feed Mirror (Zero internet required)
-  offline-feed-mirror:
-    build:
-      context: ./docker/offline-mirror
-      dockerfile: Dockerfile
-    container_name: netsec-offline-mirror
-    restart: unless-stopped
-    security_opt:
-      - no-new-privileges:true
-    ports:
-      - "8088:8088"
-    volumes:
-      - offline_mirror_bundles:/data/bundles
     networks:
       - siem-net
 
 volumes:
   netsec_siem_data:
-  netsec_tls_certs:
-  caddy_data:
-  caddy_config:
-  prometheus_data:
-  grafana_data:
-  keycloak_data:
-  offline_mirror_bundles:
 
 networks:
   siem-net:
