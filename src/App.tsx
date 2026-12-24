@@ -35,6 +35,9 @@ import {
   Container,
   Flame,
   Building2,
+  Plus,
+  X,
+  Repeat,
 } from 'lucide-react';
 import { clsx } from 'clsx';
 import { twMerge } from 'tailwind-merge';
@@ -100,13 +103,17 @@ import DockerPostureInspectorView from './components/DockerPostureInspectorView'
 import HoneypotCanaryView from './components/HoneypotCanaryView';
 import MultiTenantPortalView from './components/MultiTenantPortalView';
 import GlobalAlertDrawer, { useGlobalAlertFeed } from './components/GlobalAlertDrawer';
+import GlobalCommandPalette from './components/GlobalCommandPalette';
+import UnifiedSchedulerDrawer from './components/UnifiedSchedulerDrawer';
 import {
   useWorkspaceNavigation,
+  MINIMAL_WIDGET_IDS,
   type WorkspacePreset,
 } from './hooks/useWorkspaceNavigation';
 import { SecurityMonitorProvider, useSecurityMonitor } from './context/SecurityMonitorContext';
 import { SocAuthProvider, useSocAuth } from './context/SocAuthContext';
 import { IpInspectProvider, useIpInspect } from './context/IpInspectContext';
+import { TenantProvider } from './context/TenantContext';
 import type { NetSecConfigBackup } from './utils/configBackup';
 
 export function cn(...inputs: (string | undefined | null | false)[]) {
@@ -119,11 +126,13 @@ export default function App() {
   return (
     <ToastProvider>
       <SocAuthProvider>
-        <SecurityMonitorProvider onNavigateToSecmon={() => setActiveTab('secmon')}>
-          <IpInspectProvider onNavigateTab={setActiveTab}>
-            <AppContent activeTab={activeTab} setActiveTab={setActiveTab} />
-          </IpInspectProvider>
-        </SecurityMonitorProvider>
+        <TenantProvider>
+          <SecurityMonitorProvider onNavigateToSecmon={() => setActiveTab('secmon')}>
+            <IpInspectProvider onNavigateTab={setActiveTab}>
+              <AppContent activeTab={activeTab} setActiveTab={setActiveTab} />
+            </IpInspectProvider>
+          </SecurityMonitorProvider>
+        </TenantProvider>
       </SocAuthProvider>
     </ToastProvider>
   );
@@ -152,13 +161,29 @@ function AppContent({
   const { inspectIp } = useIpInspect();
   const [quickInspectInput, setQuickInspectInput] = useState('');
   const [globalTarget, setGlobalTarget] = useState<string | null>(null);
+  const [isCommandPaletteOpen, setIsCommandPaletteOpen] = useState(false);
+  const [isSchedulerOpen, setIsSchedulerOpen] = useState(false);
+  const [isAddingView, setIsAddingView] = useState(false);
+  const [newViewName, setNewViewName] = useState('');
+
+  // Global Cmd+K / Ctrl+K shortcut for Command Palette
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
+        e.preventDefault();
+        setIsCommandPaletteOpen((prev) => !prev);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, []);
   const [secmonActiveSection, setSecmonActiveSection] = useState<'asset_monitor' | 'threat_timeline' | 'ports' | 'alerts'>('asset_monitor');
   const [isDark, setIsDark] = useState(true);
   const [tabOrder, setTabOrder] = useState<string[]>([]);
   const [coreToolsOrder, setCoreToolsOrder] = useState<string[]>([]);
 
   const [isCustomizerOpen, setIsCustomizerOpen] = useState(false);
-  const [customizerSection, setCustomizerSection] = useState<CustomizerSection>('menu');
+  const [customizerSection, setCustomizerSection] = useState<CustomizerSection>('appearance');
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [quickActionPanel, setQuickActionPanel] = useState<QuickActionPanelData | null>(null);
   const [pendingSandboxPayload, setPendingSandboxPayload] = useState<IncomingSandboxPayload | null>(null);
@@ -167,7 +192,7 @@ function AppContent({
 
   const workspaceNav = useWorkspaceNavigation();
 
-  const openCustomizer = (section: CustomizerSection = 'menu') => {
+  const openCustomizer = (section: CustomizerSection = 'appearance') => {
     setCustomizerSection(section);
     setIsCustomizerOpen(true);
   };
@@ -257,46 +282,24 @@ function AppContent({
     ];
   });
 
-  // Dashboard Enabled Services/Widgets State
+  // Dashboard Enabled Services/Widgets State (Defaults to calm Minimalist 4-widget focus; all 11 toggleable in Design Studio)
   const [enabledWidgetIds, setEnabledWidgetIds] = useState<string[]>(() => {
+    const migratedMinimal = localStorage.getItem('netsec_migrated_minimal_widgets_v1');
+    if (!migratedMinimal) {
+      localStorage.setItem('netsec_migrated_minimal_widgets_v1', '1');
+      localStorage.setItem('netsec_enabled_widgets', JSON.stringify(MINIMAL_WIDGET_IDS));
+      return [...MINIMAL_WIDGET_IDS];
+    }
     const saved = localStorage.getItem('netsec_enabled_widgets');
     if (saved) {
       try {
         const parsed = JSON.parse(saved);
         if (Array.isArray(parsed)) {
-          let next = [...parsed];
-          const migratedNetLatency = localStorage.getItem('netsec_migrated_netlatency_v1');
-          if (!migratedNetLatency) {
-            if (!next.includes('netlatency')) next = ['netlatency', ...next];
-            localStorage.setItem('netsec_migrated_netlatency_v1', '1');
-          }
-          const migratedLiveThreat = localStorage.getItem('netsec_migrated_livethreatfeed_v1');
-          if (!migratedLiveThreat) {
-            if (!next.includes('livethreatfeed')) next = ['livethreatfeed', ...next];
-            localStorage.setItem('netsec_migrated_livethreatfeed_v1', '1');
-          }
-          const migratedThreatHeatmap = localStorage.getItem('netsec_migrated_threatheatmap_v1');
-          if (!migratedThreatHeatmap) {
-            if (!next.includes('threatmap')) next = ['threatmap', ...next];
-            localStorage.setItem('netsec_migrated_threatheatmap_v1', '1');
-          }
-          const migratedSiemOps = localStorage.getItem('netsec_migrated_siemops_v1');
-          if (!migratedSiemOps) {
-            if (!next.includes('siemops')) next = ['siemops', ...next];
-            localStorage.setItem('netsec_migrated_siemops_v1', '1');
-          }
-          if (!migratedNetLatency || !migratedLiveThreat || !migratedThreatHeatmap || !migratedSiemOps) {
-            localStorage.setItem('netsec_enabled_widgets', JSON.stringify(next));
-          }
-          return next;
+          return parsed.filter((id): id is string => typeof id === 'string');
         }
       } catch (e) {}
     }
-    localStorage.setItem('netsec_migrated_netlatency_v1', '1');
-    localStorage.setItem('netsec_migrated_livethreatfeed_v1', '1');
-    localStorage.setItem('netsec_migrated_threatheatmap_v1', '1');
-    localStorage.setItem('netsec_migrated_siemops_v1', '1');
-    return ALL_DASHBOARD_WIDGETS.map(w => w.id);
+    return [...MINIMAL_WIDGET_IDS];
   });
 
   // Dashboard Widget Ordering State
@@ -356,8 +359,27 @@ function AppContent({
     setEnabledWidgetIds(prev => {
       const next = prev.includes(widgetId) ? prev.filter(id => id !== widgetId) : [...prev, widgetId];
       localStorage.setItem('netsec_enabled_widgets', JSON.stringify(next));
+      workspaceNav.updateDashboardViewWidgets(workspaceNav.activeDashboardViewId, next);
       return next;
     });
+  };
+
+  const handleSelectDashboardView = (viewId: string) => {
+    const target = workspaceNav.dashboardViews.find((v) => v.id === viewId);
+    if (!target) return;
+    workspaceNav.setActiveDashboardViewId(viewId);
+    setEnabledWidgetIds([...target.widgetIds]);
+    localStorage.setItem('netsec_enabled_widgets', JSON.stringify(target.widgetIds));
+    setActiveTab('dashboard');
+  };
+
+  const handleCreateDashboardView = (e: React.FormEvent) => {
+    e.preventDefault();
+    const created = workspaceNav.createDashboardView(newViewName, enabledWidgetIds);
+    if (created) {
+      setNewViewName('');
+      setIsAddingView(false);
+    }
   };
 
   const handleReorderWidgets = (nextOrder: string[]) => {
@@ -369,14 +391,21 @@ function AppContent({
     const allWidgetIds = ALL_DASHBOARD_WIDGETS.map(w => w.id);
     setEnabledWidgetIds(allWidgetIds);
     localStorage.setItem('netsec_enabled_widgets', JSON.stringify(allWidgetIds));
+    workspaceNav.updateDashboardViewWidgets(workspaceNav.activeDashboardViewId, allWidgetIds);
+  };
+
+  const handleApplyMinimalWidgets = (ids: string[] = MINIMAL_WIDGET_IDS) => {
+    setEnabledWidgetIds(ids);
+    localStorage.setItem('netsec_enabled_widgets', JSON.stringify(ids));
+    workspaceNav.updateDashboardViewWidgets(workspaceNav.activeDashboardViewId, ids);
   };
 
   const handleResetWidgets = () => {
-    const defaultWidgets = ALL_DASHBOARD_WIDGETS.map(w => w.id);
-    setEnabledWidgetIds(defaultWidgets);
-    setWidgetOrder(defaultWidgets);
-    localStorage.setItem('netsec_enabled_widgets', JSON.stringify(defaultWidgets));
-    localStorage.setItem('netsec_widget_order', JSON.stringify(defaultWidgets));
+    const defaultOrder = ALL_DASHBOARD_WIDGETS.map(w => w.id);
+    setEnabledWidgetIds([...MINIMAL_WIDGET_IDS]);
+    setWidgetOrder(defaultOrder);
+    localStorage.setItem('netsec_enabled_widgets', JSON.stringify(MINIMAL_WIDGET_IDS));
+    localStorage.setItem('netsec_widget_order', JSON.stringify(defaultOrder));
   };
 
   const handleResetWidgetOrderOnly = () => {
@@ -832,7 +861,7 @@ function AppContent({
   };
 
   return (
-    <div className="flex flex-col h-screen bg-slate-50 dark:bg-[#090c11] text-slate-900 dark:text-slate-100 font-sans overflow-hidden">
+    <div className="flex flex-col h-screen ui-canvas-bg text-slate-900 dark:text-slate-100 font-sans overflow-hidden">
       {/* Enterprise Classification & Environment Governance Strip */}
       <CorporateGovernanceBar
         profile={workspaceNav.corporateProfile}
@@ -847,6 +876,7 @@ function AppContent({
           uiDensity={workspaceNav.uiDensity}
           corporateProfile={workspaceNav.corporateProfile}
           sidebarWidth={workspaceNav.sidebarWidth}
+          minimalMode={workspaceNav.designConfig.minimalMode}
           onResizeSidebar={workspaceNav.setSidebarWidth}
           onChangeNavLayout={workspaceNav.setNavLayout}
           tabs={filteredTabs}
@@ -910,6 +940,7 @@ function AppContent({
             alertUnreadCount={globalAlertFeed.feed?.unreadCount ?? 0}
             alertCriticalCount={globalAlertFeed.feed?.criticalUnreadCount ?? 0}
             onOpenAlertDrawer={() => setIsAlertDrawerOpen(true)}
+            onOpenCommandPalette={() => setIsCommandPaletteOpen(true)}
           />
 
           {/* Secondary Horizontal Navigation Ribbon when Top Bar mode is active */}
@@ -932,80 +963,139 @@ function AppContent({
               'flex-1 overflow-y-auto custom-scrollbar',
               workspaceNav.uiDensity === 'compact'
                 ? 'px-4 sm:px-5 py-4'
+                : workspaceNav.uiDensity === 'airy'
+                ? 'px-5 sm:px-8 lg:px-10 py-8'
                 : 'px-4 sm:px-6 lg:px-8 py-6'
             )}
           >
             <div className={cn(canvasContainerClass, 'transition-[max-width] duration-200')}>
               {activeTab === 'dashboard' && (
-                <div className={workspaceNav.uiDensity === 'compact' ? 'space-y-4' : 'space-y-6'}>
-                  {/* Executive Security Posture Command Header & Live KPI Strip */}
-                  <CorporateExecutiveStrip
-                    corporateProfile={workspaceNav.corporateProfile}
-                    onNavigateTab={handleSelectNavTab}
-                    actionsSlot={
-                      <>
-                        <DashboardQuickActions onResultPanel={setQuickActionPanel} />
+                <div
+                  className={
+                    workspaceNav.uiDensity === 'compact'
+                      ? 'space-y-4'
+                      : workspaceNav.uiDensity === 'airy'
+                      ? 'space-y-8'
+                      : 'space-y-6'
+                  }
+                >
+                  {/* Minimalist Multi-View Dashboard Tab Strip */}
+                  <div
+                    data-testid="dashboard-views-strip"
+                    className="flex items-center justify-between gap-4 border-b border-slate-200/70 dark:border-slate-800/80 pb-2.5 flex-wrap"
+                  >
+                    <div className="flex items-center gap-1 flex-wrap">
+                      {workspaceNav.dashboardViews.map((view) => {
+                        const isActiveView = workspaceNav.activeDashboardViewId === view.id;
+                        return (
+                          <div key={view.id} className="inline-flex items-center group">
+                            <button
+                              type="button"
+                              onClick={() => handleSelectDashboardView(view.id)}
+                              className={cn(
+                                'px-3 py-1.5 ui-radius-sm text-xs font-medium transition-colors whitespace-nowrap',
+                                isActiveView
+                                  ? 'ui-accent-soft font-semibold'
+                                  : 'text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100 hover:bg-slate-100/70 dark:hover:bg-slate-800/50'
+                              )}
+                            >
+                              {view.name}
+                            </button>
+                            {!view.builtIn && (
+                              <button
+                                type="button"
+                                onClick={() => workspaceNav.deleteDashboardView(view.id)}
+                                className="p-1 text-slate-400 hover:text-red-500 opacity-0 group-hover:opacity-100 transition-opacity"
+                                title={`Delete "${view.name}" view`}
+                                aria-label={`Delete ${view.name}`}
+                              >
+                                <X size={11} />
+                              </button>
+                            )}
+                          </div>
+                        );
+                      })}
 
-                        <button
-                          type="button"
-                          onClick={() =>
-                            workspaceNav.setDashboardGrid(
-                              workspaceNav.dashboardGrid === 'expansive' ? 'single' : 'expansive'
-                            )
-                          }
-                          className="hidden xl:inline-flex items-center gap-1.5 px-2.5 py-1.5 bg-slate-100 dark:bg-slate-800/90 hover:bg-slate-200/80 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-200 rounded-md text-xs font-medium border border-slate-200 dark:border-slate-700/80 transition-colors whitespace-nowrap"
-                          title="Toggle between 2-column expansive grid and single-column stack"
-                        >
-                          {workspaceNav.dashboardGrid === 'expansive' ? (
-                            <Columns2 size={13} />
-                          ) : (
-                            <Minimize2 size={13} />
-                          )}
-                          <span>{workspaceNav.dashboardGrid === 'expansive' ? '2-Col Grid' : 'Single Stack'}</span>
-                        </button>
-
-                        {isCustomWidgetOrder && (
+                      {isAddingView ? (
+                        <form onSubmit={handleCreateDashboardView} className="inline-flex items-center gap-1 ml-1">
+                          <input
+                            autoFocus
+                            value={newViewName}
+                            onChange={(e) => setNewViewName(e.target.value)}
+                            placeholder="View name..."
+                            className="px-2.5 py-1 ui-radius-sm border border-slate-300 dark:border-slate-700 bg-transparent text-xs w-32 text-slate-900 dark:text-slate-100 focus:outline-none focus:border-blue-500"
+                          />
+                          <button
+                            type="submit"
+                            className="px-2 py-1 ui-radius-sm ui-accent-solid text-[11px] font-semibold"
+                          >
+                            Save
+                          </button>
                           <button
                             type="button"
-                            onClick={handleResetWidgetOrderOnly}
-                            className="px-2.5 py-1.5 bg-slate-100 dark:bg-slate-800/90 hover:bg-slate-200/80 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-300 rounded-md text-xs font-medium flex items-center gap-1.5 transition-colors border border-slate-200 dark:border-slate-700/80 whitespace-nowrap"
-                            title="Restore default widget order"
+                            onClick={() => {
+                              setIsAddingView(false);
+                              setNewViewName('');
+                            }}
+                            className="p-1 text-slate-400 hover:text-slate-700 dark:hover:text-slate-200"
                           >
-                            <RotateCcw size={13} />
-                            <span>Reset Order</span>
+                            <X size={12} />
                           </button>
+                        </form>
+                      ) : (
+                        <button
+                          type="button"
+                          onClick={() => setIsAddingView(true)}
+                          className="ml-1 px-2.5 py-1.5 ui-radius-sm text-xs font-medium text-slate-400 hover:text-slate-900 dark:hover:text-slate-100 hover:bg-slate-100/70 dark:hover:bg-slate-800/50 inline-flex items-center gap-1 transition-colors whitespace-nowrap"
+                          title="Save current widgets as a new custom dashboard view"
+                        >
+                          <Plus size={12} />
+                          <span>New View</span>
+                        </button>
+                      )}
+                    </div>
+
+                    <button
+                      type="button"
+                      onClick={() => setIsSchedulerOpen(true)}
+                      className="inline-flex items-center gap-1.5 text-xs font-medium text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100 transition-colors whitespace-nowrap"
+                    >
+                      <Repeat size={13} className="opacity-75" />
+                      <span>Automated Jobs</span>
+                    </button>
+                  </div>
+
+                  {/* Minimalist Security Overview & Live KPI Strip */}
+                  <CorporateExecutiveStrip
+                    corporateProfile={workspaceNav.corporateProfile}
+                    showSlaBanner={workspaceNav.designConfig.showSlaBanner}
+                    showQuickLaunch={workspaceNav.designConfig.showQuickLaunch}
+                    onNavigateTab={handleSelectNavTab}
+                    onOpenScheduler={() => setIsSchedulerOpen(true)}
+                    quickActionsTriggerSlot={
+                      <DashboardQuickActions onResultPanel={setQuickActionPanel} />
+                    }
+                    actionsSlot={
+                      <button
+                        type="button"
+                        onClick={() => setIsCompactReorder((prev) => !prev)}
+                        className={cn(
+                          'px-3 py-1.5 ui-radius-sm text-xs font-medium flex items-center gap-1.5 transition-colors border whitespace-nowrap',
+                          isCompactReorder
+                            ? 'ui-accent-solid border-transparent'
+                            : 'border-slate-200/90 dark:border-slate-800 bg-transparent hover:bg-slate-100/80 dark:hover:bg-slate-800/60 text-slate-700 dark:text-slate-200'
                         )}
-
-                        <button
-                          type="button"
-                          onClick={() => setIsCompactReorder(prev => !prev)}
-                          className={cn(
-                            "px-3 py-1.5 rounded-md text-xs font-medium flex items-center gap-1.5 transition-colors border whitespace-nowrap",
-                            isCompactReorder
-                              ? "bg-amber-500 hover:bg-amber-400 text-slate-950 border-amber-400"
-                              : "bg-slate-100 dark:bg-slate-800/90 hover:bg-slate-200/80 dark:hover:bg-slate-800 text-slate-800 dark:text-slate-200 border-slate-200 dark:border-slate-700/80"
-                          )}
-                        >
-                          {isCompactReorder ? <Check size={13} /> : <ArrowUpDown size={13} />}
-                          <span>{isCompactReorder ? 'Done Reordering' : 'Reorder'}</span>
-                        </button>
-
-                        <button
-                          type="button"
-                          onClick={() => openCustomizer('layout')}
-                          className="px-3.5 py-1.5 bg-blue-600 hover:bg-blue-500 text-white rounded-md text-xs font-semibold flex items-center gap-1.5 transition-colors whitespace-nowrap"
-                        >
-                          <Sliders size={13} />
-                          <span>Workspace Studio</span>
-                        </button>
-                      </>
+                      >
+                        {isCompactReorder ? <Check size={13} /> : <ArrowUpDown size={13} />}
+                        <span>{isCompactReorder ? 'Done' : 'Edit Layout'}</span>
+                      </button>
                     }
                     quickLaunchSlot={
                       quickJumpTabs.length > 0 ? (
                         <>
                           <div className="flex items-center gap-1.5 flex-wrap">
                             <span className="text-[11px] font-medium text-slate-400 dark:text-slate-500 mr-1">
-                              Pinned workflows:
+                              Pinned:
                             </span>
                             {quickJumpTabs.map((tab) => {
                               const Icon = tab.icon;
@@ -1014,9 +1104,9 @@ function AppContent({
                                   key={`hero-jump-${tab.id}`}
                                   type="button"
                                   onClick={() => handleSelectNavTab(tab.id)}
-                                  className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md bg-slate-100/90 dark:bg-slate-900 hover:bg-blue-600/10 hover:text-blue-700 dark:hover:text-blue-400 text-slate-700 dark:text-slate-300 border border-slate-200/80 dark:border-slate-800 text-xs font-medium transition-colors whitespace-nowrap"
+                                  className="inline-flex items-center gap-1.5 px-2.5 py-1 ui-radius-sm bg-slate-100/80 dark:bg-slate-900/60 hover:bg-slate-200/70 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-300 text-xs font-medium transition-colors whitespace-nowrap"
                                 >
-                                  <Icon size={12} className="opacity-80" />
+                                  <Icon size={12} className="opacity-75" />
                                   <span>{tab.name}</span>
                                 </button>
                               );
@@ -1024,22 +1114,7 @@ function AppContent({
                           </div>
 
                           <div className="hidden sm:flex items-center gap-2 text-xs text-slate-500 dark:text-slate-400">
-                            <span className="tabular-nums">{orderedEnabledWidgets.length} active modules</span>
-                            <span aria-hidden="true">·</span>
-                            <button
-                              type="button"
-                              onClick={() =>
-                                workspaceNav.setCanvasWidth(
-                                  workspaceNav.canvasWidth === 'full' ? 'wide' : 'full'
-                                )
-                              }
-                              className="inline-flex items-center gap-1 hover:text-blue-600 dark:hover:text-blue-400 transition-colors"
-                            >
-                              <Maximize2 size={12} />
-                              <span>
-                                {workspaceNav.canvasWidth === 'full' ? 'Full-bleed canvas' : 'Expand full width'}
-                              </span>
-                            </button>
+                            <span className="tabular-nums">{orderedEnabledWidgets.length} widgets</span>
                           </div>
                         </>
                       ) : undefined
@@ -1055,99 +1130,154 @@ function AppContent({
                 )}
 
                 {isCompactReorder && orderedEnabledWidgets.length > 0 && (
-                  <div className="bg-amber-500/10 border border-amber-500/30 rounded-xl px-4 py-3 flex items-center justify-between gap-4 text-xs text-amber-800 dark:text-amber-300">
+                  <div className="ui-surface-card px-4 py-3 flex flex-wrap items-center justify-between gap-3 text-xs text-slate-700 dark:text-slate-300">
                     <div className="flex items-center gap-2">
-                      <ArrowUpDown size={15} className="shrink-0" />
+                      <ArrowUpDown size={14} className="ui-accent-text shrink-0" />
                       <span>
-                        <strong>Compact Reorder Mode active:</strong> Drag and drop any widget row below or toggle Half/Full width to organize your Dashboard.
+                        <strong>Layout Edit Mode:</strong> Drag rows to reorder, resize column widths, or toggle visibility.
                       </span>
                     </div>
-                    <button
-                      type="button"
-                      onClick={() => setIsCompactReorder(false)}
-                      className="px-3 py-1 bg-amber-500 text-slate-950 font-semibold rounded-lg shrink-0 hover:bg-amber-400 transition-colors"
-                    >
-                      Done
-                    </button>
+                    <div className="flex items-center gap-2 shrink-0">
+                      {isCustomWidgetOrder && (
+                        <button
+                          type="button"
+                          onClick={handleResetWidgetOrderOnly}
+                          className="px-2.5 py-1 ui-radius-sm border border-slate-200 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800 font-medium inline-flex items-center gap-1"
+                        >
+                          <RotateCcw size={12} />
+                          <span>Reset Order</span>
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        onClick={() => openCustomizer('widgets')}
+                        className="px-2.5 py-1 ui-radius-sm border border-slate-200 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800 font-medium"
+                      >
+                        Add Widgets
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setIsCompactReorder(false)}
+                        className="px-3 py-1 ui-accent-solid font-semibold ui-radius-sm transition-colors"
+                      >
+                        Done
+                      </button>
+                    </div>
                   </div>
                 )}
 
                 {orderedEnabledWidgets.length === 0 ? (
-                  <div className="bg-white dark:bg-[#11161f] border border-dashed border-slate-300 dark:border-slate-700 rounded-2xl p-10 text-center space-y-4">
-                    <LayoutDashboard size={32} className="mx-auto text-slate-400" />
+                  <div className="ui-surface-card border-dashed p-10 text-center space-y-4">
+                    <LayoutDashboard size={28} className="mx-auto text-slate-400" />
                     <div>
                       <h4 className="font-semibold text-base text-slate-800 dark:text-slate-200">
-                        No Dashboard Widgets Active
+                        Your Dashboard Canvas Is Clear
                       </h4>
                       <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">
-                        All widgets are currently hidden. Enable widgets or restore the default layout to customize your workspace.
+                        Choose which live security modules you want visible on your overview.
                       </p>
                     </div>
                     <div className="flex items-center justify-center gap-3">
                       <button
                         type="button"
                         onClick={handleResetWidgets}
-                        className="px-4 py-2 bg-blue-600 hover:bg-blue-500 text-white rounded-md text-xs font-semibold transition-colors"
+                        className="px-4 py-2 ui-accent-solid ui-radius-sm text-xs font-semibold transition-colors"
                       >
-                        Restore Default Widgets
+                        Load Minimal 4 Widgets
                       </button>
                       <button
                         type="button"
                         onClick={() => openCustomizer('widgets')}
-                        className="px-4 py-2 bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 rounded-md text-xs font-semibold transition-colors"
+                        className="px-4 py-2 bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 ui-radius-sm text-xs font-semibold transition-colors"
                       >
-                        Open Widget Studio
+                        Choose Widgets
                       </button>
                     </div>
                   </div>
                 ) : (
-                  <div
-                    className={
-                      isCompactReorder
-                        ? 'space-y-3'
-                        : workspaceNav.dashboardGrid === 'expansive'
-                        ? cn(
-                            'grid grid-cols-1 xl:grid-cols-12 items-start',
-                            workspaceNav.uiDensity === 'compact' ? 'gap-4' : 'gap-6'
-                          )
-                        : workspaceNav.uiDensity === 'compact'
-                        ? 'space-y-4'
-                        : 'space-y-6'
-                    }
-                  >
-                    {orderedEnabledWidgets.map((widget, idx) => (
-                      <DashboardWidgetFrame
-                        key={widget.id}
-                        widgetId={widget.id}
-                        title={widget.name}
-                        description={widget.description}
-                        category={widget.category}
-                        index={idx}
-                        total={orderedEnabledWidgets.length}
-                        isCompactReorder={isCompactReorder}
-                        isDragging={draggedWidgetId === widget.id}
-                        dropPosition={widgetDropTarget?.id === widget.id ? widgetDropTarget.position : null}
-                        spanMode={workspaceNav.widgetSpans[widget.id] ?? 'full'}
-                        showSpanToggle={workspaceNav.dashboardGrid === 'expansive'}
-                        onToggleSpan={workspaceNav.toggleWidgetSpan}
-                        onDragStart={handleWidgetDragStart}
-                        onDragOver={handleWidgetDragOver}
-                        onDragLeave={handleWidgetDragLeave}
-                        onDrop={handleWidgetDrop}
-                        onDragEnd={handleWidgetDragEnd}
-                        onMoveUp={(id) => handleMoveVisibleWidget(id, -1)}
-                        onMoveDown={(id) => handleMoveVisibleWidget(id, 1)}
-                        onHide={handleToggleWidget}
-                      >
-                        {!isCompactReorder && renderDashboardWidgetContent(widget.id)}
-                      </DashboardWidgetFrame>
-                    ))}
-                  </div>
+                  <>
+                    <div
+                      className={
+                        isCompactReorder
+                          ? 'space-y-3'
+                          : workspaceNav.dashboardGrid === 'expansive'
+                          ? cn(
+                              'grid grid-cols-1 xl:grid-cols-12 items-start',
+                              workspaceNav.uiDensity === 'compact'
+                                ? 'gap-4'
+                                : workspaceNav.uiDensity === 'airy'
+                                ? 'gap-7'
+                                : 'gap-6'
+                            )
+                          : workspaceNav.uiDensity === 'compact'
+                          ? 'space-y-4'
+                          : workspaceNav.uiDensity === 'airy'
+                          ? 'space-y-7'
+                          : 'space-y-6'
+                      }
+                    >
+                      {orderedEnabledWidgets.map((widget, idx) => (
+                        <DashboardWidgetFrame
+                          key={widget.id}
+                          widgetId={widget.id}
+                          title={widget.name}
+                          description={widget.description}
+                          category={widget.category}
+                          index={idx}
+                          total={orderedEnabledWidgets.length}
+                          isCompactReorder={isCompactReorder}
+                          showFrameHeader={workspaceNav.designConfig.showWidgetHeaders}
+                          isDragging={draggedWidgetId === widget.id}
+                          dropPosition={widgetDropTarget?.id === widget.id ? widgetDropTarget.position : null}
+                          spanMode={workspaceNav.widgetSpans[widget.id] ?? 'full'}
+                          showSpanToggle={workspaceNav.dashboardGrid === 'expansive'}
+                          onToggleSpan={workspaceNav.toggleWidgetSpan}
+                          onDragStart={handleWidgetDragStart}
+                          onDragOver={handleWidgetDragOver}
+                          onDragLeave={handleWidgetDragLeave}
+                          onDrop={handleWidgetDrop}
+                          onDragEnd={handleWidgetDragEnd}
+                          onMoveUp={(id) => handleMoveVisibleWidget(id, -1)}
+                          onMoveDown={(id) => handleMoveVisibleWidget(id, 1)}
+                          onHide={handleToggleWidget}
+                        >
+                          {!isCompactReorder && renderDashboardWidgetContent(widget.id)}
+                        </DashboardWidgetFrame>
+                      ))}
+                    </div>
+
+                    {/* Subtle Progressive Disclosure Footer */}
+                    {!isCompactReorder && (
+                      <div className="pt-2 flex items-center justify-between gap-4 text-xs text-slate-400 dark:text-slate-500">
+                        <span className="tabular-nums">
+                          Showing {orderedEnabledWidgets.length} of {ALL_DASHBOARD_WIDGETS.length} dashboard widgets
+                        </span>
+                        <div className="flex items-center gap-3">
+                          {orderedEnabledWidgets.length < ALL_DASHBOARD_WIDGETS.length && (
+                            <button
+                              type="button"
+                              onClick={() => openCustomizer('widgets')}
+                              className="hover:text-slate-800 dark:hover:text-slate-200 transition-colors"
+                            >
+                              Add more widgets
+                            </button>
+                          )}
+                          <button
+                            type="button"
+                            onClick={() => openCustomizer('appearance')}
+                            className="ui-accent-text hover:underline font-medium"
+                          >
+                            Customize design
+                          </button>
+                        </div>
+                      </div>
+                    )}
+                  </>
                 )}
               </div>
             )}
 
-            {/* Workspace & Menu Studio Modal */}
+            {/* Live Slide-Over Design & Workspace Studio */}
             <DashboardCustomizer
               allTabs={resolvedTabs}
               enabledTabIds={enabledTabIds}
@@ -1162,6 +1292,7 @@ function AppContent({
               onReorderWidgets={handleReorderWidgets}
               onResetWidgets={handleResetWidgets}
               onSelectAllWidgets={handleSelectAllWidgets}
+              onApplyMinimalWidgets={handleApplyMinimalWidgets}
               navLayout={workspaceNav.navLayout}
               onChangeNavLayout={workspaceNav.setNavLayout}
               canvasWidth={workspaceNav.canvasWidth}
@@ -1174,6 +1305,13 @@ function AppContent({
               onUpdateCorporateProfile={workspaceNav.updateCorporateProfile}
               isDark={isDark}
               onToggleTheme={toggleTheme}
+              designConfig={workspaceNav.designConfig}
+              onUpdateDesignConfig={workspaceNav.updateDesignConfig}
+              onApplyDesignPreset={workspaceNav.applyDesignPreset}
+              savedCustomDesigns={workspaceNav.savedCustomDesigns}
+              onSaveCustomDesign={workspaceNav.saveCustomDesign}
+              onApplySavedCustomDesign={workspaceNav.applySavedCustomDesign}
+              onDeleteCustomDesign={workspaceNav.deleteCustomDesign}
               pinnedTabIds={workspaceNav.pinnedTabIds}
               onTogglePinTab={workspaceNav.togglePinTab}
               orderedCategories={workspaceNav.orderedCategories}
@@ -1201,7 +1339,7 @@ function AppContent({
             )}
             {activeTab === 'bas' && <BreachAttackSimView onNavigateTab={handleSelectNavTab} />}
             {activeTab === 'detectionstudio' && <DetectionStudioView />}
-            {activeTab === 'cmdb' && <EnterpriseCmdbView />}
+            {activeTab === 'cmdb' && <EnterpriseCmdbView onNavigateTab={handleSelectNavTab} />}
             {activeTab === 'dockerposture' && <DockerPostureInspectorView />}
             {activeTab === 'deception' && <HoneypotCanaryView onNavigateTab={handleSelectNavTab} />}
             {activeTab === 'tenantportal' && <MultiTenantPortalView />}
@@ -1317,6 +1455,33 @@ function AppContent({
           if (target) setGlobalTarget(target);
           handleSelectNavTab(tabId);
         }}
+      />
+
+      {/* Global Command Palette (Cmd+K / Ctrl+K) */}
+      <GlobalCommandPalette
+        isOpen={isCommandPaletteOpen}
+        onClose={() => setIsCommandPaletteOpen(false)}
+        tabs={filteredTabs}
+        dashboardViews={workspaceNav.dashboardViews}
+        isDark={isDark}
+        onSelectTab={handleSelectNavTab}
+        onSelectDashboardView={handleSelectDashboardView}
+        onApplyDesignPreset={(preset) => {
+          workspaceNav.applyDesignPreset(preset);
+          if (preset.recommendedWidgets) {
+            handleApplyMinimalWidgets(preset.recommendedWidgets);
+          }
+        }}
+        onToggleTheme={toggleTheme}
+        onOpenCustomizer={() => openCustomizer('appearance')}
+        onOpenScheduler={() => setIsSchedulerOpen(true)}
+      />
+
+      {/* Unified Hybrid Automated Job Scheduler Slide-Over */}
+      <UnifiedSchedulerDrawer
+        isOpen={isSchedulerOpen}
+        onClose={() => setIsSchedulerOpen(false)}
+        onNavigateTab={handleSelectNavTab}
       />
     </div>
   );

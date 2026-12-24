@@ -47,6 +47,14 @@ import {
   createCorporateTenant,
   getTenantPortalSnapshot,
 } from "./hybridModulesService.server.ts";
+import {
+  listScheduledJobs,
+  createScheduledJob,
+  updateScheduledJob,
+  deleteScheduledJob,
+  runScheduledJobNow,
+  startHybridSchedulerLoop,
+} from "./hybridSchedulerService.server.ts";
 
 interface HybridRouteDeps {
   requireSocRole: (
@@ -59,6 +67,7 @@ interface HybridRouteDeps {
 
 export function registerEnterpriseHybridRoutes(app: express.Express, deps: HybridRouteDeps): void {
   const { requireSocRole, getReqClientIp } = deps;
+  startHybridSchedulerLoop();
 
   // =========================================================================
   // 1. AUTHORIZED SCOPE GUARDRAILS & EMERGENCY KILL-SWITCH
@@ -297,7 +306,7 @@ export function registerEnterpriseHybridRoutes(app: express.Express, deps: Hybri
 
   // Module 1: BAS Purple Team
   app.get("/api/bas/runs", (req, res) => {
-    const tenantId = typeof req.query.tenantId === "string" ? req.query.tenantId : undefined;
+    const tenantId = typeof req.query.tenantId === "string" && req.query.tenantId !== "all" ? req.query.tenantId : undefined;
     res.json(listBasRuns(tenantId));
   });
 
@@ -383,7 +392,7 @@ export function registerEnterpriseHybridRoutes(app: express.Express, deps: Hybri
 
   // Module 5: Honeypot & Canary Deception
   app.get("/api/deception/canaries", (req, res) => {
-    const tenantId = typeof req.query.tenantId === "string" ? req.query.tenantId : undefined;
+    const tenantId = typeof req.query.tenantId === "string" && req.query.tenantId !== "all" ? req.query.tenantId : undefined;
     res.json(listCanaryTokens(tenantId));
   });
 
@@ -426,5 +435,55 @@ export function registerEnterpriseHybridRoutes(app: express.Express, deps: Hybri
     const snapshot = getTenantPortalSnapshot(req.params.id);
     if (!snapshot.ok) return res.status(404).json({ error: snapshot.error });
     res.json(snapshot);
+  });
+
+  // =========================================================================
+  // 8. UNIFIED HYBRID JOB SCHEDULER & AUTO-CASE ESCALATION
+  // =========================================================================
+  app.get("/api/hybrid/jobs", (req, res) => {
+    const tenantId = typeof req.query.tenantId === "string" && req.query.tenantId !== "all" ? req.query.tenantId : undefined;
+    res.json(listScheduledJobs(tenantId));
+  });
+
+  app.post("/api/hybrid/jobs", (req, res) => {
+    const access = requireSocRole(req, res, "analyst");
+    if (!access) return;
+    const result = createScheduledJob(req.body || {});
+    if (!result.ok) return res.status(400).json({ error: result.error });
+    recordAuditEvent({
+      actor: access.actor,
+      actorRole: access.actorRole === "unclaimed-local" ? "admin" : access.actorRole,
+      action: "hybrid.scheduler.create",
+      resource: String(req.body?.name || "scheduled-job"),
+      details: {
+        jobType: req.body?.jobType || "bas_drill",
+        intervalMinutes: req.body?.intervalMinutes || 60,
+      },
+    });
+    res.status(201).json(result);
+  });
+
+  app.patch("/api/hybrid/jobs/:id", (req, res) => {
+    const access = requireSocRole(req, res, "analyst");
+    if (!access) return;
+    const result = updateScheduledJob(req.params.id, req.body || {});
+    if (!result.ok) return res.status(404).json({ error: result.error });
+    res.json(result);
+  });
+
+  app.post("/api/hybrid/jobs/:id/run", async (req, res) => {
+    const access = requireSocRole(req, res, "analyst");
+    if (!access) return;
+    const result = await runScheduledJobNow(req.params.id, access.actor);
+    if (!result.ok) return res.status(404).json({ error: result.error });
+    res.json(result);
+  });
+
+  app.delete("/api/hybrid/jobs/:id", (req, res) => {
+    const access = requireSocRole(req, res, "analyst");
+    if (!access) return;
+    const ok = deleteScheduledJob(req.params.id);
+    if (!ok) return res.status(404).json({ error: "Scheduled job not found." });
+    res.json({ ok: true, ...listScheduledJobs() });
   });
 }

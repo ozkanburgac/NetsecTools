@@ -4,9 +4,189 @@ export type NavLayoutMode = 'sidebar' | 'rail' | 'topbar';
 export type CanvasWidthMode = 'focused' | 'wide' | 'full';
 export type DashboardGridMode = 'expansive' | 'single';
 export type WidgetSpanMode = 'full' | 'half';
-export type UiDensityMode = 'standard' | 'compact';
+export type UiDensityMode = 'airy' | 'standard' | 'compact';
 export type CorporateEnvironment = 'Production' | 'Staging' | 'Disaster Recovery' | 'Air-Gapped';
 export type DataClassification = 'Internal' | 'Confidential' | 'Restricted' | 'Public';
+
+export type AccentColorMode = 'blue' | 'slate' | 'emerald' | 'indigo' | 'amber';
+export type SurfaceStyleMode = 'hairline' | 'soft' | 'elevated';
+export type CornerRadiusMode = 'sharp' | 'balanced' | 'soft';
+export type FontScaleMode = 'sm' | 'md' | 'lg';
+
+export interface DesignSystemConfig {
+  accentColor: AccentColorMode;
+  surfaceStyle: SurfaceStyleMode;
+  cornerRadius: CornerRadiusMode;
+  fontScale: FontScaleMode;
+  minimalMode: boolean;
+  sidebarAccordion: boolean;
+  showSlaBanner: boolean;
+  showQuickLaunch: boolean;
+  showWidgetHeaders: boolean;
+}
+
+export const DEFAULT_DESIGN_CONFIG: DesignSystemConfig = {
+  accentColor: 'blue',
+  surfaceStyle: 'hairline',
+  cornerRadius: 'balanced',
+  fontScale: 'md',
+  minimalMode: true,
+  sidebarAccordion: true,
+  showSlaBanner: false,
+  showQuickLaunch: false,
+  showWidgetHeaders: false,
+};
+
+export interface DesignPreset {
+  id: string;
+  name: string;
+  description: string;
+  theme?: 'light' | 'dark';
+  navLayout: NavLayoutMode;
+  canvasWidth: CanvasWidthMode;
+  dashboardGrid: DashboardGridMode;
+  uiDensity: UiDensityMode;
+  design: Partial<DesignSystemConfig>;
+  showClassificationBar: boolean;
+  recommendedWidgets?: string[];
+}
+
+export const MINIMAL_WIDGET_IDS = [
+  'siemops',
+  'livethreatfeed',
+  'netlatency',
+  'threatmap',
+];
+
+export interface DashboardViewTab {
+  id: string;
+  name: string;
+  widgetIds: string[];
+  builtIn?: boolean;
+}
+
+export const DEFAULT_DASHBOARD_VIEWS: DashboardViewTab[] = [
+  {
+    id: 'overview',
+    name: 'Overview',
+    widgetIds: MINIMAL_WIDGET_IDS,
+    builtIn: true,
+  },
+  {
+    id: 'soc_live',
+    name: 'SOC Live',
+    widgetIds: ['siemops', 'secmon', 'threathistory'],
+    builtIn: true,
+  },
+  {
+    id: 'purple_team',
+    name: 'Purple Team',
+    widgetIds: ['siemops', 'threatmap', 'reportgen'],
+    builtIn: true,
+  },
+];
+
+export const DESIGN_PRESETS: DesignPreset[] = [
+  {
+    id: 'minimal_focus',
+    name: 'Minimalist Focus',
+    description: 'Calm hairline surfaces, accordion menu, hidden edit chrome, and 4 essential live widgets.',
+    navLayout: 'sidebar',
+    canvasWidth: 'wide',
+    dashboardGrid: 'expansive',
+    uiDensity: 'airy',
+    showClassificationBar: false,
+    design: {
+      accentColor: 'blue',
+      surfaceStyle: 'hairline',
+      cornerRadius: 'balanced',
+      fontScale: 'md',
+      minimalMode: true,
+      sidebarAccordion: true,
+      showSlaBanner: false,
+      showQuickLaunch: false,
+      showWidgetHeaders: false,
+    },
+    recommendedWidgets: MINIMAL_WIDGET_IDS,
+  },
+  {
+    id: 'executive_calm',
+    name: 'Executive Calm',
+    description: 'Generous whitespace, soft elevated cards, focused reading width, and uncluttered monochrome slate accents.',
+    navLayout: 'rail',
+    canvasWidth: 'focused',
+    dashboardGrid: 'single',
+    uiDensity: 'airy',
+    showClassificationBar: false,
+    design: {
+      accentColor: 'slate',
+      surfaceStyle: 'elevated',
+      cornerRadius: 'soft',
+      fontScale: 'lg',
+      minimalMode: true,
+      sidebarAccordion: true,
+      showSlaBanner: false,
+      showQuickLaunch: false,
+      showWidgetHeaders: false,
+    },
+    recommendedWidgets: ['siemops', 'threatmap', 'reportgen'],
+  },
+  {
+    id: 'soc_command',
+    name: 'SOC High-Density',
+    description: 'Compact edge-to-edge telemetry, live SLA timers, governance bar, and multi-column wall layout.',
+    navLayout: 'sidebar',
+    canvasWidth: 'full',
+    dashboardGrid: 'expansive',
+    uiDensity: 'compact',
+    showClassificationBar: true,
+    design: {
+      accentColor: 'emerald',
+      surfaceStyle: 'hairline',
+      cornerRadius: 'sharp',
+      fontScale: 'sm',
+      minimalMode: false,
+      sidebarAccordion: false,
+      showSlaBanner: true,
+      showQuickLaunch: true,
+      showWidgetHeaders: true,
+    },
+    recommendedWidgets: ['siemops', 'livethreatfeed', 'netlatency', 'threatmap', 'secmon', 'threathistory'],
+  },
+  {
+    id: 'editorial_top',
+    name: 'Top-Bar Clean',
+    description: 'Zero left sidebar for full horizontal breathing room with soft tinted cards and crisp indigo focus.',
+    navLayout: 'topbar',
+    canvasWidth: 'wide',
+    dashboardGrid: 'expansive',
+    uiDensity: 'standard',
+    showClassificationBar: false,
+    design: {
+      accentColor: 'indigo',
+      surfaceStyle: 'soft',
+      cornerRadius: 'balanced',
+      fontScale: 'md',
+      minimalMode: true,
+      sidebarAccordion: true,
+      showSlaBanner: false,
+      showQuickLaunch: false,
+      showWidgetHeaders: false,
+    },
+  },
+];
+
+export interface SavedCustomDesign {
+  id: string;
+  name: string;
+  savedAt: string;
+  navLayout: NavLayoutMode;
+  canvasWidth: CanvasWidthMode;
+  dashboardGrid: DashboardGridMode;
+  uiDensity: UiDensityMode;
+  showClassificationBar: boolean;
+  design: DesignSystemConfig;
+}
 
 export interface CorporateProfile {
   organizationName: string;
@@ -22,7 +202,7 @@ export const DEFAULT_CORPORATE_PROFILE: CorporateProfile = {
   department: 'Cyber Defense & SIEM',
   environment: 'Production',
   classification: 'Confidential',
-  showClassificationBar: true,
+  showClassificationBar: false,
   utcClock: true,
 };
 
@@ -50,13 +230,18 @@ export const DEFAULT_CATEGORIES = [
 
 export const DEFAULT_PINNED_TABS = [
   'dashboard',
-  'compliance',
-  'secmon',
   'syslogsiem',
-  'soarhub',
   'soccases',
   'bas',
   'cmdb',
+];
+
+const INITIAL_COLLAPSED_CATEGORIES: string[] = [
+  'CDR & Sandbox',
+  'Vulnerability & Auditing',
+  'Intelligence & Recon',
+  'Network Diagnostics',
+  'Utilities & System',
 ];
 
 export const DEFAULT_WIDGET_SPANS: Record<string, WidgetSpanMode> = {
@@ -85,7 +270,7 @@ export const WORKSPACE_PRESETS: WorkspacePreset[] = [
       'nettools', 'webanalysis', 'smtp', 'emailtest', 'webshell', 'vulnscan', 'metasploit',
       'threatintel', 'osint', 'pcap', 'ipcalc', 'wpscan', 'cve', 'password', 'settings',
     ],
-    pinnedTabIds: ['dashboard', 'compliance', 'secmon', 'syslogsiem', 'soarhub', 'soccases', 'bas', 'cmdb'],
+    pinnedTabIds: ['dashboard', 'syslogsiem', 'soccases', 'bas', 'cmdb'],
     navLayout: 'sidebar',
     canvasWidth: 'wide',
     dashboardGrid: 'expansive',
@@ -98,7 +283,7 @@ export const WORKSPACE_PRESETS: WorkspacePreset[] = [
       'dashboard', 'compliance', 'detectionstudio', 'deception', 'tenantportal', 'cmdb', 'secmon', 'syslogsiem', 'soccases', 'soarhub', 'threathistory',
       'iocdb', 'threatgeomap', 'reportgen', 'metadefender', 'settings',
     ],
-    pinnedTabIds: ['dashboard', 'compliance', 'syslogsiem', 'detectionstudio', 'deception', 'soccases'],
+    pinnedTabIds: ['dashboard', 'syslogsiem', 'detectionstudio', 'deception', 'soccases'],
     navLayout: 'sidebar',
     canvasWidth: 'full',
     dashboardGrid: 'expansive',
@@ -111,9 +296,9 @@ export const WORKSPACE_PRESETS: WorkspacePreset[] = [
       'dashboard', 'compliance', 'bas', 'detectionstudio', 'deception', 'osint', 'threatintel', 'iocdb', 'threatgeomap', 'cve',
       'pcap', 'webanalysis', 'dns', 'fingerprint', 'metadefender', 'settings',
     ],
-    pinnedTabIds: ['dashboard', 'bas', 'detectionstudio', 'iocdb', 'cve', 'pcap'],
+    pinnedTabIds: ['dashboard', 'bas', 'detectionstudio', 'iocdb', 'pcap'],
     navLayout: 'rail',
-    canvasWidth: 'full',
+    canvasWidth: 'wide',
     dashboardGrid: 'expansive',
   },
   {
@@ -124,9 +309,9 @@ export const WORKSPACE_PRESETS: WorkspacePreset[] = [
       'dashboard', 'compliance', 'cmdb', 'dockerposture', 'bas', 'tenantportal', 'reportgen', 'secmon', 'nmap', 'zmap', 'portscan', 'networkmap',
       'vulnscan', 'metasploit', 'wpscan', 'webshell', 'ipcalc', 'nettools', 'ping', 'dns', 'settings',
     ],
-    pinnedTabIds: ['dashboard', 'cmdb', 'dockerposture', 'bas', 'nmap', 'reportgen'],
+    pinnedTabIds: ['dashboard', 'cmdb', 'dockerposture', 'bas', 'reportgen'],
     navLayout: 'topbar',
-    canvasWidth: 'full',
+    canvasWidth: 'wide',
     dashboardGrid: 'expansive',
   },
 ];
@@ -138,12 +323,16 @@ const STORAGE_KEYS = {
   dashboardGrid: 'netsec_dashboard_grid_v1',
   widgetSpans: 'netsec_widget_spans_v1',
   pinnedTabIds: 'netsec_pinned_tabs_v1',
-  collapsedCategories: 'netsec_collapsed_categories_v1',
+  collapsedCategories: 'netsec_collapsed_categories_v2',
   customCategories: 'netsec_custom_categories_v1',
   categoryOrder: 'netsec_category_order_v1',
   tabCategoryOverrides: 'netsec_tab_category_overrides_v1',
-  uiDensity: 'netsec_ui_density_v1',
-  corporateProfile: 'netsec_corporate_profile_v1',
+  uiDensity: 'netsec_ui_density_v2',
+  corporateProfile: 'netsec_corporate_profile_v2',
+  designConfig: 'netsec_design_config_v1',
+  savedCustomDesigns: 'netsec_saved_custom_designs_v1',
+  dashboardViews: 'netsec_dashboard_views_v1',
+  activeDashboardViewId: 'netsec_active_dashboard_view_v1',
 } as const;
 
 function readJsonStorage<T>(key: string, fallback: T): T {
@@ -165,8 +354,8 @@ export function useWorkspaceNavigation() {
 
   const [sidebarWidth, setSidebarWidthState] = useState<number>(() => {
     const raw = Number(localStorage.getItem(STORAGE_KEYS.sidebarWidth));
-    if (Number.isFinite(raw) && raw >= 232 && raw <= 340) return raw;
-    return 272;
+    if (Number.isFinite(raw) && raw >= 224 && raw <= 340) return raw;
+    return 252;
   });
 
   const [canvasWidth, setCanvasWidthState] = useState<CanvasWidthMode>(() => {
@@ -192,8 +381,8 @@ export function useWorkspaceNavigation() {
   });
 
   const [collapsedCategories, setCollapsedCategoriesState] = useState<string[]>(() => {
-    const parsed = readJsonStorage<unknown>(STORAGE_KEYS.collapsedCategories, []);
-    return Array.isArray(parsed) ? parsed.filter((v): v is string => typeof v === 'string') : [];
+    const parsed = readJsonStorage<unknown>(STORAGE_KEYS.collapsedCategories, INITIAL_COLLAPSED_CATEGORIES);
+    return Array.isArray(parsed) ? parsed.filter((v): v is string => typeof v === 'string') : INITIAL_COLLAPSED_CATEGORIES;
   });
 
   const [customCategories, setCustomCategoriesState] = useState<string[]>(() => {
@@ -219,8 +408,8 @@ export function useWorkspaceNavigation() {
 
   const [uiDensity, setUiDensityState] = useState<UiDensityMode>(() => {
     const saved = localStorage.getItem(STORAGE_KEYS.uiDensity);
-    if (saved === 'standard' || saved === 'compact') return saved;
-    return 'standard';
+    if (saved === 'airy' || saved === 'standard' || saved === 'compact') return saved;
+    return 'airy';
   });
 
   const [corporateProfile, setCorporateProfileState] = useState<CorporateProfile>(() => {
@@ -230,6 +419,40 @@ export function useWorkspaceNavigation() {
       ...(parsed && typeof parsed === 'object' ? parsed : {}),
     };
   });
+
+  const [designConfig, setDesignConfigState] = useState<DesignSystemConfig>(() => {
+    const parsed = readJsonStorage<Partial<DesignSystemConfig>>(STORAGE_KEYS.designConfig, {});
+    return {
+      ...DEFAULT_DESIGN_CONFIG,
+      ...(parsed && typeof parsed === 'object' ? parsed : {}),
+    };
+  });
+
+  const [savedCustomDesigns, setSavedCustomDesignsState] = useState<SavedCustomDesign[]>(() => {
+    const parsed = readJsonStorage<unknown>(STORAGE_KEYS.savedCustomDesigns, []);
+    return Array.isArray(parsed) ? (parsed as SavedCustomDesign[]) : [];
+  });
+
+  const [dashboardViews, setDashboardViewsState] = useState<DashboardViewTab[]>(() => {
+    const parsed = readJsonStorage<unknown>(STORAGE_KEYS.dashboardViews, DEFAULT_DASHBOARD_VIEWS);
+    if (!Array.isArray(parsed) || parsed.length === 0) return DEFAULT_DASHBOARD_VIEWS;
+    return parsed as DashboardViewTab[];
+  });
+
+  const [activeDashboardViewId, setActiveDashboardViewIdState] = useState<string>(() => {
+    const saved = localStorage.getItem(STORAGE_KEYS.activeDashboardViewId);
+    return saved || 'overview';
+  });
+
+  // Apply live CSS tokens to <html> immediately whenever designConfig changes
+  useEffect(() => {
+    const root = document.documentElement;
+    root.dataset.accent = designConfig.accentColor;
+    root.dataset.surface = designConfig.surfaceStyle;
+    root.dataset.radius = designConfig.cornerRadius;
+    root.dataset.fontScale = designConfig.fontScale;
+    root.dataset.minimal = designConfig.minimalMode ? 'true' : 'false';
+  }, [designConfig]);
 
   // Sync to localStorage
   useEffect(() => {
@@ -280,16 +503,126 @@ export function useWorkspaceNavigation() {
     try { localStorage.setItem(STORAGE_KEYS.corporateProfile, JSON.stringify(corporateProfile)); } catch {}
   }, [corporateProfile]);
 
+  useEffect(() => {
+    try { localStorage.setItem(STORAGE_KEYS.designConfig, JSON.stringify(designConfig)); } catch {}
+  }, [designConfig]);
+
+  useEffect(() => {
+    try { localStorage.setItem(STORAGE_KEYS.savedCustomDesigns, JSON.stringify(savedCustomDesigns)); } catch {}
+  }, [savedCustomDesigns]);
+
+  useEffect(() => {
+    try { localStorage.setItem(STORAGE_KEYS.dashboardViews, JSON.stringify(dashboardViews)); } catch {}
+  }, [dashboardViews]);
+
+  useEffect(() => {
+    try { localStorage.setItem(STORAGE_KEYS.activeDashboardViewId, activeDashboardViewId); } catch {}
+  }, [activeDashboardViewId]);
+
   const setNavLayout = useCallback((mode: NavLayoutMode) => setNavLayoutState(mode), []);
 
   const setSidebarWidth = useCallback((width: number) => {
-    const clamped = Math.max(232, Math.min(340, Math.round(width)));
+    const clamped = Math.max(224, Math.min(340, Math.round(width)));
     setSidebarWidthState(clamped);
   }, []);
 
   const setCanvasWidth = useCallback((mode: CanvasWidthMode) => setCanvasWidthState(mode), []);
   const setDashboardGrid = useCallback((mode: DashboardGridMode) => setDashboardGridState(mode), []);
   const setUiDensity = useCallback((mode: UiDensityMode) => setUiDensityState(mode), []);
+
+  const updateDesignConfig = useCallback((patch: Partial<DesignSystemConfig>) => {
+    setDesignConfigState((prev) => ({ ...prev, ...patch }));
+  }, []);
+
+  const applyDesignPreset = useCallback((preset: DesignPreset) => {
+    setNavLayoutState(preset.navLayout);
+    setCanvasWidthState(preset.canvasWidth);
+    setDashboardGridState(preset.dashboardGrid);
+    setUiDensityState(preset.uiDensity);
+    setCorporateProfileState((prev) => ({
+      ...prev,
+      showClassificationBar: preset.showClassificationBar,
+    }));
+    setDesignConfigState((prev) => ({
+      ...prev,
+      ...preset.design,
+    }));
+  }, []);
+
+  const saveCustomDesign = useCallback((rawName: string): { ok: boolean; error?: string } => {
+    const name = rawName.trim().slice(0, 36);
+    if (!name) return { ok: false, error: 'Enter a name for your design.' };
+    const entry: SavedCustomDesign = {
+      id: `design_${Date.now()}`,
+      name,
+      savedAt: new Date().toISOString(),
+      navLayout,
+      canvasWidth,
+      dashboardGrid,
+      uiDensity,
+      showClassificationBar: corporateProfile.showClassificationBar,
+      design: { ...designConfig },
+    };
+    setSavedCustomDesignsState((prev) => [entry, ...prev].slice(0, 8));
+    return { ok: true };
+  }, [navLayout, canvasWidth, dashboardGrid, uiDensity, corporateProfile.showClassificationBar, designConfig]);
+
+  const applySavedCustomDesign = useCallback((saved: SavedCustomDesign) => {
+    setNavLayoutState(saved.navLayout);
+    setCanvasWidthState(saved.canvasWidth);
+    setDashboardGridState(saved.dashboardGrid);
+    setUiDensityState(saved.uiDensity);
+    setCorporateProfileState((prev) => ({
+      ...prev,
+      showClassificationBar: saved.showClassificationBar,
+    }));
+    setDesignConfigState({ ...DEFAULT_DESIGN_CONFIG, ...saved.design });
+  }, []);
+
+  const deleteCustomDesign = useCallback((id: string) => {
+    setSavedCustomDesignsState((prev) => prev.filter((item) => item.id !== id));
+  }, []);
+
+  const setActiveDashboardViewId = useCallback((id: string) => {
+    setActiveDashboardViewIdState(id);
+  }, []);
+
+  const createDashboardView = useCallback((rawName: string, widgetIds: string[]): DashboardViewTab | null => {
+    const name = rawName.trim().slice(0, 32);
+    if (!name) return null;
+    const view: DashboardViewTab = {
+      id: `view_${Date.now()}`,
+      name,
+      widgetIds: widgetIds.length > 0 ? [...widgetIds] : [...MINIMAL_WIDGET_IDS],
+    };
+    setDashboardViewsState((prev) => [...prev, view].slice(0, 10));
+    setActiveDashboardViewIdState(view.id);
+    return view;
+  }, []);
+
+  const renameDashboardView = useCallback((id: string, rawName: string) => {
+    const name = rawName.trim().slice(0, 32);
+    if (!name) return;
+    setDashboardViewsState((prev) =>
+      prev.map((v) => (v.id === id ? { ...v, name } : v))
+    );
+  }, []);
+
+  const deleteDashboardView = useCallback((id: string) => {
+    setDashboardViewsState((prev) => {
+      const target = prev.find((v) => v.id === id);
+      if (!target || target.builtIn || prev.length <= 1) return prev;
+      const next = prev.filter((v) => v.id !== id);
+      setActiveDashboardViewIdState((curr) => (curr === id ? next[0]?.id || 'overview' : curr));
+      return next;
+    });
+  }, []);
+
+  const updateDashboardViewWidgets = useCallback((id: string, widgetIds: string[]) => {
+    setDashboardViewsState((prev) =>
+      prev.map((v) => (v.id === id ? { ...v, widgetIds: [...widgetIds] } : v))
+    );
+  }, []);
 
   const updateCorporateProfile = useCallback((patch: Partial<CorporateProfile>) => {
     setCorporateProfileState((prev) => ({
@@ -321,11 +654,30 @@ export function useWorkspaceNavigation() {
     setPinnedTabIdsState(ids);
   }, []);
 
-  const toggleCategoryCollapse = useCallback((category: string) => {
-    setCollapsedCategoriesState((prev) =>
-      prev.includes(category) ? prev.filter((c) => c !== category) : [...prev, category]
-    );
-  }, []);
+  // Build deduplicated ordered list of all active categories (built-in + custom)
+  const orderedCategories = (() => {
+    const allKnown = [...DEFAULT_CATEGORIES, ...customCategories];
+    const validSet = new Set(allKnown);
+    const ordered = categoryOrder.filter((c) => validSet.has(c));
+    const missing = allKnown.filter((c) => !ordered.includes(c));
+    return [...ordered, ...missing];
+  })();
+
+  const toggleCategoryCollapse = useCallback(
+    (category: string) => {
+      setCollapsedCategoriesState((prev) => {
+        const isCurrentlyCollapsed = prev.includes(category);
+        if (designConfig.sidebarAccordion && isCurrentlyCollapsed) {
+          // Accordion mode: expand this category and quietly collapse all others
+          return orderedCategories.filter((c) => c !== category);
+        }
+        return isCurrentlyCollapsed
+          ? prev.filter((c) => c !== category)
+          : [...prev, category];
+      });
+    },
+    [designConfig.sidebarAccordion, orderedCategories]
+  );
 
   const expandAllCategories = useCallback(() => {
     setCollapsedCategoriesState([]);
@@ -402,26 +754,19 @@ export function useWorkspaceNavigation() {
 
   const resetMenuStructure = useCallback(() => {
     setNavLayoutState('sidebar');
-    setSidebarWidthState(272);
+    setSidebarWidthState(252);
     setCanvasWidthState('wide');
     setDashboardGridState('expansive');
     setWidgetSpansState({ ...DEFAULT_WIDGET_SPANS });
     setPinnedTabIdsState([...DEFAULT_PINNED_TABS]);
-    setCollapsedCategoriesState([]);
+    setCollapsedCategoriesState([...INITIAL_COLLAPSED_CATEGORIES]);
     setCustomCategoriesState([]);
     setCategoryOrderState([...DEFAULT_CATEGORIES]);
     setTabCategoryOverridesState({});
-    setUiDensityState('standard');
+    setUiDensityState('airy');
+    setDesignConfigState({ ...DEFAULT_DESIGN_CONFIG });
+    setCorporateProfileState((prev) => ({ ...prev, showClassificationBar: false }));
   }, []);
-
-  // Build deduplicated ordered list of all active categories (built-in + custom)
-  const orderedCategories = (() => {
-    const allKnown = [...DEFAULT_CATEGORIES, ...customCategories];
-    const validSet = new Set(allKnown);
-    const ordered = categoryOrder.filter((c) => validSet.has(c));
-    const missing = allKnown.filter((c) => !ordered.includes(c));
-    return [...ordered, ...missing];
-  })();
 
   return {
     navLayout,
@@ -436,6 +781,20 @@ export function useWorkspaceNavigation() {
     setUiDensity,
     corporateProfile,
     updateCorporateProfile,
+    designConfig,
+    updateDesignConfig,
+    applyDesignPreset,
+    savedCustomDesigns,
+    saveCustomDesign,
+    applySavedCustomDesign,
+    deleteCustomDesign,
+    dashboardViews,
+    activeDashboardViewId,
+    setActiveDashboardViewId,
+    createDashboardView,
+    renameDashboardView,
+    deleteDashboardView,
+    updateDashboardViewWidgets,
     widgetSpans,
     toggleWidgetSpan,
     pinnedTabIds,
