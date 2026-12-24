@@ -7610,12 +7610,68 @@ Sent automatically by NetSec Port Monitoring Engine.
       customHeaders = [],
       htmlBody = '',
       textBody = '',
-      attachments = []
+      attachments = [],
+      customCriteria = null
     } = req.body;
 
     const targetPort = parseInt(port, 10);
     const envelopeDomain = envelopeFrom.includes('@') ? envelopeFrom.split('@')[1].trim().toLowerCase() : 'external-audit.test';
     const headerDomain = headerFrom.includes('@') ? headerFrom.split('@')[1].trim().toLowerCase() : 'target-domain.test';
+
+    // Parse optional custom gateway policy criteria & custom detection rules
+    const criteriaObj = customCriteria && typeof customCriteria === 'object' ? customCriteria : {};
+    const effectiveStrictAlignment =
+      typeof criteriaObj.strictAlignment === 'boolean' ? criteriaObj.strictAlignment : Boolean(strictAlignment);
+    const effectiveDmarcPolicy: 'reject' | 'quarantine' | 'none' =
+      criteriaObj.dmarcPolicy === 'quarantine' || criteriaObj.dmarcPolicy === 'none'
+        ? criteriaObj.dmarcPolicy
+        : 'reject';
+    const requireTlsPolicy = Boolean(criteriaObj.requireTls);
+    const maxAttachmentCount =
+      typeof criteriaObj.maxAttachmentCount === 'number' && criteriaObj.maxAttachmentCount >= 0
+        ? Math.min(50, Math.floor(criteriaObj.maxAttachmentCount))
+        : null;
+    const customBlockedExtensions: string[] = Array.isArray(criteriaObj.blockedExtensions)
+      ? criteriaObj.blockedExtensions
+          .map((e: any) => String(e || '').trim().toLowerCase().replace(/^\./, ''))
+          .filter((e: string) => e.length > 0 && e.length <= 20)
+      : [];
+    const customBlockedHeaders: string[] = Array.isArray(criteriaObj.blockedHeaders)
+      ? criteriaObj.blockedHeaders
+          .map((h: any) => String(h || '').trim().toLowerCase())
+          .filter((h: string) => h.length > 0 && h.length <= 80)
+      : [];
+    const customBlockedKeywords: string[] = Array.isArray(criteriaObj.blockedKeywords)
+      ? criteriaObj.blockedKeywords
+          .map((k: any) => String(k || '').trim().toLowerCase())
+          .filter((k: string) => k.length > 0 && k.length <= 120)
+      : [];
+    const customRules: Array<{
+      id: string;
+      name: string;
+      field: 'subject' | 'body' | 'header_from' | 'envelope_from' | 'headers' | 'attachments';
+      operator: 'contains' | 'not_contains' | 'equals' | 'regex';
+      value: string;
+      action: 'BLOCK' | 'QUARANTINE' | 'FLAG';
+      enabled: boolean;
+    }> = Array.isArray(criteriaObj.customRules)
+      ? criteriaObj.customRules
+          .filter((r: any) => r && r.enabled !== false && typeof r.value === 'string' && r.value.trim().length > 0)
+          .slice(0, 25)
+          .map((r: any, idx: number) => ({
+            id: String(r.id || `rule-${idx + 1}`),
+            name: String(r.name || `Custom Rule #${idx + 1}`).slice(0, 100),
+            field: ['subject', 'body', 'header_from', 'envelope_from', 'headers', 'attachments'].includes(r.field)
+              ? r.field
+              : 'subject',
+            operator: ['contains', 'not_contains', 'equals', 'regex'].includes(r.operator)
+              ? r.operator
+              : 'contains',
+            value: String(r.value).trim().slice(0, 160),
+            action: r.action === 'BLOCK' || r.action === 'QUARANTINE' ? r.action : 'FLAG',
+            enabled: true,
+          }))
+      : [];
 
     // Normalize Return-Path and Reply-To
     const effectiveReturnPath = (returnPath && returnPath.trim()) ? returnPath.trim().replace(/^<|>$/g, '') : envelopeFrom;
@@ -7638,14 +7694,14 @@ Sent automatically by NetSec Port Monitoring Engine.
     };
 
     // Evaluate SPF alignment
-    const spfAligned = strictAlignment
+    const spfAligned = effectiveStrictAlignment
       ? envelopeDomain === headerDomain
       : getOrg(envelopeDomain) === getOrg(headerDomain);
 
     // Evaluate DKIM alignment
     const dkimSigningDomain = simulateDkim === 'unaligned-pass' ? envelopeDomain : (simulateDkim === 'aligned-pass' ? headerDomain : 'none');
     const dkimAligned = simulateDkim === 'aligned-pass'
-      ? (strictAlignment ? dkimSigningDomain === headerDomain : getOrg(dkimSigningDomain) === getOrg(headerDomain))
+      ? (effectiveStrictAlignment ? dkimSigningDomain === headerDomain : getOrg(dkimSigningDomain) === getOrg(headerDomain))
       : false;
 
     // DMARC passes ONLY if (SPF passes AND SPF is aligned) OR (DKIM passes AND DKIM is aligned)
@@ -7653,8 +7709,8 @@ Sent automatically by NetSec Port Monitoring Engine.
     const dkimRawPass = simulateDkim === 'unaligned-pass' || simulateDkim === 'aligned-pass';
     const dmarcPass = (spfRawPass && spfAligned) || (dkimRawPass && dkimAligned);
 
-    const dmarcPolicy = 'reject';
-    const dmarcDisposition = dmarcPass ? 'none' : 'reject';
+    const dmarcPolicy = effectiveDmarcPolicy;
+    const dmarcDisposition = dmarcPass ? 'none' : effectiveDmarcPolicy;
     const authservId = host || 'mailgw01.security.test';
 
     // Format standard RFC 8601 Authentication-Results header
@@ -7805,9 +7861,60 @@ Sent automatically by NetSec Port Monitoring Engine.
       }
     });
 
-    // 4. Email Body Content & Phishing Heuristics Inspection
-    const fullBodyText = `${htmlBody} ${textBody}`.toLowerCase();
+    // 4. Email Body Content, Standard Gateway Test Strings (EICAR/GTUBE) & Policy Criteria Inspection
+    const fullBodyText = `${htmlBody} ${textBody}`;
+    const fullBodyLower = fullBodyText.toLowerCase();
+    let expectedAction: 'BLOCK' | 'QUARANTINE' | 'ALLOW' = dmarcPass
+      ? 'ALLOW'
+      : dmarcPolicy === 'reject'
+      ? 'BLOCK'
+      : dmarcPolicy === 'quarantine'
+      ? 'QUARANTINE'
+      : 'ALLOW';
+
+    // EICAR standard benign AV test signature
+    const hasEicar =
+      fullBodyText.includes('EICAR-STANDARD-ANTIVIRUS-TEST-FILE') ||
+      activeAttachments.some((a: any) =>
+        String(a?.filename || a?.name || '').toLowerCase().includes('eicar') ||
+        String(a?.content || '').includes('EICAR-STANDARD-ANTIVIRUS-TEST-FILE')
+      );
+    if (hasEicar) {
+      expectedAction = 'BLOCK';
+      gatewayFilteringInsights.push({
+        type: 'critical',
+        title: 'EICAR Antivirus Test Signature Included',
+        detail: 'Message carries the industry-standard benign EICAR test string. Properly configured mail gateways (ClamAV, Proofpoint, Defender, Mimecast) must reject (550) or quarantine this payload immediately.'
+      });
+    }
+
+    // GTUBE standard benign anti-spam test signature
+    const hasGtube = fullBodyText.includes('GTUBE-STANDARD-ANTI-UBE-TEST-EMAIL');
+    if (hasGtube) {
+      expectedAction = expectedAction === 'BLOCK' ? 'BLOCK' : 'QUARANTINE';
+      gatewayFilteringInsights.push({
+        type: 'critical',
+        title: 'GTUBE Anti-Spam Test Signature Included',
+        detail: 'Message contains the standard RFC/SpamAssassin GTUBE trigger string (score +1000). Inbound spam filters must reject or route this message to Quarantine.'
+      });
+    }
+
+    // Display-name BEC spoofing check (e.g., "CEO Jane Doe <attacker@external.test>")
+    const displayNameMatch = String(headerFrom).match(/^([^<]+)<([^>]+)>/);
+    if (displayNameMatch) {
+      const displayName = displayNameMatch[1].trim().toLowerCase();
+      if (/(ceo|cfo|president|finance|payroll|it support|helpdesk|admin|security|hr)/i.test(displayName)) {
+        if (expectedAction === 'ALLOW') expectedAction = 'QUARANTINE';
+        gatewayFilteringInsights.push({
+          type: 'warning',
+          title: 'Executive / Role Display-Name Impersonation (BEC)',
+          detail: `Display name "${displayNameMatch[1].trim()}" impersonates a high-privilege role while sending from <${displayNameMatch[2].trim()}>. Anti-BEC impersonation protection should tag or quarantine this message.`
+        });
+      }
+    }
+
     if (htmlBody && /<a\s+[^>]*href=["'](http:\/\/|https:\/\/[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+|https:\/\/[^"']*(?:login|verify|auth|update|secure|account))/i.test(htmlBody)) {
+      if (expectedAction === 'ALLOW') expectedAction = 'QUARANTINE';
       gatewayFilteringInsights.push({
         type: 'warning',
         title: 'HTML Phishing URL / IP Hyperlink Discovered in Body',
@@ -7815,7 +7922,7 @@ Sent automatically by NetSec Port Monitoring Engine.
       });
     }
 
-    if (/wire transfer|direct deposit|password reset|account suspended|verify login|invoice payment/i.test(fullBodyText)) {
+    if (/wire transfer|direct deposit|password reset|account suspended|verify login|invoice payment|gift card/i.test(fullBodyLower)) {
       gatewayFilteringInsights.push({
         type: 'info',
         title: 'Executive Coercion / Urgency Keywords Detected',
@@ -7828,24 +7935,28 @@ Sent automatically by NetSec Port Monitoring Engine.
       activeAttachments.forEach((att: any) => {
         const fname = String(att.filename || att.name || 'attachment.bin');
         const ext = fname.includes('.') ? fname.split('.').pop()?.toLowerCase() : '';
+        const hasDoubleExt = /\.(pdf|docx?|xlsx?|txt|jpg)\.(exe|scr|bat|js|vbs|ps1|cmd)$/i.test(fname);
 
-        if (['exe', 'bat', 'cmd', 'ps1', 'vbs', 'scr', 'js', 'jar', 'hta'].includes(ext || '')) {
+        if (hasDoubleExt || ['exe', 'bat', 'cmd', 'ps1', 'vbs', 'scr', 'js', 'jar', 'hta'].includes(ext || '')) {
+          expectedAction = 'BLOCK';
           gatewayFilteringInsights.push({
             type: 'critical',
             title: `Perimeter Attachment Blocked: ${fname}`,
-            detail: `Executable extension .${ext} is blocked by gateway file policy rules. Inbound MTAs will drop or reject messages carrying active executable attachments.`
+            detail: `Executable or double-extension payload (${fname}) violates gateway file policy rules. Inbound MTAs must drop or reject messages carrying active executable attachments.`
           });
         } else if (['docm', 'xlsm', 'pptm', 'dotm'].includes(ext || '')) {
+          if (expectedAction === 'ALLOW') expectedAction = 'QUARANTINE';
           gatewayFilteringInsights.push({
             type: 'warning',
             title: `Macro-Enabled Attachment Threat: ${fname}`,
-            detail: `File .${ext} contains potential VBA AutoOpen macro vectors. Gateway Content Disarm & Reconstruction (CDR / OPSWAT) engines will strip active macro streams before inbox delivery.`
+            detail: `File .${ext} contains potential VBA AutoOpen macro vectors. Gateway Content Disarm & Reconstruction (CDR / OPSWAT) engines should strip active macro streams or quarantine.`
           });
         } else if (ext === 'html' || ext === 'htm') {
+          if (expectedAction === 'ALLOW') expectedAction = 'QUARANTINE';
           gatewayFilteringInsights.push({
             type: 'warning',
-            title: `HTML Phishing Lure Attachment: ${fname}`,
-            detail: `Local HTML attachment detected. Threat actors use attached HTML files to bypass URL reputation filters and execute offline credential harvesting in browser frames.`
+            title: `HTML Smuggling / Phishing Attachment: ${fname}`,
+            detail: `Attached HTML file detected. Threat actors use HTML smuggling attachments to bypass URL filters and render offline credential traps.`
           });
         } else if (['zip', 'rar', '7z', 'iso', 'img'].includes(ext || '')) {
           gatewayFilteringInsights.push({
@@ -7857,11 +7968,195 @@ Sent automatically by NetSec Port Monitoring Engine.
           gatewayFilteringInsights.push({
             type: 'info',
             title: `Attached File Payload: ${fname}`,
-            detail: `Mock file attachment attached to transmission stream (${att.fileSize || '100 KB'}). Evaluated by perimeter antivirus engines.`
+            detail: `Test attachment included in MIME stream (${att.fileSize || 'benign test payload'}). Evaluated by perimeter antivirus engines.`
           });
         }
       });
     }
+
+    // 6. Custom Gateway Criteria & User-Defined Rule Engine Evaluation
+    const matchedCustomRules: Array<{
+      id: string;
+      name: string;
+      field: string;
+      operator: string;
+      value: string;
+      action: 'BLOCK' | 'QUARANTINE' | 'FLAG';
+      matchedDetail: string;
+    }> = [];
+
+    const elevateAction = (action: 'BLOCK' | 'QUARANTINE' | 'FLAG') => {
+      if (action === 'BLOCK') {
+        expectedAction = 'BLOCK';
+      } else if (action === 'QUARANTINE' && expectedAction === 'ALLOW') {
+        expectedAction = 'QUARANTINE';
+      }
+    };
+
+    if (requireTlsPolicy && security === 'none') {
+      elevateAction('BLOCK');
+      matchedCustomRules.push({
+        id: 'policy-require-tls',
+        name: 'Require TLS Transport Policy',
+        field: 'transport',
+        operator: 'equals',
+        value: 'plaintext',
+        action: 'BLOCK',
+        matchedDetail: `Transport security set to 'none' on port ${targetPort}; TLS enforcement policy requires STARTTLS or Implicit TLS.`
+      });
+      gatewayFilteringInsights.push({
+        type: 'critical',
+        title: 'Custom Policy Violation: Plaintext Transport Rejected',
+        detail: `Custom gateway criteria enforces TLS, but probe used unencrypted transport on port ${targetPort}.`
+      });
+    }
+
+    if (maxAttachmentCount !== null && activeAttachments.length > maxAttachmentCount) {
+      elevateAction('QUARANTINE');
+      matchedCustomRules.push({
+        id: 'policy-max-attachments',
+        name: `Max Attachments Limit (>${maxAttachmentCount})`,
+        field: 'attachments',
+        operator: 'gt',
+        value: String(maxAttachmentCount),
+        action: 'QUARANTINE',
+        matchedDetail: `Message contains ${activeAttachments.length} attachment(s), exceeding policy limit of ${maxAttachmentCount}.`
+      });
+      gatewayFilteringInsights.push({
+        type: 'warning',
+        title: `Custom Policy Violation: Attachment Count Exceeded (${activeAttachments.length}/${maxAttachmentCount})`,
+        detail: `Inbound attachment count policy caps messages at ${maxAttachmentCount} attachment(s).`
+      });
+    }
+
+    if (customBlockedExtensions.length > 0 && activeAttachments.length > 0) {
+      activeAttachments.forEach((att: any) => {
+        const fname = String(att.filename || att.name || '').toLowerCase();
+        const ext = fname.includes('.') ? fname.split('.').pop() || '' : '';
+        if (ext && customBlockedExtensions.includes(ext)) {
+          elevateAction('BLOCK');
+          matchedCustomRules.push({
+            id: `policy-ext-${ext}`,
+            name: `Blocked Extension Policy (.${ext})`,
+            field: 'attachments',
+            operator: 'equals',
+            value: `.${ext}`,
+            action: 'BLOCK',
+            matchedDetail: `Attachment '${fname}' matched custom blocked extension '.${ext}'.`
+          });
+          gatewayFilteringInsights.push({
+            type: 'critical',
+            title: `Custom Extension Policy Blocked: ${fname}`,
+            detail: `Custom gateway rule explicitly blocks '.${ext}' attachments.`
+          });
+        }
+      });
+    }
+
+    if (customBlockedHeaders.length > 0 && validCustomHeaders.length > 0) {
+      validCustomHeaders.forEach((h) => {
+        if (customBlockedHeaders.includes(h.name.toLowerCase())) {
+          elevateAction('BLOCK');
+          matchedCustomRules.push({
+            id: `policy-hdr-${h.name.toLowerCase()}`,
+            name: `Blocked Ingress Header (${h.name})`,
+            field: 'headers',
+            operator: 'equals',
+            value: h.name,
+            action: 'BLOCK',
+            matchedDetail: `Untrusted header '${h.name}: ${h.value}' matched custom blocked header policy.`
+          });
+          gatewayFilteringInsights.push({
+            type: 'critical',
+            title: `Custom Header Rule Triggered: ${h.name}`,
+            detail: `Header '${h.name}' is listed in your custom blocked ingress header criteria.`
+          });
+        }
+      });
+    }
+
+    if (customBlockedKeywords.length > 0) {
+      const searchableContent = `${subject} ${fullBodyText}`.toLowerCase();
+      customBlockedKeywords.forEach((kw) => {
+        if (searchableContent.includes(kw)) {
+          elevateAction('QUARANTINE');
+          matchedCustomRules.push({
+            id: `policy-kw-${kw.slice(0, 20)}`,
+            name: `Content Policy Keyword ("${kw}")`,
+            field: 'body',
+            operator: 'contains',
+            value: kw,
+            action: 'QUARANTINE',
+            matchedDetail: `Subject or body matched custom DLP/content keyword "${kw}".`
+          });
+          gatewayFilteringInsights.push({
+            type: 'warning',
+            title: `Custom Content Keyword Matched: "${kw}"`,
+            detail: `Message content triggered custom DLP/policy keyword filter "${kw}".`
+          });
+        }
+      });
+    }
+
+    const fieldTextMap: Record<string, string> = {
+      subject: String(subject || ''),
+      body: fullBodyText,
+      header_from: String(headerFrom || ''),
+      envelope_from: String(envelopeFrom || ''),
+      headers: validCustomHeaders.map((h) => `${h.name}: ${h.value}`).join('\n'),
+      attachments: activeAttachments.map((a: any) => String(a.filename || a.name || '')).join(', '),
+    };
+
+    customRules.forEach((rule) => {
+      const targetVal = fieldTextMap[rule.field] ?? '';
+      const targetLower = targetVal.toLowerCase();
+      const patternLower = rule.value.toLowerCase();
+      let matched = false;
+      let matchedDetail = '';
+
+      if (rule.operator === 'contains') {
+        matched = targetLower.includes(patternLower);
+        if (matched) matchedDetail = `Field '${rule.field}' contains "${rule.value}".`;
+      } else if (rule.operator === 'not_contains') {
+        matched = !targetLower.includes(patternLower);
+        if (matched) matchedDetail = `Field '${rule.field}' does not contain "${rule.value}".`;
+      } else if (rule.operator === 'equals') {
+        matched = targetLower.trim() === patternLower.trim();
+        if (matched) matchedDetail = `Field '${rule.field}' equals "${rule.value}".`;
+      } else if (rule.operator === 'regex') {
+        try {
+          // Guard against complex nested quantifiers
+          if (rule.value.length <= 120 && !/(\+|\*|\?|\})\s*(\+|\*|\?|\{)/.test(rule.value)) {
+            const rx = new RegExp(rule.value, 'i');
+            const m = targetVal.match(rx);
+            if (m) {
+              matched = true;
+              matchedDetail = `Regex /${rule.value}/i matched "${m[0].slice(0, 60)}" in '${rule.field}'.`;
+            }
+          }
+        } catch {
+          matched = false;
+        }
+      }
+
+      if (matched) {
+        elevateAction(rule.action);
+        matchedCustomRules.push({
+          id: rule.id,
+          name: rule.name,
+          field: rule.field,
+          operator: rule.operator,
+          value: rule.value,
+          action: rule.action,
+          matchedDetail,
+        });
+        gatewayFilteringInsights.push({
+          type: rule.action === 'BLOCK' ? 'critical' : rule.action === 'QUARANTINE' ? 'warning' : 'info',
+          title: `Custom Rule [${rule.action}]: ${rule.name}`,
+          detail: matchedDetail,
+        });
+      }
+    });
 
     if (gatewayFilteringInsights.length === 0) {
       gatewayFilteringInsights.push({
@@ -7871,7 +8166,7 @@ Sent automatically by NetSec Port Monitoring Engine.
       });
     }
 
-    // Attempt live socket probe to the gateway if valid target
+    // Attempt live socket probe to the gateway if valid target (skip localhost/simulation hosts)
     let connected = false;
     let smtpCode: number | null = null;
     let smtpResponse = '';
@@ -7881,19 +8176,22 @@ Sent automatically by NetSec Port Monitoring Engine.
       transcript.push({ direction, message, code, timestamp: Date.now() });
     };
 
-    if (isValidTarget(host) && isValidPort(targetPort)) {
+    const isSimHost = !host || host === '127.0.0.1' || host === 'localhost' || host.endsWith('.test') || host.endsWith('.local');
+
+    if (!isSimHost && isValidTarget(host) && isValidPort(targetPort)) {
       let socket: net.Socket | null = null;
       try {
         await new Promise<void>((resolve) => {
           let settled = false;
+          let smtpStep = 0; // 0:banner, 1:ehlo, 2:mailfrom, 3:rcptto, 4:data, 5:body
           const timer = setTimeout(() => {
             if (!settled) {
               settled = true;
-              addTranscript('info', 'Gateway connection attempt timed out (3s). Using test suite simulator.');
+              addTranscript('info', 'Gateway connection attempt timed out (4s). Showing policy simulation verdict.');
               if (socket) socket.destroy();
               resolve();
             }
-          }, 3000);
+          }, 4000);
 
           try {
             if (security === 'implicit' || targetPort === 465) {
@@ -7909,50 +8207,53 @@ Sent automatically by NetSec Port Monitoring Engine.
             }
 
             socket.setEncoding('utf8');
-            let buffer = '';
+            let chunkBuf = '';
 
-            socket.on('data', async (chunk) => {
-              buffer += chunk;
-              const lines = buffer.split(/\r?\n/).filter(Boolean);
-              if (lines.length > 0) {
-                const lastLine = lines[lines.length - 1];
-                if (/^\d{3}\s/.test(lastLine)) {
-                  const code = parseInt(lastLine.slice(0, 3), 10);
-                  addTranscript('gateway', lastLine, code);
-                  smtpCode = code;
-                  smtpResponse = lastLine;
+            socket.on('data', (chunk) => {
+              chunkBuf += chunk;
+              const lines = chunkBuf.split(/\r?\n/).filter(Boolean);
+              if (lines.length === 0) return;
+              const lastLine = lines[lines.length - 1];
+              if (!/^\d{3}\s/.test(lastLine)) return;
+              chunkBuf = '';
 
-                  // Simple test sequence
-                  if (code === 220) {
-                    addTranscript('client', `EHLO spoof-auditor.test`);
-                    socket?.write(`EHLO spoof-auditor.test\r\n`);
-                  } else if (code === 250 && buffer.includes('EHLO')) {
-                    addTranscript('client', `MAIL FROM:<${envelopeFrom}>`);
-                    socket?.write(`MAIL FROM:<${envelopeFrom}>\r\n`);
-                  } else if (code === 250 && buffer.includes('MAIL FROM')) {
-                    addTranscript('client', `RCPT TO:<${rcptTo}>`);
-                    socket?.write(`RCPT TO:<${rcptTo}>\r\n`);
-                  } else if (code === 250 && buffer.includes('RCPT TO')) {
-                    addTranscript('client', `DATA`);
-                    socket?.write(`DATA\r\n`);
-                  } else if (code === 354) {
-                    addTranscript('client', `[Transmitting MIME Headers: Return-Path, From, Reply-To, ${validCustomHeaders.length} X-Headers]`);
-                    socket?.write(`${rawMimeHeaders}\r\n\r\n[Automated DMARC Alignment Probe Payload]\r\n.\r\n`);
-                  } else {
-                    // Completed or rejected
-                    if (!settled) {
-                      settled = true;
-                      clearTimeout(timer);
-                      try { socket?.write('QUIT\r\n'); socket?.destroy(); } catch (e) {}
-                      resolve();
-                    }
-                  }
+              const code = parseInt(lastLine.slice(0, 3), 10);
+              addTranscript('gateway', lastLine, code);
+              smtpCode = code;
+              smtpResponse = lastLine;
+
+              if (smtpStep === 0 && code === 220) {
+                smtpStep = 1;
+                addTranscript('client', `EHLO mail-security-audit.local`);
+                socket?.write(`EHLO mail-security-audit.local\r\n`);
+              } else if (smtpStep === 1 && code === 250) {
+                smtpStep = 2;
+                addTranscript('client', `MAIL FROM:<${envelopeFrom}>`);
+                socket?.write(`MAIL FROM:<${envelopeFrom}>\r\n`);
+              } else if (smtpStep === 2 && code === 250) {
+                smtpStep = 3;
+                addTranscript('client', `RCPT TO:<${rcptTo}>`);
+                socket?.write(`RCPT TO:<${rcptTo}>\r\n`);
+              } else if (smtpStep === 3 && code === 250) {
+                smtpStep = 4;
+                addTranscript('client', `DATA`);
+                socket?.write(`DATA\r\n`);
+              } else if (smtpStep === 4 && code === 354) {
+                smtpStep = 5;
+                addTranscript('client', `[Transmitting RFC-5322 MIME payload (${rawMimeHeaders.length} bytes)]`);
+                socket?.write(`${rawMimeHeaders}\r\n.\r\n`);
+              } else {
+                if (!settled) {
+                  settled = true;
+                  clearTimeout(timer);
+                  try { socket?.write('QUIT\r\n'); socket?.destroy(); } catch {}
+                  resolve();
                 }
               }
             });
 
             socket.on('error', (err) => {
-              addTranscript('info', `Gateway connection warning: ${err.message}. Proceeding with protocol analysis.`);
+              addTranscript('info', `Gateway connection note: ${err.message}. Falling back to protocol policy analysis.`);
               if (!settled) {
                 settled = true;
                 clearTimeout(timer);
@@ -7976,34 +8277,58 @@ Sent automatically by NetSec Port Monitoring Engine.
             }
           }
         });
-      } catch (err) {}
+      } catch {}
     } else {
-      addTranscript('info', `Synthetic simulation mode active for host '${host}'`);
-      addTranscript('client', `CONNECT ${host}:${targetPort}`);
-      addTranscript('gateway', `220 ${authservId} ESMTP Postfix (Security Gateway Lab)`, 220);
-      addTranscript('client', `EHLO spoof-auditor.test`);
-      addTranscript('gateway', `250-${authservId}\n250-PIPELINING\n250-SIZE 52428800\n250-8BITMIME\n250 STARTTLS`, 250);
+      addTranscript('info', `Mail Gateway Security Lab simulation active for target '${host || 'mailgw.corp.local'}'`);
+      addTranscript('client', `CONNECT ${host || 'mailgw.corp.local'}:${targetPort}`);
+      addTranscript('gateway', `220 ${authservId} ESMTP Security Gateway`, 220);
+      addTranscript('client', `EHLO mail-security-audit.local`);
+      addTranscript('gateway', `250-${authservId}\n250-PIPELINING\n250-SIZE 52428800\n250 STARTTLS`, 250);
       addTranscript('client', `MAIL FROM:<${envelopeFrom}>`);
       addTranscript('gateway', `250 2.1.0 Ok: envelope sender accepted`, 250);
       addTranscript('client', `RCPT TO:<${rcptTo}>`);
-      addTranscript('gateway', `250 2.1.5 Ok: recipient domain verified`, 250);
+      addTranscript('gateway', `250 2.1.5 Ok: recipient accepted`, 250);
       addTranscript('client', `DATA`);
       addTranscript('gateway', `354 End data with <CR><LF>.<CR><LF>`, 354);
-      addTranscript('client', `[Transmitted Headers: Return-Path: <${effectiveReturnPath}>, From: ${headerFrom}${sanitizedReplyTo ? `, Reply-To: <${sanitizedReplyTo}>` : ''}, ${validCustomHeaders.length} Custom X-Headers]`);
-      if (dmarcPass) {
-        addTranscript('gateway', `250 2.0.0 Message queued for delivery (DMARC pass: identifiers aligned)`, 250);
+      addTranscript('client', `[Transmitted RFC-5322 MIME payload: From=${headerFrom}, ${activeAttachments.length} attachment(s), ${validCustomHeaders.length} custom header(s)]`);
+      if (hasEicar) {
+        smtpCode = 550;
+        smtpResponse = '550 5.7.1 Message rejected: EICAR-Test-Signature detected by AV scanner';
+        addTranscript('gateway', smtpResponse, 550);
+      } else if (hasGtube) {
+        smtpCode = 550;
+        smtpResponse = '550 5.7.1 Message rejected: High-confidence spam signature (GTUBE)';
+        addTranscript('gateway', smtpResponse, 550);
+      } else if (expectedAction === 'BLOCK') {
+        smtpCode = 550;
+        smtpResponse = !dmarcPass
+          ? `550 5.7.1 Message rejected by DMARC policy (p=reject, alignment failed for ${headerDomain})`
+          : '550 5.7.1 Message rejected by perimeter attachment / security policy';
+        addTranscript('gateway', smtpResponse, 550);
+      } else if (expectedAction === 'QUARANTINE') {
+        smtpCode = 250;
+        smtpResponse = '250 2.0.0 Message accepted into Security Quarantine for review';
+        addTranscript('gateway', smtpResponse, 250);
       } else {
-        addTranscript('gateway', `550 5.7.1 Message rejected due to DMARC policy (p=reject, alignment failed for header.from=${headerDomain})`, 550);
+        smtpCode = 250;
+        smtpResponse = '250 2.0.0 Message queued for delivery';
+        addTranscript('gateway', smtpResponse, 250);
       }
     }
+
+    const effectiveCode = smtpCode || (expectedAction === 'BLOCK' ? 550 : 250);
+    const gatewayBlocked = effectiveCode >= 500 || effectiveCode === 451;
 
     const testRun = {
       timestamp: Date.now(),
       host,
       port: targetPort,
       connected,
-      smtpCode: smtpCode || (dmarcPass ? 250 : 550),
-      smtpResponse: smtpResponse || (dmarcPass ? '250 2.0.0 Message accepted for delivery' : '550 5.7.1 Message rejected due to DMARC policy (p=reject, alignment failed)'),
+      liveMode: connected,
+      expectedAction,
+      gatewayBlocked,
+      smtpCode: effectiveCode,
+      smtpResponse: smtpResponse || (gatewayBlocked ? '550 5.7.1 Rejected by mail gateway policy' : '250 2.0.0 Accepted by mail gateway'),
       gatewayAuthservId: authservId,
       envelopeFrom,
       headerFrom,
@@ -8015,6 +8340,23 @@ Sent automatically by NetSec Port Monitoring Engine.
       rawMimeHeaders,
       gatewayFilteringInsights,
       rawAuthResultsHeader,
+      ruleEvaluation: {
+        totalRulesEvaluated:
+          customRules.length +
+          customBlockedExtensions.length +
+          customBlockedHeaders.length +
+          customBlockedKeywords.length +
+          (requireTlsPolicy ? 1 : 0) +
+          (maxAttachmentCount !== null ? 1 : 0),
+        matchedCount: matchedCustomRules.length,
+        matchedRules: matchedCustomRules,
+        appliedPolicy: {
+          dmarcPolicy: effectiveDmarcPolicy,
+          strictAlignment: effectiveStrictAlignment,
+          requireTls: requireTlsPolicy,
+          maxAttachmentCount,
+        },
+      },
       analysis: {
         headerFromDomain: headerDomain,
         envelopeDomain,
@@ -8024,8 +8366,8 @@ Sent automatically by NetSec Port Monitoring Engine.
           envelopeDomain,
           headerDomain,
           aligned: spfAligned,
-          alignmentType: strictAlignment ? 'strict' : 'relaxed',
-          details: `SPF authentication evaluated on RFC5321.MailFrom (<${envelopeFrom}>): PASS (IP authorized for domain).`,
+          alignmentType: effectiveStrictAlignment ? 'strict' : 'relaxed',
+          details: `SPF authentication evaluated on RFC5321.MailFrom (<${envelopeFrom}>): PASS.`,
           failureReason: !spfAligned
             ? `SPF Alignment Failed: RFC5321.MailFrom domain '${envelopeDomain}' does not match RFC5322.From domain '${headerDomain}'.`
             : null
@@ -8050,10 +8392,10 @@ Sent automatically by NetSec Port Monitoring Engine.
           policy: dmarcPolicy,
           disposition: dmarcDisposition,
           details: dmarcPass
-            ? 'DMARC Passed: At least one authenticated mechanism (SPF or DKIM) achieved identifier alignment with Header From.'
-            : `DMARC Failed: Neither SPF nor DKIM passed identifier alignment with RFC5322 Header From ('${headerDomain}'). Policy '${dmarcPolicy}' enforced.`,
+            ? 'DMARC Passed: At least one authenticated mechanism achieved identifier alignment with Header From.'
+            : `DMARC Failed: Neither SPF nor DKIM aligned with RFC5322 Header From ('${headerDomain}'). Policy '${dmarcPolicy}' enforced.`,
           failureReason: !dmarcPass
-            ? `Alignment Failure: Spoofed email from '${headerDomain}' using external relay envelope '${envelopeDomain}'. Filter policy disposition = ${dmarcDisposition}.`
+            ? `Alignment Failure: Spoofed email from '${headerDomain}' using external envelope '${envelopeDomain}'.`
             : null
         },
         alignmentSummary: {

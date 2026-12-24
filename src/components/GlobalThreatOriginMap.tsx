@@ -1760,14 +1760,14 @@ export default function GlobalThreatOriginMap({
                   </button>
                   <button
                     type="button"
-                    onClick={() => onPivotTool('portscan', selectedOrigin.ip)}
+                    onClick={() => onPivotTool('nmap', selectedOrigin.ip)}
                     className="px-3 py-1.5 rounded-xl text-xs font-semibold bg-zinc-200 dark:bg-zinc-800 hover:bg-zinc-300 dark:hover:bg-zinc-700 text-zinc-800 dark:text-zinc-200 flex items-center gap-1.5"
                   >
-                    <Server size={13} /> Port Scan
+                    <Server size={13} /> Nmap Scan
                   </button>
                   <button
                     type="button"
-                    onClick={() => onPivotTool('ping', selectedOrigin.ip)}
+                    onClick={() => onPivotTool('secmon_ping', selectedOrigin.ip)}
                     className="px-3 py-1.5 rounded-xl text-xs font-semibold bg-zinc-200 dark:bg-zinc-800 hover:bg-zinc-300 dark:hover:bg-zinc-700 text-zinc-800 dark:text-zinc-200 flex items-center gap-1.5"
                   >
                     <Activity size={13} /> Ping

@@ -322,8 +322,8 @@ export function SecurityMonitorProvider({
       : [];
     const missing = SECMON_PANELS.map((p) => p.id).filter((id) => !savedOrder.includes(id));
     const prepended = missing.filter((id) => id === 'asset_monitor');
-    const afterAsset = missing.filter((id) => id === 'threat_timeline');
-    const appended = missing.filter((id) => id !== 'asset_monitor' && id !== 'threat_timeline');
+    const afterAsset = missing.filter((id) => id === 'ping_monitor' || id === 'threat_timeline');
+    const appended = missing.filter((id) => id !== 'asset_monitor' && id !== 'ping_monitor' && id !== 'threat_timeline');
     let mergedOrder: SecMonPanelId[] = [...prepended, ...savedOrder, ...appended];
     if (afterAsset.length > 0) {
       const assetIdx = mergedOrder.indexOf('asset_monitor');

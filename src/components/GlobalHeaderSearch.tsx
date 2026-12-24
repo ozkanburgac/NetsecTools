@@ -345,13 +345,13 @@ export default function GlobalHeaderSearch({ tabs, onSelectTab }: GlobalHeaderSe
 
               <button
                 type="button"
-                onClick={() => handleExecuteAction('portscan', query)}
+                onClick={() => handleExecuteAction('nmap', query)}
                 className="w-full text-left p-2 rounded-lg hover:bg-blue-600/10 hover:text-blue-600 dark:hover:text-blue-400 transition-colors flex items-center justify-between group"
               >
                 <div className="flex items-center gap-2">
                   <Server size={15} className="text-blue-500" />
                   <span className="font-semibold text-slate-800 dark:text-slate-200">
-                    Run TCP/UDP Port Scanner on {query.trim()}
+                    Run Nmap Scanner on {query.trim()}
                   </span>
                 </div>
                 <ArrowRight size={13} className="opacity-0 group-hover:opacity-100 transition-opacity" />

@@ -163,14 +163,14 @@ export interface WorkspaceSidebarProps {
   orderedCategories: string[];
   customCategories: string[];
   activeTab: string;
-  secmonActiveSection: 'asset_monitor' | 'threat_timeline' | 'ports' | 'alerts';
+  secmonActiveSection: 'asset_monitor' | 'ping_monitor' | 'threat_timeline' | 'ports' | 'alerts';
   pinnedTabIds: string[];
   collapsedCategories: string[];
   secmonState: SecMonBadgeState;
   mobileOpen: boolean;
   onCloseMobile: () => void;
   onSelectTab: (tabId: string) => void;
-  onNavigateSecmonSection: (section: 'asset_monitor' | 'threat_timeline' | 'ports' | 'alerts') => void;
+  onNavigateSecmonSection: (section: 'asset_monitor' | 'ping_monitor' | 'threat_timeline' | 'ports' | 'alerts') => void;
   onTogglePinTab: (tabId: string) => void;
   onToggleCategoryCollapse: (category: string) => void;
   onExpandAllCategories: () => void;
@@ -474,17 +474,19 @@ export function WorkspaceSidebar({
 
             if (cat === 'Security Monitoring Service' && categoryTabs.some((t) => t.id === 'secmon')) {
               const secmonItems: Array<{
-                id: 'asset_monitor' | 'threat_timeline' | 'ports' | 'alerts';
+                id: 'asset_monitor' | 'ping_monitor' | 'threat_timeline' | 'ports' | 'alerts';
                 label: string;
                 icon: React.ComponentType<{ size?: number; className?: string }>;
                 testId?: string;
                 showThreatCount?: boolean;
               }> = [
                 { id: 'asset_monitor', label: 'Target & Port Monitor', icon: Crosshair, testId: 'sidebar-tab-secmon' },
+                { id: 'ping_monitor', label: 'Ping & Reachability', icon: Activity, testId: 'sidebar-secmon-ping' },
                 { id: 'threat_timeline', label: 'Forensic Event Timeline', icon: Clock, testId: 'sidebar-secmon-timeline' },
                 { id: 'ports', label: 'Port Matrix & Scope', icon: Server, testId: 'sidebar-secmon-ports' },
                 { id: 'alerts', label: 'Live Threat Alerts', icon: ShieldAlert, testId: 'sidebar-secmon-alerts', showThreatCount: true },
               ];
+              const siblingSecmonTabs = categoryTabs.filter((t) => t.id !== 'secmon');
 
               return (
                 <div
@@ -496,7 +498,7 @@ export function WorkspaceSidebar({
                     e.dataTransfer.setData('application/x-netsec-category', cat);
                   }}
                   onDragOver={(e) => {
-                    if (draggedCategory && draggedCategory !== cat) {
+                    if ((draggedCategory && draggedCategory !== cat) || draggedTabId) {
                       e.preventDefault();
                       setDragOverCategory(cat);
                     }
@@ -507,9 +509,19 @@ export function WorkspaceSidebar({
                   onDrop={(e) => {
                     e.preventDefault();
                     const srcCat = draggedCategory || e.dataTransfer.getData('application/x-netsec-category');
-                    if (srcCat && srcCat !== cat) onReorderCategories(srcCat, cat);
+                    const srcTab = draggedTabId || e.dataTransfer.getData('application/x-netsec-nav-tab');
+                    if (srcCat && srcCat !== cat) {
+                      onReorderCategories(srcCat, cat);
+                    } else if (srcTab) {
+                      const tabMeta = tabs.find((t) => t.id === srcTab);
+                      if (tabMeta && tabMeta.category !== cat) {
+                        onMoveTabToCategory(tabMeta.id, cat, tabMeta.defaultCategory);
+                      }
+                    }
                     setDraggedCategory(null);
+                    setDraggedTabId(null);
                     setDragOverCategory(null);
+                    setDragOverTabId(null);
                   }}
                   onDragEnd={() => {
                     setDraggedCategory(null);
@@ -587,6 +599,55 @@ export function WorkspaceSidebar({
                           </button>
                         );
                       })}
+
+                      {siblingSecmonTabs.length > 0 && (
+                        <div className="pt-1.5 mt-1.5 border-t border-slate-200/60 dark:border-slate-800/70 space-y-0.5">
+                          {siblingSecmonTabs.map((tab) => {
+                            const Icon = tab.icon;
+                            const isActive = activeTab === tab.id;
+                            const isPinned = pinnedTabIds.includes(tab.id);
+                            return (
+                              <div key={tab.id} className="group/item relative flex items-center ui-radius-sm">
+                                <button
+                                  type="button"
+                                  data-testid={`sidebar-tab-${tab.id}`}
+                                  onClick={() => {
+                                    onSelectTab(tab.id);
+                                    if (isMobileDrawer) onCloseMobile();
+                                  }}
+                                  className={cn(
+                                    'w-full flex items-center gap-2.5 pl-2.5 pr-7 ui-radius-sm transition-colors duration-150 text-left',
+                                    navItemPad,
+                                    isActive
+                                      ? 'ui-accent-soft font-semibold'
+                                      : 'text-slate-600 dark:text-slate-400 hover:bg-slate-100/80 dark:hover:bg-slate-800/60 hover:text-slate-950 dark:hover:text-slate-100 font-medium'
+                                  )}
+                                >
+                                  <Icon size={14} className="shrink-0 opacity-80" />
+                                  <span className="truncate flex-1 whitespace-nowrap">{tab.name}</span>
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    onTogglePinTab(tab.id);
+                                  }}
+                                  title={isPinned ? 'Unpin' : 'Pin'}
+                                  aria-label={isPinned ? `Unpin ${tab.name}` : `Pin ${tab.name}`}
+                                  className={cn(
+                                    'absolute right-1.5 p-1 rounded transition-opacity hover:bg-slate-200/70 dark:hover:bg-slate-700/70',
+                                    isPinned
+                                      ? 'text-amber-500 opacity-85'
+                                      : 'text-slate-400 opacity-0 group-hover/item:opacity-100 hover:text-amber-500'
+                                  )}
+                                >
+                                  <Star size={11} className={isPinned ? 'fill-amber-500' : ''} />
+                                </button>
+                              </div>
+                            );
+                          })}
+                        </div>
+                      )}
                     </div>
                   )}
                 </div>
@@ -1009,7 +1070,7 @@ interface TopNavRibbonProps {
   pinnedTabIds: string[];
   secmonState: SecMonBadgeState;
   onSelectTab: (tabId: string) => void;
-  onNavigateSecmonSection: (section: 'asset_monitor' | 'threat_timeline' | 'ports' | 'alerts') => void;
+  onNavigateSecmonSection: (section: 'asset_monitor' | 'ping_monitor' | 'threat_timeline' | 'ports' | 'alerts') => void;
   onTogglePinTab: (tabId: string) => void;
   onOpenCustomizer: (section?: CustomizerSection) => void;
 }

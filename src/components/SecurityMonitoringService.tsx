@@ -53,6 +53,7 @@ import SecMonScopeManager from './SecMonScopeManager';
 import SecMonCustomizeDrawer from './SecMonCustomizeDrawer';
 import SecMonAssetMonitorPanel from './SecMonAssetMonitorPanel';
 import SecMonThreatTimeline from './SecMonThreatTimeline';
+import SecMonPingPanel from './SecMonPingPanel';
 import type { DriftSoarSandboxPayload } from './SecMonDriftMonitorPanel';
 
 const QUICK_THREAT_SIMULATIONS = [
@@ -138,11 +139,13 @@ function getAlertCardClass(alert: SecurityAlert) {
 interface SecurityMonitoringServiceProps {
   onSendToSoarSandbox?: (payload: DriftSoarSandboxPayload) => void;
   onNavigateTab?: (tabId: string) => void;
+  initialPingTarget?: string | null;
 }
 
 export default function SecurityMonitoringService({
   onSendToSoarSandbox,
   onNavigateTab,
+  initialPingTarget,
 }: SecurityMonitoringServiceProps = {}) {
   const { showToast } = useToast();
   const {
@@ -451,6 +454,9 @@ export default function SecurityMonitoringService({
             onNavigateTab={onNavigateTab}
           />
         );
+
+      case 'ping_monitor':
+        return <SecMonPingPanel initialTarget={initialPingTarget} />;
 
       case 'threat_timeline':
         return (
@@ -1530,6 +1536,7 @@ export default function SecurityMonitoringService({
             const fullWidthInSplit =
               uiConfig.layoutMode === 'split' &&
               (panelId === 'asset_monitor' ||
+                panelId === 'ping_monitor' ||
                 panelId === 'threat_timeline' ||
                 panelId === 'scope' ||
                 panelId === 'alerts');

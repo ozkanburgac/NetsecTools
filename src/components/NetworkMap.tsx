@@ -355,12 +355,12 @@ export default function NetworkMap({ onScanAction }: { onScanAction?: (tool: str
               onClick={(e) => {
                 e.preventDefault();
                 if (onScanAction && contextMenu.nodeId !== 'localhost') {
-                  onScanAction('ping', contextMenu.nodeId);
+                  onScanAction('secmon_ping', contextMenu.nodeId);
                 }
               }}
             >
               <Activity size={16} />
-              Ping
+              Ping (Security Monitoring)
             </button>
             <button 
               className="w-full text-left px-4 py-2 hover:bg-zinc-100 dark:hover:bg-zinc-700 flex items-center gap-2 transition-colors disabled:opacity-50"
@@ -374,19 +374,6 @@ export default function NetworkMap({ onScanAction }: { onScanAction?: (tool: str
             >
               <Search size={16} />
               Nmap Scan
-            </button>
-            <button 
-              className="w-full text-left px-4 py-2 hover:bg-zinc-100 dark:hover:bg-zinc-700 flex items-center gap-2 transition-colors disabled:opacity-50"
-              disabled={contextMenu.nodeId === 'localhost'}
-              onClick={(e) => {
-                e.preventDefault();
-                if (onScanAction && contextMenu.nodeId !== 'localhost') {
-                  onScanAction('portscan', contextMenu.nodeId);
-                }
-              }}
-            >
-              <Server size={16} />
-              Port Scan
             </button>
             <button 
               className="w-full text-left px-4 py-2 hover:bg-zinc-100 dark:hover:bg-zinc-700 flex items-center gap-2 transition-colors disabled:opacity-50"

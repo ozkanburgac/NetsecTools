@@ -44,8 +44,6 @@ import { twMerge } from 'tailwind-merge';
 
 import { ToastProvider } from './components/Toast';
 import DnsLookup from './components/DnsLookup';
-import PingTool from './components/PingTool';
-import PortScanner from './components/PortScanner';
 import NmapScanner from './components/NmapScanner';
 import ZmapScanner from './components/ZmapScanner';
 import WpScanner from './components/WpScanner';
@@ -177,7 +175,7 @@ function AppContent({
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
   }, []);
-  const [secmonActiveSection, setSecmonActiveSection] = useState<'asset_monitor' | 'threat_timeline' | 'ports' | 'alerts'>('asset_monitor');
+  const [secmonActiveSection, setSecmonActiveSection] = useState<'asset_monitor' | 'ping_monitor' | 'threat_timeline' | 'ports' | 'alerts'>('asset_monitor');
   const [isDark, setIsDark] = useState(true);
   const [tabOrder, setTabOrder] = useState<string[]>([]);
   const [coreToolsOrder, setCoreToolsOrder] = useState<string[]>([]);
@@ -197,7 +195,7 @@ function AppContent({
     setIsCustomizerOpen(true);
   };
 
-  const navigateToSecmonSection = (section: 'asset_monitor' | 'threat_timeline' | 'ports' | 'alerts') => {
+  const navigateToSecmonSection = (section: 'asset_monitor' | 'ping_monitor' | 'threat_timeline' | 'ports' | 'alerts') => {
     setSecmonActiveSection(section);
     setActiveTab('secmon');
     window.setTimeout(() => {
@@ -258,9 +256,9 @@ function AppContent({
             }
             localStorage.setItem('netsec_migrated_hybrid_modules_v1', '1');
           }
-          if (!migratedGeoMap || !migratedMetasploit || !migratedIocDb || !migratedSyslogSiem || !migratedSocCases || !migratedSoarHub || !migratedCompliance || !migratedHybridModules) {
-            localStorage.setItem('netsec_enabled_tabs', JSON.stringify(next));
-          }
+          // Strip retired duplicate modules (Port Scanner & standalone Ping Monitor)
+          next = next.filter((id) => id !== 'portscan' && id !== 'ping');
+          localStorage.setItem('netsec_enabled_tabs', JSON.stringify(next));
           return next;
         }
       } catch (e) {}
@@ -276,7 +274,7 @@ function AppContent({
     return [
       'dashboard', 'compliance', 'bas', 'detectionstudio', 'cmdb', 'dockerposture', 'deception', 'tenantportal',
       'metadefender', 'secmon', 'syslogsiem', 'soccases', 'soarhub', 'threathistory', 'networkmap', 'reportgen',
-      'iocdb', 'threatgeomap', 'fingerprint', 'dns', 'ping', 'portscan', 'nmap', 'zmap',
+      'iocdb', 'threatgeomap', 'fingerprint', 'dns', 'nmap', 'zmap',
       'nettools', 'webanalysis', 'smtp', 'emailtest', 'webshell', 'vulnscan', 'metasploit',
       'threatintel', 'osint', 'pcap', 'ipcalc', 'wpscan', 'cve', 'password', 'settings'
     ];
@@ -347,7 +345,7 @@ function AppContent({
     const defaultTabs = [
       'dashboard', 'compliance', 'bas', 'detectionstudio', 'cmdb', 'dockerposture', 'deception', 'tenantportal',
       'metadefender', 'secmon', 'syslogsiem', 'soccases', 'soarhub', 'threathistory', 'networkmap', 'reportgen',
-      'iocdb', 'threatgeomap', 'fingerprint', 'dns', 'ping', 'portscan', 'nmap', 'zmap',
+      'iocdb', 'threatgeomap', 'fingerprint', 'dns', 'nmap', 'zmap',
       'nettools', 'webanalysis', 'smtp', 'emailtest', 'webshell', 'vulnscan', 'metasploit',
       'threatintel', 'osint', 'pcap', 'ipcalc', 'wpscan', 'cve', 'password', 'settings'
     ];
@@ -472,60 +470,54 @@ function AppContent({
   };
 
   const tabs = [
-    // Overview & SIEM Monitoring
-    { id: 'dashboard', name: 'Dashboard Overview', category: 'Overview & SIEM', icon: LayoutDashboard },
-    { id: 'compliance', name: 'Compliance & Risk Posture', category: 'Overview & SIEM', icon: ShieldCheck },
-    { id: 'syslogsiem', name: 'SIEM Syslog Collector', category: 'Overview & SIEM', icon: Radio },
-    { id: 'soccases', name: 'SOC Cases & Governance', category: 'Overview & SIEM', icon: Briefcase },
-    { id: 'soarhub', name: 'SOAR & Defense Hub', category: 'Overview & SIEM', icon: Zap },
-    { id: 'threathistory', name: 'SIEM Threat History', category: 'Overview & SIEM', icon: ShieldAlert },
-    { id: 'networkmap', name: 'Network Topology Map', category: 'Overview & SIEM', icon: Globe },
-    { id: 'reportgen', name: 'Security Report Generator', category: 'Overview & SIEM', icon: FileText },
+    // Overview
+    { id: 'dashboard', name: 'Dashboard Overview', category: 'Overview', icon: LayoutDashboard },
+    { id: 'compliance', name: 'Compliance & Risk Posture', category: 'Overview', icon: ShieldCheck },
+    { id: 'tenantportal', name: 'Multi-Tenant Client Portal', category: 'Overview', icon: Building2 },
+    { id: 'reportgen', name: 'Security Report Generator', category: 'Overview', icon: FileText },
 
-    // Hybrid Pentest & Defense Modules
-    { id: 'bas', name: 'Breach & Attack Simulation', category: 'Hybrid Pentest & Defense', icon: Crosshair },
-    { id: 'detectionstudio', name: 'Detection Engineering Studio', category: 'Hybrid Pentest & Defense', icon: Code2 },
-    { id: 'cmdb', name: 'Enterprise CMDB Inventory', category: 'Hybrid Pentest & Defense', icon: Server },
-    { id: 'dockerposture', name: 'Docker & Host Posture (CIS)', category: 'Hybrid Pentest & Defense', icon: Container },
-    { id: 'deception', name: 'Honeypot & Canary Tokens', category: 'Hybrid Pentest & Defense', icon: Flame },
-    { id: 'tenantportal', name: 'Multi-Tenant Client Portal', category: 'Hybrid Pentest & Defense', icon: Building2 },
-
-    // Dedicated Security Monitoring Service Menu
+    // Security Monitoring Service (Integrated Ping + Nmap & ZMap Scanners)
     { id: 'secmon', name: 'Security Monitoring Service', category: 'Security Monitoring Service', icon: Activity },
+    { id: 'nmap', name: 'Nmap Scanner', category: 'Security Monitoring Service', icon: Terminal },
+    { id: 'zmap', name: 'ZMap Scanner', category: 'Security Monitoring Service', icon: Globe },
+    { id: 'networkmap', name: 'Network Topology Map', category: 'Security Monitoring Service', icon: Globe },
 
-    // CDR & Sandbox Analysis
-    { id: 'metadefender', name: 'CDR & Sandbox (MetaDefender)', category: 'CDR & Sandbox', icon: ShieldCheck },
+    // Email & Web Security
+    { id: 'smtp', name: 'SMTP Gateway Tester', category: 'Email & Web Security', icon: Mail },
+    { id: 'emailtest', name: 'Email Security (SPF/DMARC)', category: 'Email & Web Security', icon: ShieldCheck },
+    { id: 'webanalysis', name: 'Web Analysis', category: 'Email & Web Security', icon: ShieldCheck },
+    { id: 'vulnscan', name: 'Vulnerability Scanner', category: 'Email & Web Security', icon: ShieldAlert },
+    { id: 'webshell', name: 'Webshell File Scanner', category: 'Email & Web Security', icon: ShieldAlert },
+    { id: 'wpscan', name: 'WP Scanner', category: 'Email & Web Security', icon: Search },
 
-    // Vulnerability & Auditing
-    { id: 'metasploit', name: 'Metasploit', category: 'Vulnerability & Auditing', icon: Terminal },
-    { id: 'vulnscan', name: 'php2shell & Vuln Scanner', category: 'Vulnerability & Auditing', icon: ShieldAlert },
-    { id: 'webshell', name: 'Webshell File Scanner', category: 'Vulnerability & Auditing', icon: ShieldAlert },
-    { id: 'wpscan', name: 'WP Scanner', category: 'Vulnerability & Auditing', icon: Search },
-    { id: 'cve', name: 'CVE Search', category: 'Vulnerability & Auditing', icon: Database },
+    // SIEM & Incident Ops
+    { id: 'syslogsiem', name: 'SIEM Syslog Collector', category: 'SIEM & Incident Ops', icon: Radio },
+    { id: 'soccases', name: 'SOC Cases & Governance', category: 'SIEM & Incident Ops', icon: Briefcase },
+    { id: 'soarhub', name: 'SOAR & Defense Hub', category: 'SIEM & Incident Ops', icon: Zap },
+    { id: 'detectionstudio', name: 'Detection Engineering Studio', category: 'SIEM & Incident Ops', icon: Code2 },
+    { id: 'threathistory', name: 'SIEM Threat History', category: 'SIEM & Incident Ops', icon: ShieldAlert },
+    { id: 'deception', name: 'Honeypot & Canary Tokens', category: 'SIEM & Incident Ops', icon: Flame },
 
-    // Intelligence & Recon
-    { id: 'iocdb', name: 'IOC Database', category: 'Intelligence & Recon', icon: Database },
-    { id: 'threatgeomap', name: 'Global Threat Origin Map', category: 'Intelligence & Recon', icon: MapPin },
-    { id: 'osint', name: 'OSINT Intelligence Hub', category: 'Intelligence & Recon', icon: Radar },
-    { id: 'threatintel', name: 'Threat Intelligence', category: 'Intelligence & Recon', icon: ShieldCheck },
-    { id: 'webanalysis', name: 'Web Analysis', category: 'Intelligence & Recon', icon: ShieldCheck },
-    { id: 'dns', name: 'DNS Record Lookup', category: 'Intelligence & Recon', icon: Globe },
-    { id: 'fingerprint', name: 'Browser Fingerprint', category: 'Intelligence & Recon', icon: FingerprintIcon },
+    // Purple Team & Assets
+    { id: 'bas', name: 'Breach & Attack Simulation', category: 'Purple Team & Assets', icon: Crosshair },
+    { id: 'cmdb', name: 'Enterprise CMDB Inventory', category: 'Purple Team & Assets', icon: Server },
+    { id: 'dockerposture', name: 'Docker & Host Posture', category: 'Purple Team & Assets', icon: Container },
+    { id: 'metasploit', name: 'Metasploit', category: 'Purple Team & Assets', icon: Terminal },
+    { id: 'metadefender', name: 'CDR & File Sandbox', category: 'Purple Team & Assets', icon: ShieldCheck },
 
-    // Network Diagnostics
-    { id: 'portscan', name: 'Port Scanner', category: 'Network Diagnostics', icon: Server },
-    { id: 'nmap', name: 'Nmap Scanner', category: 'Network Diagnostics', icon: Terminal },
-    { id: 'zmap', name: 'ZMap Scanner', category: 'Network Diagnostics', icon: Globe },
-    { id: 'nettools', name: 'Network Tools', category: 'Network Diagnostics', icon: Wrench },
-    { id: 'ping', name: 'Ping Monitor', category: 'Network Diagnostics', icon: Activity },
-    { id: 'pcap', name: 'PCAP Analyzer', category: 'Network Diagnostics', icon: Activity },
-    { id: 'ipcalc', name: 'IP Calculator & Geolocation', category: 'Network Diagnostics', icon: Calculator },
-
-    // Utilities & System
-    { id: 'smtp', name: 'SMTP Tester', category: 'Utilities & System', icon: Mail },
-    { id: 'emailtest', name: 'Email Security Tester', category: 'Utilities & System', icon: ShieldCheck },
-    { id: 'password', name: 'Password Generator', category: 'Utilities & System', icon: Key },
-    { id: 'settings', name: 'Settings', category: 'Utilities & System', icon: SettingsIcon },
+    // Threat Intel & Tools
+    { id: 'iocdb', name: 'IOC Database', category: 'Threat Intel & Tools', icon: Database },
+    { id: 'osint', name: 'OSINT Intelligence Hub', category: 'Threat Intel & Tools', icon: Radar },
+    { id: 'threatintel', name: 'Threat Intelligence', category: 'Threat Intel & Tools', icon: ShieldCheck },
+    { id: 'threatgeomap', name: 'Global Threat Origin Map', category: 'Threat Intel & Tools', icon: MapPin },
+    { id: 'cve', name: 'CVE Search', category: 'Threat Intel & Tools', icon: Database },
+    { id: 'dns', name: 'DNS Record Lookup', category: 'Threat Intel & Tools', icon: Globe },
+    { id: 'pcap', name: 'PCAP Analyzer', category: 'Threat Intel & Tools', icon: Activity },
+    { id: 'ipcalc', name: 'IP Calculator', category: 'Threat Intel & Tools', icon: Calculator },
+    { id: 'nettools', name: 'Network Tools', category: 'Threat Intel & Tools', icon: Wrench },
+    { id: 'fingerprint', name: 'Browser Fingerprint', category: 'Threat Intel & Tools', icon: FingerprintIcon },
+    { id: 'password', name: 'Password Generator', category: 'Threat Intel & Tools', icon: Key },
+    { id: 'settings', name: 'Settings', category: 'Threat Intel & Tools', icon: SettingsIcon },
   ];
 
   const resolvedTabs: NavTabDefinition[] = tabs.map((t) => ({
@@ -586,6 +578,14 @@ function AppContent({
   };
 
   const handleSelectNavTab = (tabId: string) => {
+    if (tabId === 'secmon_ping' || tabId === 'ping') {
+      navigateToSecmonSection('ping_monitor');
+      return;
+    }
+    if (tabId === 'portscan') {
+      setActiveTab('nmap');
+      return;
+    }
     if (tabId === 'dashboard') {
       markDashboardEventsSeen();
     }
@@ -730,14 +730,14 @@ function AppContent({
           <NetworkMap
             onScanAction={(tool, target) => {
               setGlobalTarget(target);
-              setActiveTab(tool);
+              handleSelectNavTab(tool);
             }}
           />
         );
       case 'reportgen':
         return <SecurityReportGenerator />;
       case 'secmon':
-        return <SecurityMonitoringService />;
+        return <SecurityMonitoringService initialPingTarget={globalTarget} onNavigateTab={handleSelectNavTab} />;
       case 'threathistory':
         return <ThreatHistoryView />;
       case 'coretools':
@@ -1346,18 +1346,19 @@ function AppContent({
             {activeTab === 'metadefender' && <MetaDefenderSandbox initialTarget={globalTarget} />}
             {activeTab === 'secmon' && (
               <SecurityMonitoringService
+                initialPingTarget={globalTarget}
                 onSendToSoarSandbox={(payload) => {
                   setPendingSandboxPayload(payload);
                   setActiveTab('soarhub');
                 }}
-                onNavigateTab={setActiveTab}
+                onNavigateTab={handleSelectNavTab}
               />
             )}
             {activeTab === 'syslogsiem' && (
               <SyslogSiemView
                 onPivotTool={(tool, target) => {
                   if (target) setGlobalTarget(target);
-                  setActiveTab(tool);
+                  handleSelectNavTab(tool);
                 }}
               />
             )}
@@ -1365,7 +1366,7 @@ function AppContent({
               <SocCasesGovernanceView
                 onNavigateTab={(tabId, target) => {
                   if (target) setGlobalTarget(target);
-                  setActiveTab(tabId);
+                  handleSelectNavTab(tabId);
                 }}
               />
             )}
@@ -1377,17 +1378,15 @@ function AppContent({
             )}
             {activeTab === 'threathistory' && <ThreatHistoryView />}
             {activeTab === 'networkmap' && (
-              <NetworkMap 
+              <NetworkMap
                 onScanAction={(tool, target) => {
                   setGlobalTarget(target);
-                  setActiveTab(tool);
+                  handleSelectNavTab(tool);
                 }}
               />
             )}
             {activeTab === 'reportgen' && <SecurityReportGenerator />}
             {activeTab === 'dns' && <DnsLookup />}
-            {activeTab === 'ping' && <PingTool initialTarget={globalTarget} />}
-            {activeTab === 'portscan' && <PortScanner initialTarget={globalTarget} />}
             {activeTab === 'nmap' && <NmapScanner initialTarget={globalTarget} />}
             {activeTab === 'zmap' && <ZmapScanner initialTarget={globalTarget} />}
             {activeTab === 'nettools' && <NetworkTools />}
@@ -1402,7 +1401,7 @@ function AppContent({
                 initialTarget={globalTarget}
                 onPivotTool={(tool, target) => {
                   setGlobalTarget(target);
-                  setActiveTab(tool);
+                  handleSelectNavTab(tool);
                 }}
               />
             )}
@@ -1410,7 +1409,7 @@ function AppContent({
               <GlobalThreatOriginMap
                 onPivotTool={(tool, target) => {
                   setGlobalTarget(target);
-                  setActiveTab(tool);
+                  handleSelectNavTab(tool);
                 }}
               />
             )}
