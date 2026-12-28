@@ -24,6 +24,14 @@ import {
   startEmailSchedulerDaemon,
   updateScheduledEmailJob,
 } from "./src/utils/emailScheduler.server.ts";
+import {
+  recordSmtpSimulationRun,
+  updateRunAwarenessOutcomes,
+  deleteSmtpSimulationRun,
+  clearBaselineRuns,
+  resetAllSmtpAnalytics,
+  getSmtpAnalyticsSnapshot,
+} from "./src/utils/smtpAnalyticsService.server.ts";
 import { analyzeFileWithMultiService, analyzeUrlWithMultiService, analyzeHashWithMultiService } from "./src/utils/metadefenderService.server.ts";
 import { handleNmapScanRequest } from "./src/utils/nmapEngine.server.ts";
 import { handleNmapVulnAuditRequest } from "./src/utils/nmapVulnAudit.server.ts";
@@ -7611,7 +7619,13 @@ Sent automatically by NetSec Port Monitoring Engine.
       htmlBody = '',
       textBody = '',
       attachments = [],
-      customCriteria = null
+      customCriteria = null,
+      templateId = 'custom',
+      templateName = 'Custom Simulation',
+      category = 'Custom',
+      department = 'Security',
+      campaignName = 'Mail Gateway Test',
+      recipientCount = 1,
     } = req.body;
 
     const targetPort = parseInt(port, 10);
@@ -8408,7 +8422,133 @@ Sent automatically by NetSec Port Monitoring Engine.
       transcript
     };
 
+    try {
+      const savedRun = recordSmtpSimulationRun({
+        campaignName: String(campaignName || 'Mail Gateway Test'),
+        templateId: String(templateId || 'custom'),
+        templateName: String(templateName || 'Custom Simulation'),
+        category: String(category || 'Custom'),
+        department: String(department || 'Security'),
+        host: String(host || 'mailgw.corp.local'),
+        port: targetPort,
+        smtpCode: effectiveCode,
+        expectedAction,
+        gatewayBlocked,
+        liveMode: connected,
+        dmarcStatus: dmarcPass ? 'pass' : 'fail',
+        spfAligned,
+        dkimAligned,
+        matchedRulesCount: matchedCustomRules.length,
+        recipientCount: Number(recipientCount) || 1,
+      });
+      (testRun as any).runId = savedRun.id;
+    } catch {}
+
     res.json(testRun);
+  });
+
+  // SMTP Simulation & Awareness Drill Real-Time Analytics Endpoints
+  app.get("/api/smtp/analytics", (req, res) => {
+    try {
+      const range = typeof req.query.range === 'string' ? req.query.range : 'all';
+      const department = typeof req.query.department === 'string' ? req.query.department : 'All';
+      const includeBaseline = req.query.includeBaseline !== 'false';
+      const snapshot = getSmtpAnalyticsSnapshot({ range, department, includeBaseline });
+      res.json(snapshot);
+    } catch (err: any) {
+      res.status(500).json({ error: err?.message || 'Failed to compute SMTP simulation analytics.' });
+    }
+  });
+
+  app.post("/api/smtp/analytics/drill", (req, res) => {
+    try {
+      const {
+        campaignName,
+        templateId,
+        templateName,
+        category,
+        department,
+        host,
+        port,
+        smtpCode,
+        expectedAction,
+        gatewayBlocked,
+        recipientCount,
+        openedCount,
+        clickedCount,
+        submittedCount,
+        reportedCount,
+        createdAt,
+      } = req.body || {};
+
+      const row = recordSmtpSimulationRun({
+        campaignName: campaignName || 'Awareness Drill',
+        templateId: templateId || 'awareness-drill',
+        templateName: templateName || 'Security Awareness Exercise',
+        category: category || 'Spoofing & BEC',
+        department: department || 'Finance',
+        host: host || 'mailgw.corp.local',
+        port: Number(port) || 25,
+        smtpCode: Number(smtpCode) || (expectedAction === 'BLOCK' ? 550 : 250),
+        expectedAction: expectedAction === 'BLOCK' || expectedAction === 'QUARANTINE' ? expectedAction : 'ALLOW',
+        gatewayBlocked: Boolean(gatewayBlocked || expectedAction === 'BLOCK'),
+        liveMode: false,
+        dmarcStatus: expectedAction === 'BLOCK' ? 'fail' : 'pass',
+        recipientCount: Number(recipientCount) || 1,
+        openedCount: Number(openedCount) || 0,
+        clickedCount: Number(clickedCount) || 0,
+        submittedCount: Number(submittedCount) || 0,
+        reportedCount: Number(reportedCount) || 0,
+        createdAt: typeof createdAt === 'number' ? createdAt : Date.now(),
+        isBaseline: false,
+      });
+
+      res.status(201).json({ run: row });
+    } catch (err: any) {
+      res.status(400).json({ error: err?.message || 'Failed to log awareness drill result.' });
+    }
+  });
+
+  app.patch("/api/smtp/analytics/runs/:id/outcomes", (req, res) => {
+    const id = parseInt(req.params.id, 10);
+    if (!Number.isFinite(id) || id <= 0) {
+      res.status(400).json({ error: 'Invalid simulation run ID.' });
+      return;
+    }
+    try {
+      const updated = updateRunAwarenessOutcomes(id, req.body || {});
+      if (!updated) {
+        res.status(404).json({ error: 'Simulation run not found.' });
+        return;
+      }
+      res.json({ run: updated });
+    } catch (err: any) {
+      res.status(400).json({ error: err?.message || 'Failed to update run outcomes.' });
+    }
+  });
+
+  app.delete("/api/smtp/analytics/runs/:id", (req, res) => {
+    const id = parseInt(req.params.id, 10);
+    if (!Number.isFinite(id) || id <= 0) {
+      res.status(400).json({ error: 'Invalid simulation run ID.' });
+      return;
+    }
+    const deleted = deleteSmtpSimulationRun(id);
+    if (!deleted) {
+      res.status(404).json({ error: 'Simulation run not found.' });
+      return;
+    }
+    res.json({ deleted: true, id });
+  });
+
+  app.post("/api/smtp/analytics/clear-baseline", (_req, res) => {
+    const removed = clearBaselineRuns();
+    res.json({ removed });
+  });
+
+  app.delete("/api/smtp/analytics/reset", (_req, res) => {
+    const removed = resetAllSmtpAnalytics();
+    res.json({ removed });
   });
 
   // Raw Email Header Authenticity & Security Analysis Endpoint

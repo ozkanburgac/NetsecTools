@@ -27,9 +27,11 @@ import {
   ChevronDown,
   ChevronUp,
   X,
+  BarChart3,
 } from 'lucide-react';
 import { apiClient } from '../utils/api';
 import { useToast } from './Toast';
+import SmtpSimulationAnalytics from './SmtpSimulationAnalytics';
 
 type TemplateCategory =
   | 'Spoofing & BEC'
@@ -306,7 +308,9 @@ const parseCsvList = (raw: string): string[] =>
 
 export default function SmtpTester() {
   const { showToast } = useToast();
-  const [activeTab, setActiveTab] = useState<'simulate' | 'diagnostics' | 'headers'>('simulate');
+  const [activeTab, setActiveTab] = useState<'simulate' | 'analytics' | 'diagnostics' | 'headers'>('simulate');
+  const [targetDepartment, setTargetDepartment] = useState<string>('Finance');
+  const [analyticsRefreshTick, setAnalyticsRefreshTick] = useState<number>(0);
 
   // Gateway Connection Target
   const [host, setHost] = useState('mailgw.corp.local');
@@ -552,6 +556,7 @@ export default function SmtpTester() {
 
   const runSimulation = async () => {
     setRunningSim(true);
+    const tpl = allTemplates.find((t) => t.id === selectedTemplateId);
     try {
       const res = await apiClient.post('/api/smtp/spoof-test', {
         host: host.trim() || 'mailgw.corp.local',
@@ -568,14 +573,19 @@ export default function SmtpTester() {
         customHeaders,
         attachments,
         customCriteria: buildCriteriaPayload(),
+        templateId: tpl?.id || 'custom',
+        templateName: tpl?.name || 'Custom Simulation',
+        category: tpl?.category || 'Custom',
+        department: targetDepartment,
+        campaignName: 'SMTP Gateway Test',
       });
-      const tpl = allTemplates.find((t) => t.id === selectedTemplateId);
       setSimResult({
         ...res.data,
         templateId: tpl?.id,
         templateName: tpl?.name || 'Custom Simulation',
       });
       setResultView('verdict');
+      setAnalyticsRefreshTick((t) => t + 1);
     } catch (err: any) {
       showToast(err?.response?.data?.error || 'Simulation failed to execute.', 'error');
     } finally {
@@ -608,6 +618,11 @@ export default function SmtpTester() {
           customHeaders: tpl.customHeaders,
           attachments: tpl.attachments,
           customCriteria,
+          templateId: tpl.id,
+          templateName: tpl.name,
+          category: tpl.category,
+          department: targetDepartment,
+          campaignName: 'Full Gateway Audit Suite',
         });
         const data: SimRunResult = res.data;
         const blocked = Boolean(data.gatewayBlocked || data.smtpCode >= 500);
@@ -622,6 +637,7 @@ export default function SmtpTester() {
         });
         setSuiteResults([...results]);
       }
+      setAnalyticsRefreshTick((t) => t + 1);
       showToast(`Completed ${results.length}-vector mail gateway audit.`, 'success');
     } catch {
       showToast('Audit suite interrupted.', 'error');
@@ -725,9 +741,10 @@ export default function SmtpTester() {
             </p>
           </div>
 
-          <div className="flex items-center gap-1 p-1 ui-radius-sm border border-slate-200/80 dark:border-slate-800 self-start lg:self-auto">
+          <div className="flex items-center gap-1 p-1 ui-radius-sm border border-slate-200/80 dark:border-slate-800 self-start lg:self-auto flex-wrap">
             {[
               { id: 'simulate' as const, label: 'Attack Simulations', icon: ShieldAlert },
+              { id: 'analytics' as const, label: 'Simulation Analytics', icon: BarChart3 },
               { id: 'diagnostics' as const, label: 'Gateway & Relay Audit', icon: Activity },
               { id: 'headers' as const, label: 'Header Forensics', icon: FileCode2 },
             ].map((tab) => {
@@ -737,6 +754,7 @@ export default function SmtpTester() {
                 <button
                   key={tab.id}
                   type="button"
+                  data-testid={`smtp-tab-${tab.id}`}
                   onClick={() => setActiveTab(tab.id)}
                   className={`px-3 py-1.5 ui-radius-sm text-xs font-medium inline-flex items-center gap-1.5 transition-colors whitespace-nowrap ${
                     active
@@ -753,7 +771,7 @@ export default function SmtpTester() {
         </div>
 
         {/* Shared Gateway Target Bar */}
-        <div className="px-6 py-4 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3 text-xs">
+        <div className="px-6 py-4 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-6 gap-3 text-xs">
           <div className="lg:col-span-2">
             <label className="block text-[11px] text-slate-500 mb-1">Target Mail Gateway (MX / IP)</label>
             <input
@@ -799,8 +817,33 @@ export default function SmtpTester() {
               className="w-full px-3 py-2 ui-radius-sm font-mono bg-transparent border border-slate-200 dark:border-slate-700 text-slate-900 dark:text-slate-100 focus:outline-none focus:border-blue-500"
             />
           </div>
+          <div>
+            <label className="block text-[11px] text-slate-500 mb-1">Target Department</label>
+            <select
+              value={targetDepartment}
+              onChange={(e) => setTargetDepartment(e.target.value)}
+              className="w-full px-3 py-2 ui-radius-sm bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-slate-900 dark:text-slate-100"
+            >
+              {['Finance', 'Sales', 'Engineering', 'HR', 'Operations', 'Executive', 'IT Support', 'Security'].map((dept) => (
+                <option key={dept} value={dept}>
+                  {dept}
+                </option>
+              ))}
+            </select>
+          </div>
         </div>
       </div>
+
+      {/* ===================================================================== */}
+      {/* REAL-TIME SIMULATION ANALYTICS                                        */}
+      {/* ===================================================================== */}
+      {activeTab === 'analytics' && (
+        <SmtpSimulationAnalytics
+          refreshTrigger={analyticsRefreshTick}
+          defaultHost={host}
+          defaultDepartment={targetDepartment}
+        />
+      )}
 
       {/* ===================================================================== */}
       {/* TAB 1: PRE-BUILT TEMPLATES & ATTACK SIMULATION                        */}
