@@ -133,6 +133,14 @@ function round1(v: number): number {
   return Math.round(v * 10) / 10;
 }
 
+function formatCompactCount(v: number): string {
+  if (Math.abs(v) >= 1000) {
+    const k = v / 1000;
+    return `${Number.isInteger(k) ? k : k.toFixed(1)}k`;
+  }
+  return String(v);
+}
+
 // ============================================================================
 // CUSTOM TOOLTIPS
 // ============================================================================
@@ -408,7 +416,10 @@ export default function SmtpThroughputHistogramPanel({
       const throttlePct = g.count > 0 ? round1((g.throttledCount / g.count) * 100) : 0;
       const severity: ConcurrencyHistogramBin['severity'] =
         throttlePct >= 30 ? 'saturated' : throttlePct > 0 ? 'elevated' : 'healthy';
-      const label = g.minConc === g.maxConc ? `${g.minConc}` : `${g.minConc}-${g.maxConc}`;
+      const label =
+        g.minConc === g.maxConc
+          ? formatCompactCount(g.minConc)
+          : `${formatCompactCount(g.minConc)}-${formatCompactCount(g.maxConc)}`;
       return {
         binIndex: i,
         label,

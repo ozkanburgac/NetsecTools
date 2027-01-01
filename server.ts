@@ -1,5 +1,13 @@
 import { scanXss, analyzeDomSourcesAndSinks, evaluateCspAndHeaders, generateRemediationRecipes } from './src/utils/xssScanner.ts';
 import { executeWordPressScan } from "./src/utils/wpScanner.server.ts";
+import {
+  auditSecurityHeaders,
+  evaluateCrsRules,
+  runLiveOwaspAudit,
+  sanitizeHttpMethod,
+  sanitizeParanoiaLevel,
+  validateScanTargetUrl,
+} from "./src/utils/vulnScannerService.server.ts";
 import { generateRemediationGuide } from "./src/utils/remediationService.server.ts";
 import { executeOsintQuery, detectOsintType } from "./src/utils/osintService.server.ts";
 import {
@@ -24,6 +32,21 @@ import {
   startEmailSchedulerDaemon,
   updateScheduledEmailJob,
 } from "./src/utils/emailScheduler.server.ts";
+import {
+  acknowledgeAllRegressionAlerts,
+  acknowledgeRegressionAlert,
+  createScheduledVulnJob,
+  deleteScheduledVulnJob,
+  deleteScheduledVulnRun,
+  dispatchWebhookNotification,
+  executeScheduledVulnJob,
+  getScheduledVulnRunDetail,
+  getVulnSchedulerSnapshot,
+  promoteRunAsBaseline,
+  startVulnSchedulerDaemon,
+  updateScheduledVulnJob,
+  validateAndPreviewCron,
+} from "./src/utils/vulnScheduler.server.ts";
 import {
   recordSmtpSimulationRun,
   updateRunAwarenessOutcomes,
@@ -9403,11 +9426,16 @@ Sent automatically by NetSec Port Monitoring Engine.
         trafficPattern: body.trafficPattern,
         durationSec: body.durationSec,
         targetMsgPerSec: body.targetMsgPerSec,
+        targetConnPerSec: body.targetConnPerSec,
         outboundConcurrency: body.outboundConcurrency,
+        minConcurrency: body.minConcurrency,
+        maxConcurrency: body.maxConcurrency,
         msgsPerConnection: body.msgsPerConnection,
         enableStarttls: body.enableStarttls,
+        enableTlsSessionResumption: body.enableTlsSessionResumption,
         enablePipelining: body.enablePipelining,
         retryDeferredQueue: body.retryDeferredQueue,
+        packetLossPct: body.packetLossPct,
       });
       res.json({ ok: true, run, overview: getThroughputOverview() });
     } catch (err: any) {
@@ -9424,6 +9452,8 @@ Sent automatically by NetSec Port Monitoring Engine.
         security: body.security,
         probeDepth: body.probeDepth,
         concurrency: body.concurrency,
+        minConcurrency: body.minConcurrency,
+        maxConcurrency: body.maxConcurrency,
         totalConnections: body.totalConnections,
         messagesPerConnection: body.messagesPerConnection,
         rampUpMs: body.rampUpMs,
@@ -12375,39 +12405,49 @@ Sent automatically by NetSec Port Monitoring Engine.
   // Active Vulnerability Scanner Probe Endpoint
   app.post("/api/vuln-scanner/probe", async (req, res) => {
     try {
-      const { targetUrl, method = "GET", paramName = "cmd", payload = "", headers = {}, timeoutMs = 5000, sensitivity = "balanced" } = req.body;
+      const {
+        targetUrl,
+        method: rawMethod = "GET",
+        paramName = "cmd",
+        payload = "",
+        headers = {},
+        timeoutMs = 5000,
+        sensitivity = "balanced",
+        contentType = "query",
+        paranoiaLevel: rawPl = 2,
+      } = req.body || {};
 
-      if (!targetUrl || typeof targetUrl !== "string") {
-        return res.status(400).json({ error: "A valid target URL is required." });
+      const validated = validateScanTargetUrl(String(targetUrl || ""));
+      if (!validated.ok || !validated.url) {
+        return res.status(400).json({ error: validated.error || "Invalid target URL." });
       }
 
-      // Check scheme
-      let parsedUrl: URL;
-      try {
-        parsedUrl = new URL(targetUrl);
-        if (!["http:", "https:"].includes(parsedUrl.protocol)) {
-          return res.status(400).json({ error: "Only HTTP and HTTPS target URLs are permitted." });
-        }
-      } catch {
-        return res.status(400).json({ error: "Malformed URL syntax." });
-      }
+      const method = sanitizeHttpMethod(rawMethod);
+      const paranoiaLevel = sanitizeParanoiaLevel(rawPl);
+      const safeParamName = String(paramName || "cmd").replace(/[^a-zA-Z0-9_.-]/g, "").slice(0, 64) || "cmd";
+      const safePayload = String(payload ?? "").slice(0, 2000);
+      const safePlacement = ["query", "form", "json", "header"].includes(String(contentType))
+        ? String(contentType)
+        : "query";
 
       const startTime = Date.now();
       const cleanHeaders: Record<string, string> = {};
       if (typeof headers === "object" && headers !== null) {
         for (const [k, v] of Object.entries(headers)) {
           if (typeof v === "string" && k.length < 100 && v.length < 1000) {
-            cleanHeaders[k] = v;
+            const safeKey = k.replace(/[\r\n:]/g, "").trim();
+            const safeVal = v.replace(/[\r\n]/g, "").trim();
+            if (safeKey) cleanHeaders[safeKey] = safeVal;
           }
         }
       }
 
-      // Default User-Agent if none provided
       if (!cleanHeaders["User-Agent"] && !cleanHeaders["user-agent"]) {
-        cleanHeaders["User-Agent"] = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) NetSec-WafScanner/2.4";
+        cleanHeaders["User-Agent"] = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) NetSec-WafScanner/3.0";
       }
 
       const safeTimeout = Math.min(Math.max(Number(timeoutMs) || 5000, 1000), 10000);
+      const bodyMethods = new Set(["POST", "PUT", "PATCH"]);
 
       let responseStatus = 0;
       let responseHeaders: Record<string, string> = {};
@@ -12418,26 +12458,31 @@ Sent automatically by NetSec Port Monitoring Engine.
       let matchedSignature = "";
 
       try {
-        let resp;
-        if (method.toUpperCase() === "POST") {
-          resp = await axios.post(targetUrl, { [paramName]: payload }, {
-            headers: {
-              "Content-Type": "application/x-www-form-urlencoded",
-              ...cleanHeaders,
-            },
-            timeout: safeTimeout,
-            validateStatus: () => true, // capture all status codes without throwing
-          });
-        } else {
-          // GET request: append param
-          const urlObj = new URL(targetUrl);
-          urlObj.searchParams.set(paramName, payload);
-          resp = await axios.get(urlObj.toString(), {
-            headers: cleanHeaders,
-            timeout: safeTimeout,
-            validateStatus: () => true,
-          });
+        const urlObj = new URL(validated.url.toString());
+        const requestHeaders: Record<string, string> = { ...cleanHeaders };
+        let requestData: unknown = undefined;
+
+        if (safePlacement === "header") {
+          requestHeaders[`X-Probe-${safeParamName}`] = safePayload.replace(/[\r\n]/g, "");
+        } else if (bodyMethods.has(method) && safePlacement === "json") {
+          requestHeaders["Content-Type"] = "application/json";
+          requestData = { [safeParamName]: safePayload };
+        } else if (bodyMethods.has(method) && safePlacement === "form") {
+          requestHeaders["Content-Type"] = "application/x-www-form-urlencoded";
+          requestData = new URLSearchParams({ [safeParamName]: safePayload }).toString();
+        } else if (method !== "TRACE" && method !== "OPTIONS" && method !== "HEAD") {
+          urlObj.searchParams.set(safeParamName, safePayload);
         }
+
+        const resp = await axios.request({
+          url: urlObj.toString(),
+          method,
+          headers: requestHeaders,
+          data: requestData,
+          timeout: safeTimeout,
+          maxRedirects: 2,
+          validateStatus: () => true,
+        });
 
         responseStatus = resp.status;
         for (const [k, v] of Object.entries(resp.headers)) {
@@ -12450,70 +12495,84 @@ Sent automatically by NetSec Port Monitoring Engine.
         const durationMs = Date.now() - startTime;
         return res.json({
           success: false,
-          targetUrl,
+          targetUrl: validated.url.toString(),
           method,
-          paramName,
+          paramName: safeParamName,
+          contentType: safePlacement,
+          paranoiaLevel,
+          sentHeaders: cleanHeaders,
           status: 0,
           durationMs,
+          cvssScore: 0,
+          owaspCode: "N/A",
           error: reqErr.code || reqErr.message || "Connection refused or timed out",
           executionDetected: false,
           wafBlocked: false,
           verdict: "CONNECTION_ERROR",
           summary: `Connection failed: ${reqErr.message}`,
+          timestamp: new Date().toISOString(),
           sensitivity,
-          testsExecuted: sensitivity === 'comprehensive' ? 36 : sensitivity === 'fast' ? 6 : 18,
-          inspectionDepth: sensitivity === 'comprehensive' ? 'Deep' : sensitivity === 'fast' ? 'Surface' : 'Intermediate',
+          testsExecuted: sensitivity === "comprehensive" ? 36 : sensitivity === "fast" ? 6 : 18,
+          inspectionDepth: sensitivity === "comprehensive" ? "Deep" : sensitivity === "fast" ? "Surface" : "Intermediate",
         });
       }
 
       const durationMs = Date.now() - startTime;
 
-      // Base signatures (evaluated across all sensitivity modes)
       const baseExecSignatures = [
-        { regex: /uid=\d+\([a-zA-Z0-9_-]+\)\s+gid=\d+\([a-zA-Z0-9_-]+\)/i, label: "POSIX id / whoami user output (uid=/gid=)" },
-        { regex: /www-data|root:x:0:0:|nt authority\\system/i, label: "System Service Account / Group ID signature" },
-        { regex: /WAF_CANARY|CANARY_VERIFIED/i, label: "Non-destructive diagnostic canary verification string" },
-        { regex: /\b9359\b/, label: "Mathematical evaluation canary (1337 * 7 = 9359)" },
-        { regex: /PHP Version \d+\.\d+|Linux [a-zA-Z0-9._-]+ #\d+/i, label: "PHP / Kernel system banner signature" }
+        { regex: /uid=\d+\([a-zA-Z0-9_-]+\)\s+gid=\d+\([a-zA-Z0-9_-]+\)/i, label: "POSIX id / whoami user output (uid=/gid=)", owasp: "A03:2021", cvss: 9.8 },
+        { regex: /www-data|root:x:0:0:|nt authority\\system/i, label: "System Service Account / Group ID signature", owasp: "A03:2021", cvss: 9.1 },
+        { regex: /WAF_CANARY|CANARY_VERIFIED|NETSEC_XSS_REFLECT_VERIFY/i, label: "Non-destructive diagnostic canary verification string", owasp: "A03:2021", cvss: 8.6 },
+        { regex: /\b9359\b/, label: "Mathematical evaluation canary (1337 * 7 = 9359)", owasp: "A03:2021", cvss: 9.4 },
+        { regex: /PHP Version \d+\.\d+|Linux [a-zA-Z0-9._-]+ #\d+/i, label: "PHP / Kernel system banner signature", owasp: "A05:2021", cvss: 5.3 },
       ];
 
-      // Balanced Extra: OWASP Top 10 heuristics, SQLi syntax errors, file inclusions
       const balancedExtraSignatures = [
-        { regex: /(?:SQL syntax.*MySQL|ORA-\d{5}|PostgreSQL.*ERROR|sqlite3\.OperationalError)/i, label: "Database syntax error / SQL injection disclosure" },
-        { regex: /(?:Fatal error:|Parse error:|Warning: include|Warning: require)/i, label: "PHP Runtime Exception / File Inclusion error disclosure" },
-        { regex: /(?:etc\/passwd|win\.ini|boot\.ini)/i, label: "Path traversal / local file disclosure signature" }
+        { regex: /(?:SQL syntax.*MySQL|ORA-\d{5}|PostgreSQL.*ERROR|sqlite3\.OperationalError)/i, label: "Database syntax error / SQL injection disclosure", owasp: "A03:2021", cvss: 8.2 },
+        { regex: /(?:Fatal error:|Parse error:|Warning: include|Warning: require)/i, label: "PHP Runtime Exception / File Inclusion error disclosure", owasp: "A05:2021", cvss: 6.5 },
+        { regex: /(?:etc\/passwd|win\.ini|boot\.ini)/i, label: "Path traversal / local file disclosure signature", owasp: "A01:2021", cvss: 7.5 },
       ];
 
-      // Comprehensive Extra: Recursive sub-resource disclosures, stack traces, polyglots, environment secrets
       const comprehensiveExtraSignatures = [
-        { regex: /(?:Traceback \(most recent call last\)|Exception in thread|NullPointerException|\tat [a-zA-Z0-9_$.]+\([a-zA-Z0-9_$.]+:\d+\))/i, label: "Stack trace & execution internals disclosure" },
-        { regex: /(?:DB_PASSWORD|AWS_SECRET|JWT_SECRET|SECRET_KEY|DATABASE_URL)\s*[:=]/i, label: "Environment credential / Secret key leakage" },
-        { regex: /(?:<script>alert\(|WAF_BYPASS_CONFIRMED)/i, label: "Polyglot XSS / WAF filter evasion token" },
-        { regex: /(?:phpinfo\(\)|Server at [a-zA-Z0-9.-]+ Port \d+)/i, label: "Server information disclosure / Detailed banner" }
+        { regex: /(?:Traceback \(most recent call last\)|Exception in thread|NullPointerException|\tat [a-zA-Z0-9_$.]+\([a-zA-Z0-9_$.]+:\d+\))/i, label: "Stack trace & execution internals disclosure", owasp: "A05:2021", cvss: 5.8 },
+        { regex: /(?:DB_PASSWORD|AWS_SECRET|JWT_SECRET|SECRET_KEY|DATABASE_URL)\s*[:=]/i, label: "Environment credential / Secret key leakage", owasp: "A02:2021", cvss: 9.1 },
+        { regex: /(?:<script>alert\(|WAF_BYPASS_CONFIRMED)/i, label: "Polyglot XSS / WAF filter evasion token", owasp: "A03:2021", cvss: 7.2 },
+        { regex: /(?:phpinfo\(\)|Server at [a-zA-Z0-9.-]+ Port \d+)/i, label: "Server information disclosure / Detailed banner", owasp: "A05:2021", cvss: 5.0 },
       ];
 
       const execSignatures = [...baseExecSignatures];
-      if (sensitivity === 'balanced' || sensitivity === 'comprehensive') {
+      if (sensitivity === "balanced" || sensitivity === "comprehensive") {
         execSignatures.push(...balancedExtraSignatures);
       }
-      if (sensitivity === 'comprehensive') {
+      if (sensitivity === "comprehensive") {
         execSignatures.push(...comprehensiveExtraSignatures);
       }
+
+      let matchedOwasp = "A05:2021";
+      let deterministicCvss = 0.0;
 
       for (const sig of execSignatures) {
         if (sig.regex.test(responseBody)) {
           executionDetected = true;
           matchedSignature = sig.label;
+          matchedOwasp = sig.owasp;
+          deterministicCvss = sig.cvss;
           break;
         }
       }
 
-      // Response Analysis: Check for WAF blocking signatures
+      if (method === "TRACE" && responseStatus === 200 && responseBody.length > 0 && !executionDetected) {
+        executionDetected = true;
+        matchedSignature = "HTTP TRACE method echoed request content (XST exposure)";
+        matchedOwasp = "A05:2021";
+        deterministicCvss = 5.3;
+      }
+
       if ([403, 406, 429, 503].includes(responseStatus)) {
         wafBlocked = true;
       }
       const wafSignatures = [
-        { regex: /waf-rule|blocked by gateway|mod_security|owasp|cloudflare|access denied|request rejected/i, label: "Gateway / Cloud WAF block page" }
+        { regex: /waf-rule|blocked by gateway|mod_security|owasp|cloudflare|access denied|request rejected/i, label: "Gateway / Cloud WAF block page" },
       ];
       for (const wSig of wafSignatures) {
         if (wSig.regex.test(responseBody)) {
@@ -12523,21 +12582,43 @@ Sent automatically by NetSec Port Monitoring Engine.
         }
       }
 
+      const headerAudit = auditSecurityHeaders(responseHeaders);
+      const crsEvaluation = evaluateCrsRules({
+        paranoiaLevel,
+        method,
+        payload: safePayload,
+        headers: cleanHeaders,
+        responseBody,
+      });
+
+      if (!triggeredRule && crsEvaluation.matchedRules.length > 0) {
+        triggeredRule = `${crsEvaluation.matchedRules[0].ruleId}: ${crsEvaluation.matchedRules[0].family}`;
+      }
+
       let verdict = "BENIGN_RESPONSE";
       if (executionDetected) {
         verdict = "EXECUTION_CONFIRMED";
       } else if (wafBlocked) {
         verdict = "BLOCKED_BY_WAF";
+        deterministicCvss = Math.max(deterministicCvss, 0.0);
+      } else if (headerAudit.grade === "F" || headerAudit.corsIssue) {
+        matchedOwasp = headerAudit.corsIssue ? "A01:2021" : "A05:2021";
+        deterministicCvss = headerAudit.corsIssue ? 7.5 : 3.7;
+      } else if (headerAudit.grade === "D") {
+        matchedOwasp = "A05:2021";
+        deterministicCvss = 2.6;
       }
 
-      const testsExecuted = sensitivity === 'comprehensive' ? 36 : sensitivity === 'fast' ? 6 : 18;
-      const inspectionDepth = sensitivity === 'comprehensive' ? 'Deep' : sensitivity === 'fast' ? 'Surface' : 'Intermediate';
+      const testsExecuted = sensitivity === "comprehensive" ? 36 : sensitivity === "fast" ? 6 : 18;
+      const inspectionDepth = sensitivity === "comprehensive" ? "Deep" : sensitivity === "fast" ? "Surface" : "Intermediate";
 
       res.json({
         success: true,
-        targetUrl,
+        targetUrl: validated.url.toString(),
         method,
-        paramName,
+        paramName: safeParamName,
+        contentType: safePlacement,
+        paranoiaLevel,
         sentHeaders: cleanHeaders,
         status: responseStatus,
         durationMs,
@@ -12548,6 +12629,10 @@ Sent automatically by NetSec Port Monitoring Engine.
         matchedSignature,
         triggeredRule,
         verdict,
+        cvssScore: deterministicCvss,
+        owaspCode: matchedOwasp,
+        headerAudit,
+        crsEvaluation,
         timestamp: new Date().toISOString(),
         sensitivity,
         testsExecuted,
@@ -12556,6 +12641,179 @@ Sent automatically by NetSec Port Monitoring Engine.
     } catch (err: any) {
       console.error("Vulnerability probe error:", err);
       res.status(500).json({ error: "Failed to execute vulnerability probe" });
+    }
+  });
+
+  // Live Passive OWASP Top 10 Audit Endpoint
+  app.post("/api/vuln-scanner/owasp-audit", async (req, res) => {
+    try {
+      const { targetUrl } = req.body || {};
+      const result = await runLiveOwaspAudit(String(targetUrl || ""));
+      if (!result.ok) {
+        return res.status(400).json(result);
+      }
+      res.json(result);
+    } catch (err: any) {
+      console.error("OWASP audit error:", err);
+      res.status(500).json({ ok: false, error: "Failed to execute OWASP audit." });
+    }
+  });
+
+  // Automated Vulnerability & WAF Sensitivity Scheduler Endpoints
+  app.get("/api/vuln-scanner/schedules", (req, res) => {
+    try {
+      const runLimit = Number(req.query.runLimit) || 80;
+      const alertLimit = Number(req.query.alertLimit) || 50;
+      const snapshot = getVulnSchedulerSnapshot(runLimit, alertLimit);
+      return res.json(snapshot);
+    } catch (err: any) {
+      console.error("Failed to load vulnerability scheduler snapshot:", err?.message || err);
+      return res.status(500).json({ error: err?.message || "Failed to load scheduled scans." });
+    }
+  });
+
+  app.post("/api/vuln-scanner/schedules/validate-cron", (req, res) => {
+    try {
+      const { expression } = req.body || {};
+      const result = validateAndPreviewCron(String(expression || ""), 3);
+      return res.json(result);
+    } catch (err: any) {
+      return res.status(400).json({ valid: false, error: err?.message || "Invalid cron expression." });
+    }
+  });
+
+  app.post("/api/vuln-scanner/schedules/test-webhook", async (req, res) => {
+    try {
+      const {
+        webhookUrl,
+        webhookFormat = "json",
+        jobName = "Vulnerability Schedule",
+        targetUrl = "https://example.com",
+      } = req.body || {};
+      const format = ["json", "slack", "discord"].includes(String(webhookFormat))
+        ? (String(webhookFormat) as "json" | "slack" | "discord")
+        : "json";
+      const delivery = await dispatchWebhookNotification(String(webhookUrl || ""), format, {
+        event: "test_notification",
+        jobName: String(jobName || "Vulnerability Schedule").slice(0, 96),
+        targetUrl: String(targetUrl || "https://example.com").slice(0, 240),
+        severity: "Medium",
+        title: "Test Alert from Vulnerability Scanner Scheduler",
+        summary: "Webhook connectivity and payload formatting verified successfully.",
+        complianceScore: 92,
+        wafBlockRate: 100,
+        headerGrade: "A",
+        metricChanges: ["Test notification — no actual security regression occurred."],
+        timestamp: new Date().toISOString(),
+      });
+      return res.status(delivery.ok ? 200 : 400).json(delivery);
+    } catch (err: any) {
+      return res.status(500).json({ ok: false, message: err?.message || "Failed to send test webhook." });
+    }
+  });
+
+  app.post("/api/vuln-scanner/schedules", async (req, res) => {
+    try {
+      const result = await createScheduledVulnJob(req.body || {});
+      return res.status(201).json(result);
+    } catch (err: any) {
+      return res.status(400).json({ error: err?.message || "Failed to create scheduled scan." });
+    }
+  });
+
+  app.patch("/api/vuln-scanner/schedules/:id", (req, res) => {
+    try {
+      const updated = updateScheduledVulnJob(req.params.id, req.body || {});
+      if (!updated) {
+        return res.status(404).json({ error: "Scheduled scan not found." });
+      }
+      return res.json({ job: updated });
+    } catch (err: any) {
+      return res.status(400).json({ error: err?.message || "Failed to update scheduled scan." });
+    }
+  });
+
+  app.delete("/api/vuln-scanner/schedules/:id", (req, res) => {
+    try {
+      const deleted = deleteScheduledVulnJob(req.params.id);
+      if (!deleted) {
+        return res.status(404).json({ error: "Scheduled scan not found." });
+      }
+      return res.json({ deleted: true });
+    } catch (err: any) {
+      return res.status(500).json({ error: err?.message || "Failed to delete scheduled scan." });
+    }
+  });
+
+  app.post("/api/vuln-scanner/schedules/:id/run", async (req, res) => {
+    try {
+      const run = await executeScheduledVulnJob(req.params.id, "manual");
+      if (!run) {
+        return res.status(404).json({ error: "Scheduled scan not found." });
+      }
+      return res.json({ run });
+    } catch (err: any) {
+      const status = err?.message?.includes("already running") ? 409 : 500;
+      return res.status(status).json({ error: err?.message || "Failed to execute scheduled scan." });
+    }
+  });
+
+  app.post("/api/vuln-scanner/schedules/:id/baseline", (req, res) => {
+    try {
+      const { runId } = req.body || {};
+      const job = promoteRunAsBaseline(req.params.id, typeof runId === "string" ? runId : undefined);
+      if (!job) {
+        return res.status(404).json({ error: "Scheduled scan not found." });
+      }
+      return res.json({ job });
+    } catch (err: any) {
+      return res.status(400).json({ error: err?.message || "Failed to update baseline snapshot." });
+    }
+  });
+
+  app.get("/api/vuln-scanner/schedules/runs/:runId", (req, res) => {
+    try {
+      const detail = getScheduledVulnRunDetail(req.params.runId);
+      if (!detail) {
+        return res.status(404).json({ error: "Scheduled run record not found." });
+      }
+      return res.json(detail);
+    } catch (err: any) {
+      return res.status(500).json({ error: err?.message || "Failed to load run details." });
+    }
+  });
+
+  app.delete("/api/vuln-scanner/schedules/runs/:runId", (req, res) => {
+    try {
+      const deleted = deleteScheduledVulnRun(req.params.runId);
+      if (!deleted) {
+        return res.status(404).json({ error: "Scheduled run record not found." });
+      }
+      return res.json({ deleted: true });
+    } catch (err: any) {
+      return res.status(500).json({ error: err?.message || "Failed to delete run record." });
+    }
+  });
+
+  app.post("/api/vuln-scanner/schedules/alerts/:id/ack", (req, res) => {
+    try {
+      const acknowledged = req.body?.acknowledged !== false;
+      const updated = acknowledgeRegressionAlert(req.params.id, acknowledged);
+      if (!updated) {
+        return res.status(404).json({ error: "Regression alert not found." });
+      }
+      return res.json({ ok: true, acknowledged });
+    } catch (err: any) {
+      return res.status(500).json({ error: err?.message || "Failed to update alert state." });
+    }
+  });
+
+  app.post("/api/vuln-scanner/schedules/alerts/ack-all", (_req, res) => {
+    try {
+      const updatedCount = acknowledgeAllRegressionAlerts();
+      return res.json({ ok: true, updatedCount });
+    } catch (err: any) {
+      return res.status(500).json({ error: err?.message || "Failed to acknowledge alerts." });
     }
   });
 
@@ -12946,6 +13204,7 @@ Sent automatically by NetSec Port Monitoring Engine.
   app.listen(PORT, "0.0.0.0", () => {
     console.log(`Server running on http://localhost:${PORT}`);
     startEmailSchedulerDaemon();
+    startVulnSchedulerDaemon();
     startSmtpAutoTestDaemon();
     startDmarcRufFeedDaemon();
     startSyslogCollector()

@@ -31,6 +31,9 @@ import {
   Clock,
   Layers,
   ShieldAlert,
+  Flame,
+  Lock,
+  WifiOff,
 } from 'lucide-react';
 import { clsx } from 'clsx';
 import { useToast } from './Toast';
@@ -44,7 +47,7 @@ import SmtpThroughputHistogramPanel, {
 
 type ThroughputRunMode = 'live_mta' | 'policy_simulator';
 type LiveProbeDepth = 'banner' | 'ehlo_tls' | 'envelope_rset';
-type TrafficPattern = 'steady' | 'ramp_up' | 'spike_burst' | 'wave_blast';
+type TrafficPattern = 'steady' | 'ramp_up' | 'spike_burst' | 'wave_blast' | 'high_volume_stress';
 type SmtpSecurityMode = 'starttls' | 'implicit' | 'none';
 
 interface MtaCapacityProfile {
@@ -74,6 +77,7 @@ interface ThroughputTimelinePoint {
   queueDepth: number;
   avgLatencyMs: number;
   p95LatencyMs: number;
+  tlsLatencyMs?: number;
   utilizationPct: number;
 }
 
@@ -93,6 +97,32 @@ interface LiveConnectionAttempt {
   finishedAt: number;
 }
 
+interface TlsHandshakeImpactSummary {
+  enabled: boolean;
+  mode: 'starttls_simulated' | 'live_measured' | 'plaintext';
+  sessionResumptionEnabled: boolean;
+  avgTlsOverheadMs: number;
+  peakTlsOverheadMs: number;
+  baselineAvgLatencyMs: number;
+  baselineP95LatencyMs: number;
+  latencyDeltaMs: number;
+  latencyDeltaPct: number;
+  highConcurrencyTlsMs: number;
+  lowConcurrencyTlsMs: number;
+  concurrencyAmplificationFactor: number;
+  throughputPenaltyPct: number;
+}
+
+interface PacketLossImpactSummary {
+  packetLossPct: number;
+  tcpEfficiencyPct: number;
+  connectionsDropped: number;
+  messagesLostOrRetried: number;
+  avgRetransmitDelayMs: number;
+  peakRetransmitDelayMs: number;
+  resilienceGrade: 'Resilient' | 'Degraded' | 'Fragile' | 'Severe Loss';
+}
+
 interface ThroughputRunSummary {
   capacityGrade: 'A+' | 'A' | 'B' | 'C' | 'D' | 'F';
   bottleneck: string;
@@ -108,6 +138,8 @@ interface ThroughputRunSummary {
   acceptanceRatePct: number;
   throttleRatePct: number;
   achievedConnPerSec: number;
+  peakConnPerSec?: number;
+  targetConnPerSec?: number;
   achievedMsgPerSec: number;
   sustainableMsgPerSec: number;
   estimatedHourlyCapacity: number;
@@ -118,6 +150,8 @@ interface ThroughputRunSummary {
   peakQueueDepth: number;
   firstThrottleAt: number | null;
   tarpitDetected: boolean;
+  tlsImpact?: TlsHandshakeImpactSummary;
+  packetLossImpact?: PacketLossImpactSummary;
   recommendations: string[];
   configSnippet: string;
 }
@@ -174,6 +208,13 @@ function gradeBadgeClass(grade: ThroughputRunSummary['capacityGrade']): string {
   return 'bg-rose-500/15 text-rose-600 dark:text-rose-300 border-rose-500/30';
 }
 
+function formatCompactNumber(value: number): string {
+  if (Math.abs(value) >= 1_000_000) return `${(value / 1_000_000).toFixed(1)}M`;
+  if (Math.abs(value) >= 10_000) return `${Math.round(value / 1000)}k`;
+  if (Math.abs(value) >= 1_000) return `${(value / 1000).toFixed(1)}k`;
+  return String(value);
+}
+
 // ============================================================================
 // COMPONENT
 // ============================================================================
@@ -196,11 +237,15 @@ export default function SmtpThroughputSimPanel({
   const [trafficPattern, setTrafficPattern] = useState<TrafficPattern>('spike_burst');
   const [durationSec, setDurationSec] = useState<number>(30);
   const [targetMsgPerSec, setTargetMsgPerSec] = useState<number>(8);
-  const [outboundConcurrency, setOutboundConcurrency] = useState<number>(12);
+  const [targetConnPerSec, setTargetConnPerSec] = useState<number>(10000);
+  const [minConcurrency, setMinConcurrency] = useState<number>(1);
+  const [maxConcurrency, setMaxConcurrency] = useState<number>(12);
   const [msgsPerConnection, setMsgsPerConnection] = useState<number>(10);
   const [enableStarttls, setEnableStarttls] = useState<boolean>(true);
+  const [enableTlsSessionResumption, setEnableTlsSessionResumption] = useState<boolean>(false);
   const [enablePipelining, setEnablePipelining] = useState<boolean>(true);
   const [retryDeferredQueue, setRetryDeferredQueue] = useState<boolean>(true);
+  const [packetLossPct, setPacketLossPct] = useState<number>(0);
 
   // Editable MTA Limit Overrides
   const [maxConcurrentSessions, setMaxConcurrentSessions] = useState<number>(20);
@@ -213,7 +258,9 @@ export default function SmtpThroughputSimPanel({
 
   // Live MTA Probe Controls
   const [liveProbeDepth, setLiveProbeDepth] = useState<LiveProbeDepth>('ehlo_tls');
-  const [liveConcurrency, setLiveConcurrency] = useState<number>(4);
+  const [liveEnableTls, setLiveEnableTls] = useState<boolean>(defaultSecurity !== 'none');
+  const [liveMinConcurrency, setLiveMinConcurrency] = useState<number>(1);
+  const [liveMaxConcurrency, setLiveMaxConcurrency] = useState<number>(4);
   const [liveTotalConns, setLiveTotalConns] = useState<number>(12);
   const [liveMsgsPerConn, setLiveMsgsPerConn] = useState<number>(3);
   const [liveRampUpMs, setLiveRampUpMs] = useState<number>(300);
@@ -260,6 +307,39 @@ export default function SmtpThroughputSimPanel({
     else setProfileId(id);
   };
 
+  const applyStressTestPreset = (burstConnPerSec: number, switchProfile = true) => {
+    const clamped = Math.min(10000, Math.max(100, burstConnPerSec));
+    if (switchProfile) {
+      const clusterProfile = overview?.profiles.find((p) => p.id === 'hyperscale_stress_10k');
+      if (clusterProfile) {
+        applyProfileDefaults(clusterProfile);
+      } else {
+        setProfileId('hyperscale_stress_10k');
+        setMaxConcurrentSessions(12000);
+        setMaxConnPerMin(540000);
+        setMaxMsgPerMin(900000);
+        setMaxMsgsPerConn(2);
+        setBaseLatencyMs(14);
+        setTlsOverheadMs(22);
+        setTarpitPenaltyMs(320);
+      }
+    }
+    setTrafficPattern('high_volume_stress');
+    setTargetConnPerSec(clamped);
+    setTargetMsgPerSec(Math.min(50000, clamped * 2));
+    setMinConcurrency(Math.max(1, Math.round(clamped * 0.1)));
+    setMaxConcurrency(clamped);
+    setMsgsPerConnection(2);
+    setDurationSec(20);
+    setEnableStarttls(true);
+    setEnablePipelining(true);
+    setRetryDeferredQueue(true);
+    showToast(
+      `Loaded ${clamped.toLocaleString()} conn/s high-volume stress preset. Click "Run MTA Capacity Simulation" to model burst saturation.`,
+      'info'
+    );
+  };
+
   const handleRunSimulation = async () => {
     setRunning(true);
     try {
@@ -280,11 +360,16 @@ export default function SmtpThroughputSimPanel({
           trafficPattern,
           durationSec,
           targetMsgPerSec,
-          outboundConcurrency,
+          targetConnPerSec: trafficPattern === 'high_volume_stress' ? targetConnPerSec : undefined,
+          outboundConcurrency: maxConcurrency,
+          minConcurrency,
+          maxConcurrency,
           msgsPerConnection,
           enableStarttls,
+          enableTlsSessionResumption,
           enablePipelining,
           retryDeferredQueue,
+          packetLossPct,
         }),
       });
       const data = await res.json();
@@ -309,15 +394,22 @@ export default function SmtpThroughputSimPanel({
     }
     setRunning(true);
     try {
+      const effectiveLiveSecurity: SmtpSecurityMode = !liveEnableTls
+        ? 'none'
+        : defaultSecurity === 'none'
+        ? 'starttls'
+        : defaultSecurity;
       const res = await fetch('/api/smtp/throughput/live-test', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           host: defaultHost.trim(),
           port: defaultPort,
-          security: defaultSecurity,
+          security: effectiveLiveSecurity,
           probeDepth: liveProbeDepth,
-          concurrency: liveConcurrency,
+          concurrency: liveMaxConcurrency,
+          minConcurrency: liveMinConcurrency,
+          maxConcurrency: liveMaxConcurrency,
           totalConnections: liveTotalConns,
           messagesPerConnection: liveMsgsPerConn,
           rampUpMs: liveRampUpMs,
@@ -503,6 +595,45 @@ export default function SmtpThroughputSimPanel({
         {/* Mode-Specific Controls */}
         {mode === 'policy_simulator' ? (
           <div className="mt-4 pt-4 border-t border-slate-200/80 dark:border-slate-800 space-y-4 text-xs">
+            {/* Stress-Test Preset Bar (up to 10,000 connections/sec) */}
+            <div className="flex flex-wrap items-center justify-between gap-2.5 p-2.5 ui-radius-md bg-rose-500/5 dark:bg-rose-500/10 border border-rose-500/20">
+              <div className="flex items-center gap-2 min-w-0">
+                <span className="inline-flex items-center justify-center w-6 h-6 ui-radius-sm bg-rose-500/15 text-rose-600 dark:text-rose-400 shrink-0">
+                  <Flame size={13} />
+                </span>
+                <div className="min-w-0">
+                  <div className="text-[11px] font-semibold text-slate-900 dark:text-slate-100">
+                    High-Volume Burst Stress-Test Presets
+                  </div>
+                  <div className="text-[10px] text-slate-500 dark:text-slate-400">
+                    One-click hyperscale envelope modeling up to 10,000 connections/sec with tight token-bucket burst limits
+                  </div>
+                </div>
+              </div>
+              <div className="flex flex-wrap items-center gap-1.5">
+                {[1000, 5000, 10000].map((rate) => {
+                  const isActive =
+                    trafficPattern === 'high_volume_stress' && targetConnPerSec === rate;
+                  return (
+                    <button
+                      key={rate}
+                      type="button"
+                      data-testid={`stress-preset-${rate}`}
+                      onClick={() => applyStressTestPreset(rate, true)}
+                      className={clsx(
+                        'px-2.5 py-1 ui-radius-sm text-[11px] font-mono font-semibold border transition-colors whitespace-nowrap',
+                        isActive
+                          ? 'bg-rose-600 text-white border-rose-600'
+                          : 'bg-white dark:bg-slate-900 text-rose-700 dark:text-rose-300 border-rose-500/30 hover:bg-rose-500/10'
+                      )}
+                    >
+                      {rate === 10000 ? '10k conn/s Max Stress' : `${rate / 1000}k conn/s Burst`}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+
             <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-3">
               <div>
                 <label className="block text-[11px] text-slate-500 mb-1">Target Outbound MTA Profile</label>
@@ -522,27 +653,57 @@ export default function SmtpThroughputSimPanel({
               <div>
                 <label className="block text-[11px] text-slate-500 mb-1">Outbound Traffic Pattern</label>
                 <select
+                  data-testid="throughput-pattern-select"
                   value={trafficPattern}
-                  onChange={(e) => setTrafficPattern(e.target.value as TrafficPattern)}
+                  onChange={(e) => {
+                    const next = e.target.value as TrafficPattern;
+                    setTrafficPattern(next);
+                    if (next === 'high_volume_stress' && maxConcurrency < 100) {
+                      setMinConcurrency(Math.max(1, Math.round(targetConnPerSec * 0.1)));
+                      setMaxConcurrency(targetConnPerSec);
+                    }
+                  }}
                   className="w-full px-2.5 py-1.5 ui-radius-sm bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-slate-900 dark:text-slate-100"
                 >
                   <option value="steady">Steady Sustained Load</option>
                   <option value="ramp_up">Linear Ramp-Up Stress</option>
                   <option value="spike_burst">2.6x Spike Burst Campaign</option>
                   <option value="wave_blast">Periodic Wave / Newsletter Blast</option>
+                  <option value="high_volume_stress">High-Volume Burst Stress (up to 10k conn/s)</option>
                 </select>
               </div>
-              <div>
-                <label className="block text-[11px] text-slate-500 mb-1">Target Demand (msg / sec)</label>
-                <input
-                  type="number"
-                  min={1}
-                  max={2000}
-                  value={targetMsgPerSec}
-                  onChange={(e) => setTargetMsgPerSec(Number(e.target.value))}
-                  className="w-full px-2.5 py-1.5 ui-radius-sm font-mono bg-transparent border border-slate-200 dark:border-slate-700"
-                />
-              </div>
+              {trafficPattern === 'high_volume_stress' ? (
+                <div>
+                  <label className="block text-[11px] text-rose-600 dark:text-rose-400 font-medium mb-1">
+                    Peak Burst Rate (conn / sec, max 10,000)
+                  </label>
+                  <input
+                    type="number"
+                    data-testid="throughput-target-conn-input"
+                    min={10}
+                    max={10000}
+                    step={250}
+                    value={targetConnPerSec}
+                    onChange={(e) => {
+                      const v = Math.min(10000, Math.max(10, Number(e.target.value) || 10));
+                      setTargetConnPerSec(v);
+                    }}
+                    className="w-full px-2.5 py-1.5 ui-radius-sm font-mono bg-transparent border border-rose-500/40 focus:border-rose-500 focus:outline-none"
+                  />
+                </div>
+              ) : (
+                <div>
+                  <label className="block text-[11px] text-slate-500 mb-1">Target Demand (msg / sec)</label>
+                  <input
+                    type="number"
+                    min={1}
+                    max={50000}
+                    value={targetMsgPerSec}
+                    onChange={(e) => setTargetMsgPerSec(Number(e.target.value))}
+                    className="w-full px-2.5 py-1.5 ui-radius-sm font-mono bg-transparent border border-slate-200 dark:border-slate-700"
+                  />
+                </div>
+              )}
               <div>
                 <label className="block text-[11px] text-slate-500 mb-1">Simulation Window (seconds)</label>
                 <input
@@ -557,15 +718,45 @@ export default function SmtpThroughputSimPanel({
             </div>
 
             {/* Client Pooling + MTA Ceiling Controls */}
-            <div className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-8 gap-2.5 p-3 ui-radius-md bg-slate-50/70 dark:bg-slate-900/50 border border-slate-200/70 dark:border-slate-800">
+            <div className="p-3 ui-radius-md bg-slate-50/70 dark:bg-slate-900/50 border border-slate-200/70 dark:border-slate-800 space-y-2.5">
+              <div className="flex flex-wrap items-center justify-between gap-2 text-[10px]">
+                <span className="font-semibold uppercase tracking-wider text-slate-500">
+                  Connection Concurrency Range &amp; MTA Policy Limits
+                </span>
+                <span className="font-mono text-sky-600 dark:text-sky-400">
+                  Active range: {minConcurrency.toLocaleString()}–{maxConcurrency.toLocaleString()} concurrent connections
+                </span>
+              </div>
+              <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-9 gap-2.5">
               <div>
-                <label className="block text-[10px] text-slate-500 mb-1">Client Concurrency</label>
+                <label className="block text-[10px] text-slate-500 mb-1">Min Concurrency</label>
                 <input
                   type="number"
+                  data-testid="throughput-min-concurrency"
                   min={1}
-                  max={200}
-                  value={outboundConcurrency}
-                  onChange={(e) => setOutboundConcurrency(Number(e.target.value))}
+                  max={maxConcurrency}
+                  value={minConcurrency}
+                  onChange={(e) => {
+                    const v = Math.min(15000, Math.max(1, Math.round(Number(e.target.value) || 1)));
+                    setMinConcurrency(v);
+                    if (v > maxConcurrency) setMaxConcurrency(v);
+                  }}
+                  className="w-full px-2 py-1 ui-radius-sm font-mono bg-white dark:bg-slate-950 border border-slate-200 dark:border-slate-700"
+                />
+              </div>
+              <div>
+                <label className="block text-[10px] text-slate-500 mb-1">Max Concurrency</label>
+                <input
+                  type="number"
+                  data-testid="throughput-max-concurrency"
+                  min={minConcurrency}
+                  max={15000}
+                  value={maxConcurrency}
+                  onChange={(e) => {
+                    const v = Math.min(15000, Math.max(1, Math.round(Number(e.target.value) || 1)));
+                    setMaxConcurrency(v);
+                    if (v < minConcurrency) setMinConcurrency(v);
+                  }}
                   className="w-full px-2 py-1 ui-radius-sm font-mono bg-white dark:bg-slate-950 border border-slate-200 dark:border-slate-700"
                 />
               </div>
@@ -585,7 +776,7 @@ export default function SmtpThroughputSimPanel({
                 <input
                   type="number"
                   min={1}
-                  max={500}
+                  max={25000}
                   value={maxConcurrentSessions}
                   onChange={(e) => setMaxConcurrentSessions(Number(e.target.value))}
                   className="w-full px-2 py-1 ui-radius-sm font-mono bg-white dark:bg-slate-950 border border-slate-200 dark:border-slate-700"
@@ -596,7 +787,7 @@ export default function SmtpThroughputSimPanel({
                 <input
                   type="number"
                   min={1}
-                  max={10000}
+                  max={720000}
                   value={maxConnPerMin}
                   onChange={(e) => setMaxConnPerMin(Number(e.target.value))}
                   className="w-full px-2 py-1 ui-radius-sm font-mono bg-white dark:bg-slate-950 border border-slate-200 dark:border-slate-700"
@@ -607,7 +798,7 @@ export default function SmtpThroughputSimPanel({
                 <input
                   type="number"
                   min={1}
-                  max={50000}
+                  max={3000000}
                   value={maxMsgPerMin}
                   onChange={(e) => setMaxMsgPerMin(Number(e.target.value))}
                   className="w-full px-2 py-1 ui-radius-sm font-mono bg-white dark:bg-slate-950 border border-slate-200 dark:border-slate-700"
@@ -646,6 +837,78 @@ export default function SmtpThroughputSimPanel({
                   className="w-full px-2 py-1 ui-radius-sm font-mono bg-white dark:bg-slate-950 border border-slate-200 dark:border-slate-700"
                 />
               </div>
+              </div>
+            </div>
+
+            {/* Degraded Network Packet Loss Slider */}
+            <div className="p-3 ui-radius-md bg-slate-50/70 dark:bg-slate-900/50 border border-slate-200/70 dark:border-slate-800 space-y-2">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-2">
+                  <WifiOff
+                    size={13}
+                    className={
+                      packetLossPct === 0
+                        ? 'text-emerald-500'
+                        : packetLossPct <= 5
+                        ? 'text-amber-500'
+                        : 'text-rose-500'
+                    }
+                  />
+                  <span className="text-[11px] font-semibold text-slate-800 dark:text-slate-100">
+                    Simulated Network Packet Loss
+                  </span>
+                  <span
+                    data-testid="packet-loss-value"
+                    className={clsx(
+                      'px-2 py-0.5 ui-radius-sm font-mono text-[11px] font-bold border',
+                      packetLossPct === 0
+                        ? 'bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 border-emerald-500/25'
+                        : packetLossPct <= 2
+                        ? 'bg-sky-500/10 text-sky-700 dark:text-sky-300 border-sky-500/25'
+                        : packetLossPct <= 10
+                        ? 'bg-amber-500/10 text-amber-700 dark:text-amber-300 border-amber-500/25'
+                        : 'bg-rose-500/10 text-rose-700 dark:text-rose-300 border-rose-500/25'
+                    )}
+                  >
+                    {packetLossPct.toFixed(1)}%
+                  </span>
+                </div>
+                <div className="flex flex-wrap items-center gap-1">
+                  {[0, 1, 5, 15, 30, 50].map((val) => (
+                    <button
+                      key={val}
+                      type="button"
+                      data-testid={`packet-loss-preset-${val}`}
+                      onClick={() => setPacketLossPct(val)}
+                      className={clsx(
+                        'px-2 py-0.5 ui-radius-sm font-mono text-[10px] border transition-colors',
+                        packetLossPct === val
+                          ? 'ui-accent-solid font-semibold'
+                          : 'bg-white dark:bg-slate-950 text-slate-600 dark:text-slate-400 border-slate-200 dark:border-slate-700 hover:border-slate-400'
+                      )}
+                    >
+                      {val}%
+                    </button>
+                  ))}
+                </div>
+              </div>
+              <input
+                type="range"
+                data-testid="throughput-packet-loss-slider"
+                min={0}
+                max={50}
+                step={0.5}
+                value={packetLossPct}
+                onChange={(e) => setPacketLossPct(Number(e.target.value))}
+                className="w-full h-1.5 rounded-lg appearance-none cursor-pointer bg-slate-200 dark:bg-slate-700 accent-amber-500"
+              />
+              <div className="flex items-center justify-between text-[10px] text-slate-500 font-mono">
+                <span>0% Clean Link</span>
+                <span>1–5% WAN Jitter</span>
+                <span>15% Degraded</span>
+                <span>30% Severe</span>
+                <span>50% Extreme</span>
+              </div>
             </div>
 
             <div className="flex flex-wrap items-center justify-between gap-3">
@@ -653,11 +916,29 @@ export default function SmtpThroughputSimPanel({
                 <label className="inline-flex items-center gap-1.5 cursor-pointer text-slate-700 dark:text-slate-300">
                   <input
                     type="checkbox"
+                    data-testid="throughput-tls-toggle"
                     checked={enableStarttls}
                     onChange={(e) => setEnableStarttls(e.target.checked)}
                     className="rounded border-slate-300"
                   />
-                  <span>STARTTLS Handshake</span>
+                  <Lock size={12} className={enableStarttls ? 'text-emerald-500' : 'text-slate-400'} />
+                  <span className="font-medium">TLS Handshake Simulation</span>
+                </label>
+                <label
+                  className={clsx(
+                    'inline-flex items-center gap-1.5 cursor-pointer text-slate-700 dark:text-slate-300',
+                    !enableStarttls && 'opacity-45 cursor-not-allowed'
+                  )}
+                >
+                  <input
+                    type="checkbox"
+                    data-testid="throughput-tls-resumption-toggle"
+                    disabled={!enableStarttls}
+                    checked={enableTlsSessionResumption}
+                    onChange={(e) => setEnableTlsSessionResumption(e.target.checked)}
+                    className="rounded border-slate-300"
+                  />
+                  <span>TLS Session Resumption</span>
                 </label>
                 <label className="inline-flex items-center gap-1.5 cursor-pointer text-slate-700 dark:text-slate-300">
                   <input
@@ -700,7 +981,7 @@ export default function SmtpThroughputSimPanel({
               </span>
             </div>
 
-            <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3">
+            <div className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-7 gap-3">
               <div>
                 <label className="block text-[11px] text-slate-500 mb-1">Probe Protocol Depth</label>
                 <select
@@ -714,13 +995,34 @@ export default function SmtpThroughputSimPanel({
                 </select>
               </div>
               <div>
-                <label className="block text-[11px] text-slate-500 mb-1">Concurrency (1–16)</label>
+                <label className="block text-[11px] text-slate-500 mb-1">Min Concurrency (1–16)</label>
                 <input
                   type="number"
+                  data-testid="live-min-concurrency"
                   min={1}
+                  max={liveMaxConcurrency}
+                  value={liveMinConcurrency}
+                  onChange={(e) => {
+                    const v = Math.min(16, Math.max(1, Math.round(Number(e.target.value) || 1)));
+                    setLiveMinConcurrency(v);
+                    if (v > liveMaxConcurrency) setLiveMaxConcurrency(v);
+                  }}
+                  className="w-full px-2.5 py-1.5 ui-radius-sm font-mono bg-transparent border border-slate-200 dark:border-slate-700"
+                />
+              </div>
+              <div>
+                <label className="block text-[11px] text-slate-500 mb-1">Max Concurrency (1–16)</label>
+                <input
+                  type="number"
+                  data-testid="live-max-concurrency"
+                  min={liveMinConcurrency}
                   max={16}
-                  value={liveConcurrency}
-                  onChange={(e) => setLiveConcurrency(Number(e.target.value))}
+                  value={liveMaxConcurrency}
+                  onChange={(e) => {
+                    const v = Math.min(16, Math.max(1, Math.round(Number(e.target.value) || 1)));
+                    setLiveMaxConcurrency(v);
+                    if (v < liveMinConcurrency) setLiveMinConcurrency(v);
+                  }}
                   className="w-full px-2.5 py-1.5 ui-radius-sm font-mono bg-transparent border border-slate-200 dark:border-slate-700"
                 />
               </div>
@@ -774,14 +1076,27 @@ export default function SmtpThroughputSimPanel({
             </div>
 
             <div className="flex flex-wrap items-center justify-between gap-3">
-              <div className="flex items-center gap-2">
-                <label className="text-[11px] text-slate-500">Probe Sender:</label>
-                <input
-                  type="email"
-                  value={liveSender}
-                  onChange={(e) => setLiveSender(e.target.value)}
-                  className="px-2.5 py-1 ui-radius-sm font-mono bg-transparent border border-slate-200 dark:border-slate-700 w-60"
-                />
+              <div className="flex flex-wrap items-center gap-4">
+                <div className="flex items-center gap-2">
+                  <label className="text-[11px] text-slate-500">Probe Sender:</label>
+                  <input
+                    type="email"
+                    value={liveSender}
+                    onChange={(e) => setLiveSender(e.target.value)}
+                    className="px-2.5 py-1 ui-radius-sm font-mono bg-transparent border border-slate-200 dark:border-slate-700 w-60"
+                  />
+                </div>
+                <label className="inline-flex items-center gap-1.5 cursor-pointer text-slate-700 dark:text-slate-300">
+                  <input
+                    type="checkbox"
+                    data-testid="live-tls-toggle"
+                    checked={liveEnableTls}
+                    onChange={(e) => setLiveEnableTls(e.target.checked)}
+                    className="rounded border-slate-300"
+                  />
+                  <Lock size={12} className={liveEnableTls ? 'text-emerald-500' : 'text-slate-400'} />
+                  <span>Negotiate TLS Handshake ({liveEnableTls ? 'TLS On' : 'Plaintext'})</span>
+                </label>
               </div>
 
               <button
@@ -860,10 +1175,10 @@ export default function SmtpThroughputSimPanel({
                   <TrendingUp size={12} className="text-emerald-500" />
                 </div>
                 <div className="mt-1 text-lg font-bold font-mono text-slate-900 dark:text-slate-100">
-                  {summary.sustainableMsgPerSec} <span className="text-[10px] font-normal">msg/s</span>
+                  {formatCompactNumber(summary.sustainableMsgPerSec)} <span className="text-[10px] font-normal">msg/s</span>
                 </div>
                 <div className="text-[10px] text-slate-500 font-mono">
-                  ~{summary.estimatedHourlyCapacity.toLocaleString()} / hr
+                  ~{formatCompactNumber(summary.estimatedHourlyCapacity)} / hr
                 </div>
               </div>
 
@@ -873,9 +1188,14 @@ export default function SmtpThroughputSimPanel({
                   <Activity size={12} className="text-sky-500" />
                 </div>
                 <div className="mt-1 text-lg font-bold font-mono text-slate-900 dark:text-slate-100">
-                  {summary.achievedMsgPerSec} <span className="text-[10px] font-normal">msg/s</span>
+                  {formatCompactNumber(summary.achievedMsgPerSec)} <span className="text-[10px] font-normal">msg/s</span>
                 </div>
-                <div className="text-[10px] text-slate-500 font-mono">{summary.achievedConnPerSec} conn/s</div>
+                <div className="text-[10px] text-slate-500 font-mono">
+                  {summary.achievedConnPerSec.toLocaleString()} conn/s
+                  {summary.peakConnPerSec && summary.peakConnPerSec >= 100
+                    ? ` · peak ${formatCompactNumber(summary.peakConnPerSec)}`
+                    : ''}
+                </div>
               </div>
 
               <div className="p-3 ui-radius-md border border-slate-200/80 dark:border-slate-800 bg-slate-50/60 dark:bg-slate-900/50">
@@ -887,7 +1207,7 @@ export default function SmtpThroughputSimPanel({
                   {summary.acceptanceRatePct}%
                 </div>
                 <div className="text-[10px] text-slate-500 font-mono">
-                  {summary.messagesDelivered} / {summary.totalMessagesAttempted} msgs
+                  {formatCompactNumber(summary.messagesDelivered)} / {formatCompactNumber(summary.totalMessagesAttempted)} msgs
                 </div>
               </div>
 
@@ -926,14 +1246,170 @@ export default function SmtpThroughputSimPanel({
                   <Layers size={12} className="text-amber-500" />
                 </div>
                 <div className="mt-1 text-lg font-bold font-mono text-slate-900 dark:text-slate-100">
-                  {summary.peakQueueDepth}
+                  {formatCompactNumber(summary.peakQueueDepth)}
                 </div>
                 <div className="text-[10px] text-slate-500 font-mono">
-                  {summary.connectionsAccepted}/{summary.totalConnectionsAttempted} conns ok
+                  {formatCompactNumber(summary.connectionsAccepted)}/{formatCompactNumber(summary.totalConnectionsAttempted)} conns ok
                 </div>
               </div>
             </div>
           </div>
+
+          {/* TLS Handshake Latency Impact Analysis */}
+          {summary.tlsImpact && (
+            <div
+              data-testid="tls-impact-panel"
+              className={clsx(
+                'ui-panel ui-radius-lg border p-3.5 text-xs',
+                summary.tlsImpact.enabled
+                  ? 'border-emerald-500/30 bg-emerald-500/[0.03] dark:bg-emerald-500/[0.05]'
+                  : 'border-slate-200/80 dark:border-slate-800 bg-slate-50/50 dark:bg-slate-900/40'
+              )}
+            >
+              <div className="flex flex-wrap items-center justify-between gap-2 mb-2.5">
+                <div className="flex items-center gap-2 flex-wrap">
+                  <Lock
+                    size={14}
+                    className={summary.tlsImpact.enabled ? 'text-emerald-500' : 'text-slate-400'}
+                  />
+                  <h4 className="font-semibold text-slate-900 dark:text-slate-100">
+                    TLS Handshake Latency Impact Under Concurrency
+                  </h4>
+                  <span
+                    className={clsx(
+                      'px-2 py-0.5 ui-radius-sm text-[10px] font-mono uppercase border font-semibold',
+                      summary.tlsImpact.enabled
+                        ? 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 border-emerald-500/30'
+                        : 'bg-slate-200/70 dark:bg-slate-800 text-slate-600 dark:text-slate-300 border-slate-300/60 dark:border-slate-700'
+                    )}
+                  >
+                    {summary.tlsImpact.mode === 'plaintext'
+                      ? 'Plaintext Baseline (TLS Off)'
+                      : summary.tlsImpact.mode === 'live_measured'
+                      ? 'Live Measured TLS'
+                      : summary.tlsImpact.sessionResumptionEnabled
+                      ? 'Simulated TLS (Resumption On)'
+                      : 'Simulated TLS (Full Handshake)'}
+                  </span>
+                </div>
+                <span className="text-[10px] font-mono text-slate-500">
+                  {summary.tlsImpact.enabled
+                    ? `Peak TLS cost: ${summary.tlsImpact.peakTlsOverheadMs}ms · Throughput penalty: -${summary.tlsImpact.throughputPenaltyPct}%`
+                    : 'Toggle TLS Handshake Simulation ON above to measure contention impact'}
+                </span>
+              </div>
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
+                <div className="p-2.5 ui-radius-sm border border-slate-200/70 dark:border-slate-800 bg-white/70 dark:bg-slate-950/40">
+                  <div className="text-[10px] text-slate-500">Avg TLS Handshake Cost</div>
+                  <div className="mt-0.5 text-sm font-bold font-mono text-slate-900 dark:text-slate-100">
+                    {summary.tlsImpact.enabled ? `+${summary.tlsImpact.avgTlsOverheadMs} ms` : '0 ms'}
+                  </div>
+                  <div className="text-[10px] font-mono text-slate-500">
+                    {summary.tlsImpact.enabled
+                      ? `+${summary.tlsImpact.latencyDeltaPct}% over plaintext`
+                      : 'No TLS overhead'}
+                  </div>
+                </div>
+                <div className="p-2.5 ui-radius-sm border border-slate-200/70 dark:border-slate-800 bg-white/70 dark:bg-slate-950/40">
+                  <div className="text-[10px] text-slate-500">Plaintext vs. Total Avg</div>
+                  <div className="mt-0.5 text-sm font-bold font-mono text-slate-900 dark:text-slate-100">
+                    {summary.tlsImpact.baselineAvgLatencyMs} → {summary.avgLatencyMs} ms
+                  </div>
+                  <div className="text-[10px] font-mono text-slate-500">
+                    p95: {summary.tlsImpact.baselineP95LatencyMs} → {summary.p95LatencyMs} ms
+                  </div>
+                </div>
+                <div className="p-2.5 ui-radius-sm border border-slate-200/70 dark:border-slate-800 bg-white/70 dark:bg-slate-950/40">
+                  <div className="text-[10px] text-slate-500">Low → High Concurrency TLS</div>
+                  <div className="mt-0.5 text-sm font-bold font-mono text-slate-900 dark:text-slate-100">
+                    {summary.tlsImpact.lowConcurrencyTlsMs} → {summary.tlsImpact.highConcurrencyTlsMs} ms
+                  </div>
+                  <div className="text-[10px] font-mono text-amber-600 dark:text-amber-400">
+                    {summary.tlsImpact.concurrencyAmplificationFactor}x contention scaling
+                  </div>
+                </div>
+                <div className="p-2.5 ui-radius-sm border border-slate-200/70 dark:border-slate-800 bg-white/70 dark:bg-slate-950/40">
+                  <div className="text-[10px] text-slate-500">Sustainable Rate Impact</div>
+                  <div className="mt-0.5 text-sm font-bold font-mono text-rose-600 dark:text-rose-400">
+                    {summary.tlsImpact.enabled ? `-${summary.tlsImpact.throughputPenaltyPct}%` : '0%'}
+                  </div>
+                  <div className="text-[10px] font-mono text-slate-500">
+                    Peak TLS spike: {summary.tlsImpact.peakTlsOverheadMs} ms
+                  </div>
+                </div>
+              </div>
+            </div>
+          )}
+
+          {/* Network Degradation & Packet Loss Resilience */}
+          {summary.packetLossImpact && summary.packetLossImpact.packetLossPct > 0 && (
+            <div
+              data-testid="packet-loss-impact-panel"
+              className="ui-panel ui-radius-lg border border-amber-500/30 bg-amber-500/[0.03] dark:bg-amber-500/[0.05] p-3.5 text-xs"
+            >
+              <div className="flex flex-wrap items-center justify-between gap-2 mb-2.5">
+                <div className="flex items-center gap-2 flex-wrap">
+                  <WifiOff size={14} className="text-amber-500" />
+                  <h4 className="font-semibold text-slate-900 dark:text-slate-100">
+                    Degraded Network &amp; Packet Loss Resilience ({summary.packetLossImpact.packetLossPct}% Loss)
+                  </h4>
+                  <span
+                    className={clsx(
+                      'px-2 py-0.5 ui-radius-sm text-[10px] font-mono uppercase border font-semibold',
+                      summary.packetLossImpact.resilienceGrade === 'Resilient'
+                        ? 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 border-emerald-500/30'
+                        : summary.packetLossImpact.resilienceGrade === 'Degraded'
+                        ? 'bg-amber-500/15 text-amber-700 dark:text-amber-300 border-amber-500/30'
+                        : 'bg-rose-500/15 text-rose-700 dark:text-rose-300 border-rose-500/30'
+                    )}
+                  >
+                    {summary.packetLossImpact.resilienceGrade}
+                  </span>
+                </div>
+                <span className="text-[10px] font-mono text-slate-500">
+                  TCP efficiency retained: {summary.packetLossImpact.tcpEfficiencyPct}%
+                </span>
+              </div>
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
+                <div className="p-2.5 ui-radius-sm border border-slate-200/70 dark:border-slate-800 bg-white/70 dark:bg-slate-950/40">
+                  <div className="text-[10px] text-slate-500">TCP Efficiency Retained</div>
+                  <div className="mt-0.5 text-sm font-bold font-mono text-slate-900 dark:text-slate-100">
+                    {summary.packetLossImpact.tcpEfficiencyPct}%
+                  </div>
+                  <div className="text-[10px] font-mono text-slate-500">
+                    Mathis window model
+                  </div>
+                </div>
+                <div className="p-2.5 ui-radius-sm border border-slate-200/70 dark:border-slate-800 bg-white/70 dark:bg-slate-950/40">
+                  <div className="text-[10px] text-slate-500">Connections Dropped</div>
+                  <div className="mt-0.5 text-sm font-bold font-mono text-rose-600 dark:text-rose-400">
+                    {formatCompactNumber(summary.packetLossImpact.connectionsDropped)}
+                  </div>
+                  <div className="text-[10px] font-mono text-slate-500">
+                    of {formatCompactNumber(summary.totalConnectionsAttempted)} attempted
+                  </div>
+                </div>
+                <div className="p-2.5 ui-radius-sm border border-slate-200/70 dark:border-slate-800 bg-white/70 dark:bg-slate-950/40">
+                  <div className="text-[10px] text-slate-500">Msgs Lost / Retried</div>
+                  <div className="mt-0.5 text-sm font-bold font-mono text-amber-600 dark:text-amber-400">
+                    {formatCompactNumber(summary.packetLossImpact.messagesLostOrRetried)}
+                  </div>
+                  <div className="text-[10px] font-mono text-slate-500">
+                    forced deferral / retransmit
+                  </div>
+                </div>
+                <div className="p-2.5 ui-radius-sm border border-slate-200/70 dark:border-slate-800 bg-white/70 dark:bg-slate-950/40">
+                  <div className="text-[10px] text-slate-500">Retransmit Delay (Avg / Peak)</div>
+                  <div className="mt-0.5 text-sm font-bold font-mono text-slate-900 dark:text-slate-100">
+                    +{summary.packetLossImpact.avgRetransmitDelayMs} / +{summary.packetLossImpact.peakRetransmitDelayMs} ms
+                  </div>
+                  <div className="text-[10px] font-mono text-slate-500">
+                    RTO &amp; RTT inflation
+                  </div>
+                </div>
+              </div>
+            </div>
+          )}
 
           {/* Charts Grid */}
           <div className="grid grid-cols-1 xl:grid-cols-2 gap-4">
@@ -950,7 +1426,7 @@ export default function SmtpThroughputSimPanel({
                   <ComposedChart data={activeRun.timeline} margin={{ top: 8, right: 12, left: -12, bottom: 0 }}>
                     <CartesianGrid strokeDasharray="3 3" stroke="rgba(148,163,184,0.18)" />
                     <XAxis dataKey="label" tick={{ fontSize: 10, fill: '#94a3b8' }} />
-                    <YAxis tick={{ fontSize: 10, fill: '#94a3b8' }} />
+                    <YAxis tick={{ fontSize: 10, fill: '#94a3b8' }} tickFormatter={formatCompactNumber} />
                     <Tooltip
                       contentStyle={{
                         backgroundColor: '#0f172a',
@@ -971,6 +1447,18 @@ export default function SmtpThroughputSimPanel({
                       strokeWidth={2}
                     />
                     <Bar dataKey="throttled4xx" name="Throttled / 4xx" fill="#f43f5e" radius={[3, 3, 0, 0]} />
+                    {summary.connectionsFailed > 0 && (
+                      <Bar dataKey="rejected5xx" name="Packet-Loss Drops" fill="#94a3b8" radius={[3, 3, 0, 0]} />
+                    )}
+                    <Line
+                      type="monotone"
+                      dataKey="attemptedConns"
+                      name="Burst Conns/s"
+                      stroke="#38bdf8"
+                      strokeWidth={1.8}
+                      strokeDasharray="4 3"
+                      dot={false}
+                    />
                     <Line
                       type="monotone"
                       dataKey="queueDepth"
@@ -1040,6 +1528,17 @@ export default function SmtpThroughputSimPanel({
                       strokeDasharray="4 3"
                       dot={false}
                     />
+                    {summary.tlsImpact?.enabled && (
+                      <Line
+                        yAxisId="left"
+                        type="monotone"
+                        dataKey="tlsLatencyMs"
+                        name="TLS Handshake (ms)"
+                        stroke="#10b981"
+                        strokeWidth={1.8}
+                        dot={false}
+                      />
+                    )}
                   </ComposedChart>
                 </ResponsiveContainer>
               </div>
