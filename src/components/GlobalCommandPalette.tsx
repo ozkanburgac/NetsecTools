@@ -10,6 +10,7 @@ import {
   ArrowRight,
   CornerDownLeft,
   X,
+  Radar,
 } from 'lucide-react';
 import { useTenant } from '../context/TenantContext';
 import { DESIGN_PRESETS, type DashboardViewTab, type DesignPreset } from '../hooks/useWorkspaceNavigation';
@@ -37,6 +38,7 @@ interface GlobalCommandPaletteProps {
   onToggleTheme: () => void;
   onOpenCustomizer: () => void;
   onOpenScheduler: () => void;
+  onOpenDossier?: (target?: string) => void;
 }
 
 export default function GlobalCommandPalette({
@@ -51,6 +53,7 @@ export default function GlobalCommandPalette({
   onToggleTheme,
   onOpenCustomizer,
   onOpenScheduler,
+  onOpenDossier,
 }: GlobalCommandPaletteProps) {
   const { tenants, selectedTenantId, setSelectedTenantId } = useTenant();
   const [query, setQuery] = useState('');
@@ -69,6 +72,20 @@ export default function GlobalCommandPalette({
     const list: CommandItem[] = [];
 
     // 1. Quick Design & Operational Actions
+    if (onOpenDossier) {
+      list.push({
+        id: 'action-target-dossier',
+        group: 'Design & Actions',
+        label: 'Open 360° Target & Asset Dossier',
+        sublabel: 'Correlate DNS, email posture, IOCs, CMDB, SIEM logs & SOC cases',
+        keywords: 'dossier 360 target asset inspect ip domain lookup',
+        icon: <Radar size={14} className="ui-accent-text" />,
+        onSelect: () => {
+          onClose();
+          onOpenDossier();
+        },
+      });
+    }
     list.push(
       {
         id: 'action-scheduler',
@@ -198,21 +215,48 @@ export default function GlobalCommandPalette({
     onToggleTheme,
     onOpenCustomizer,
     onOpenScheduler,
+    onOpenDossier,
     setSelectedTenantId,
     onClose,
   ]);
 
   const filtered = useMemo(() => {
-    const q = query.trim().toLowerCase();
+    const raw = query.trim();
+    const q = raw.toLowerCase();
     if (!q) return items.slice(0, 14);
     const tokens = q.split(/\s+/).filter(Boolean);
-    return items
+    const matched = items
       .filter((item) => {
         const hay = `${item.label} ${item.sublabel || ''} ${item.keywords}`.toLowerCase();
         return tokens.every((tok) => hay.includes(tok));
       })
       .slice(0, 18);
-  }, [items, query]);
+
+    const looksLikeTarget =
+      Boolean(onOpenDossier) &&
+      !raw.includes(' ') &&
+      (/^(?:\d{1,3}\.){3}\d{1,3}$/.test(raw) || /^[a-z0-9.-]+\.[a-z]{2,}$/i.test(raw));
+
+    if (looksLikeTarget && onOpenDossier) {
+      return [
+        {
+          id: `dynamic-dossier-${raw}`,
+          group: 'Design & Actions' as const,
+          label: `Inspect "${raw}" in 360° Target Dossier`,
+          sublabel: 'DNS, Email Posture, IOC Intel, CMDB, SIEM & SOC Cases',
+          keywords: raw,
+          icon: <Radar size={14} className="ui-accent-text" />,
+          onSelect: () => {
+            onClose();
+            onOpenDossier(raw);
+          },
+        },
+        ...matched,
+      ];
+    }
+
+    return matched;
+  }, [items, query, onOpenDossier, onClose]);
 
   useEffect(() => {
     setActiveIndex(0);

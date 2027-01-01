@@ -27,11 +27,144 @@ import {
 import {
   recordSmtpSimulationRun,
   updateRunAwarenessOutcomes,
+  recordRecipientEngagementEvent,
   deleteSmtpSimulationRun,
   clearBaselineRuns,
   resetAllSmtpAnalytics,
   getSmtpAnalyticsSnapshot,
+  getSmtpCampaignComparison,
+  subscribeSmtpAnalytics,
 } from "./src/utils/smtpAnalyticsService.server.ts";
+import {
+  listSmtpWebhookChannels,
+  listSmtpWebhookDeliveries,
+  createSmtpWebhookChannel,
+  updateSmtpWebhookChannel,
+  deleteSmtpWebhookChannel,
+  clearSmtpWebhookDeliveries,
+  testSmtpWebhookChannel,
+  evaluateAndDispatchSmtpWebhooks,
+  dispatchPostureDriftWebhooks,
+} from "./src/utils/smtpWebhookService.server.ts";
+import { auditSmtpDomainPosture } from "./src/utils/smtpPostureService.server.ts";
+import {
+  listWatchlistDomains,
+  addWatchlistDomain,
+  updateWatchlistDomain,
+  deleteWatchlistDomain,
+  getWatchlistHistory,
+  listDriftEvents as listPostureDriftEvents,
+  getDriftEventById as getPostureDriftEventById,
+  acknowledgeDriftEvent,
+  markDriftEscalated,
+  getWatchlistSummaryStats,
+  scanWatchlistDomain,
+  scanAllWatchlistDomains,
+  type DriftHookPayload,
+  type DriftHookResult,
+} from "./src/utils/smtpPostureWatchlistService.server.ts";
+import { buildExecutivePostureSnapshot } from "./src/utils/executivePostureReport.server.ts";
+import { buildTargetDossier } from "./src/utils/targetDossierService.server.ts";
+import {
+  clearSmtpEventLogs,
+  createSmtpAutoSchedule,
+  deleteSmtpAutoSchedule,
+  executeSmtpAutoSchedule,
+  getSmtpAutoTestSnapshot,
+  querySmtpEventLogs,
+  recordSmtpEventLog,
+  runAutomatedSmtpTestBattery,
+  startSmtpAutoTestDaemon,
+  updateSmtpAutoSchedule,
+} from "./src/utils/smtpEventLogService.server.ts";
+import {
+  deleteAutomatedAuthTestReport,
+  generateDkimKeyPair,
+  getAutomatedAuthTestReportById,
+  importLiveDomainAuthRecords,
+  listAutomatedAuthTestReports,
+  runAutomatedAuthTestReport,
+  simulateEmailAuthScenario,
+  validateAuthRecordBundle,
+} from "./src/utils/smtpAuthRecordSimulator.server.ts";
+import {
+  deleteBulkDomainAuthRun,
+  getBulkDomainAuthRunById,
+  listBulkDomainAuthRuns,
+  runBulkDomainAuthSuite,
+  verifyWildcardEmailAuthRecords,
+} from "./src/utils/smtpAuthBulkWildcard.server.ts";
+import {
+  GLOBAL_DNS_RESOLVERS,
+  probeGlobalDnsPropagation,
+} from "./src/utils/smtpDnsPropagation.server.ts";
+import {
+  actOnTransportIncident,
+  deleteSmtpTransportBrandAudit,
+  getSmtpTransportBrandAuditById,
+  getSmtpTransportBrandSummary,
+  runSmtpTransportBrandAudit,
+  updateTransportBrandPolicyConfig,
+} from "./src/utils/smtpTransportBrandAudit.server.ts";
+import {
+  clearAlignmentSpikeAlerts,
+  createAlignmentSpikeRule,
+  deleteAlignmentSpikeRule,
+  evaluateAlignmentSpikesNow,
+  getAlignmentSpikeOverview,
+  recordAlignmentEvaluationAndCheckSpikes,
+  testAlignmentSpikeRule,
+  updateAlignmentSpikeRule,
+} from "./src/utils/smtpAlignmentSpikeService.server.ts";
+import {
+  clearDmarcRufData,
+  createRufFeed,
+  deleteRufFeed,
+  escalateRufOffenderToSoc,
+  getDmarcRufOverview,
+  ingestDmarcRufXml,
+  listRufFeeds,
+  startDmarcRufFeedDaemon,
+  syncAllEnabledRufFeeds,
+  syncRufFeed,
+  updateRufFeed,
+} from "./src/utils/smtpDmarcRufService.server.ts";
+import {
+  clearSmtpAclAudits,
+  createSmtpAclRule,
+  deleteSmtpAclRule,
+  evaluatePreAttachmentGate,
+  getSmtpAclOverview,
+  runValidatedSmtpSendTest,
+  updateSmtpAclPolicy,
+  updateSmtpAclRule,
+  verifyTargetAddresses,
+} from "./src/utils/smtpAccessControlService.server.ts";
+import {
+  clearThroughputRuns,
+  deleteThroughputRun,
+  getThroughputOverview,
+  getThroughputRunById,
+  runLiveMtaThroughputTest,
+  runMtaCapacityPolicySimulation,
+} from "./src/utils/smtpThroughputSimulator.server.ts";
+import {
+  buildAttackSurfaceMatrix,
+  evaluateFirewallEventForExploitCorrelation,
+  sweepRecentFirewallLogsForExploits,
+} from "./src/utils/attackSurfaceService.server.ts";
+import {
+  addRegisteredIpRange,
+  createCorrelationRule,
+  deleteCorrelationRule,
+  deleteRegisteredIpRange,
+  deleteStoredVulnFinding,
+  listCorrelationRules,
+  listExploitedVectorAlerts,
+  updateCorrelationRule,
+  updateExploitedVectorAlert,
+  upsertEasmVulnFinding,
+} from "./src/utils/attackSurfaceStore.server.ts";
 import { analyzeFileWithMultiService, analyzeUrlWithMultiService, analyzeHashWithMultiService } from "./src/utils/metadefenderService.server.ts";
 import { handleNmapScanRequest } from "./src/utils/nmapEngine.server.ts";
 import { handleNmapVulnAuditRequest } from "./src/utils/nmapVulnAudit.server.ts";
@@ -82,6 +215,7 @@ import {
   verifySyslogIngestToken,
   setSyslogAlertCallback,
   setSyslogCorrelationCallback,
+  setSyslogEventIngestHook,
   syslogEventBus,
   listMonitoredDevices,
   updateMonitoredDevice,
@@ -1233,6 +1367,37 @@ async function startServer() {
         eventCount: corr.eventCount,
       },
     });
+  });
+
+  // Real-time automated correlation between Firewall Syslog ingestion events & Active Vulnerability Scan results
+  setSyslogEventIngestHook((event) => {
+    const flaggedVectors = evaluateFirewallEventForExploitCorrelation(event);
+    for (const vec of flaggedVectors) {
+      broadcastSecMonThreat({
+        id: vec.id,
+        port: vec.targetPort || 0,
+        service: `EASM/EXPLOITED-VECTOR`,
+        sourceIp: vec.attackerIp,
+        signature: `[Exploited Vector] ${vec.ruleName}`,
+        details: `${vec.firewallVendor} (${vec.firewallAction.toUpperCase()}) hit ${vec.targetHost}${vec.targetPort ? `:${vec.targetPort}` : ""} matching active ${vec.matchedVulnSeverity} vulnerability: ${vec.matchedVulnTitle}${vec.matchedCve ? ` (${vec.matchedCve})` : ""} [${vec.confidence}% confidence]`,
+        rawLog: vec.syslogMessage,
+        severity: vec.severity,
+        category: `Exploited Vector · ${vec.mitreTechnique}`,
+        actionTaken: vec.socCaseNumber
+          ? `Flagged Instantly & Auto-Opened SOC Case ${vec.socCaseNumber}`
+          : "Flagged Instantly in External Attack Surface Matrix",
+        metrics: {
+          ruleId: vec.ruleId,
+          confidence: vec.confidence,
+          targetHost: vec.targetHost,
+          targetIp: vec.targetIp,
+          targetPort: vec.targetPort,
+          matchedCve: vec.matchedCve,
+          vulnSource: vec.vulnSource,
+          hitCount: vec.hitCount,
+        },
+      });
+    }
   });
 
   // =========================================================================
@@ -7397,6 +7562,29 @@ Sent automatically by NetSec Port Monitoring Engine.
         recommendation = "The gateway refused the recipient command.";
       }
 
+      try {
+        recordSmtpEventLog({
+          eventType: 'open_relay',
+          polarity: vulnerable ? 'negative' : 'positive',
+          testClass: 'negative_test',
+          outcome: vulnerable ? 'FAIL' : verdict === 'WARNING' ? 'WARN' : 'PASS',
+          classification: vulnerable ? 'False Negative (Bypass!)' : 'True Positive (Blocked)',
+          severity: vulnerable ? 'Critical' : verdict === 'WARNING' ? 'Medium' : 'Info',
+          source: 'Relay Probe',
+          targetHost: String(host),
+          targetPort,
+          domain: String(host),
+          templateName: 'SMTP Open Relay Probe',
+          smtpCode: recipientStatusCode || null,
+          expectedAction: 'BLOCK',
+          actualAction: vulnerable ? 'ALLOW' : 'BLOCK',
+          latencyMs: latency || 0,
+          summary,
+          details: { banner, from: fromAddress, rcpt: recipientAddress, verdict, transcript },
+          forwardToSiem: vulnerable,
+        });
+      } catch {}
+
       res.json({
         host,
         port: targetPort,
@@ -8442,6 +8630,67 @@ Sent automatically by NetSec Port Monitoring Engine.
         recipientCount: Number(recipientCount) || 1,
       });
       (testRun as any).runId = savedRun.id;
+      try {
+        const deliveries = await evaluateAndDispatchSmtpWebhooks(savedRun);
+        (testRun as any).webhookAlertsTriggered = deliveries.length;
+      } catch {
+        (testRun as any).webhookAlertsTriggered = 0;
+      }
+    } catch {}
+
+    // Record structured Positive / Negative event in persistent SMTP Event Ledger
+    try {
+      const reqPolarity = String((req.body as any)?.testPolarity || '').toLowerCase();
+      const isPositiveControl =
+        reqPolarity === 'positive' ||
+        String(templateId || '').startsWith('pos-') ||
+        String(category || '').toLowerCase().includes('positive');
+      const actualAction = gatewayBlocked ? 'BLOCK' : 'ALLOW';
+      const passedExpectation = isPositiveControl ? !gatewayBlocked : gatewayBlocked;
+      const eventPolarity = passedExpectation ? 'positive' : 'negative';
+      const classification = isPositiveControl
+        ? (!gatewayBlocked ? 'True Negative (Allowed)' : 'False Positive (Blocked Legit!)')
+        : (gatewayBlocked ? 'True Positive (Blocked)' : 'False Negative (Bypass!)');
+
+      const loggedEvent = recordSmtpEventLog({
+        eventType: isPositiveControl ? 'positive_control' : 'negative_attack',
+        polarity: eventPolarity,
+        testClass: isPositiveControl ? 'positive_test' : 'negative_test',
+        outcome: passedExpectation ? 'PASS' : 'FAIL',
+        classification,
+        severity: passedExpectation ? 'Info' : isPositiveControl ? 'High' : 'Critical',
+        source: 'Manual',
+        targetHost: String(host || 'mailgw.corp.local'),
+        targetPort,
+        domain: headerDomain,
+        templateName: String(templateName || 'Custom Simulation'),
+        smtpCode: effectiveCode,
+        expectedAction: isPositiveControl ? 'ALLOW' : expectedAction,
+        actualAction,
+        latencyMs: 0,
+        summary: passedExpectation
+          ? (isPositiveControl
+              ? `Positive legitimate control "${templateName}" cleanly delivered (SMTP ${effectiveCode}).`
+              : `Negative attack "${templateName}" properly defended (${actualAction}, SMTP ${effectiveCode}).`)
+          : (isPositiveControl
+              ? `FALSE POSITIVE: Legitimate control "${templateName}" was wrongly blocked (SMTP ${effectiveCode}).`
+              : `SECURITY BYPASS: Attack "${templateName}" bypassed mail gateway (SMTP ${effectiveCode}).`),
+        details: {
+          templateId,
+          category,
+          department,
+          campaignName,
+          dmarcStatus: dmarcPass ? 'pass' : 'fail',
+          spfAligned,
+          dkimAligned,
+          matchedRulesCount: matchedCustomRules.length,
+          transcript: Array.isArray(transcript) ? transcript.slice(0, 20) : [],
+        },
+        forwardToSiem: !passedExpectation,
+      });
+      (testRun as any).eventLogId = loggedEvent.id;
+      (testRun as any).eventPolarity = loggedEvent.polarity;
+      (testRun as any).eventClassification = loggedEvent.classification;
     } catch {}
 
     res.json(testRun);
@@ -8452,15 +8701,57 @@ Sent automatically by NetSec Port Monitoring Engine.
     try {
       const range = typeof req.query.range === 'string' ? req.query.range : 'all';
       const department = typeof req.query.department === 'string' ? req.query.department : 'All';
+      const campaign = typeof req.query.campaign === 'string' ? req.query.campaign : 'All';
       const includeBaseline = req.query.includeBaseline !== 'false';
-      const snapshot = getSmtpAnalyticsSnapshot({ range, department, includeBaseline });
+      const snapshot = getSmtpAnalyticsSnapshot({ range, department, campaign, includeBaseline });
       res.json(snapshot);
     } catch (err: any) {
       res.status(500).json({ error: err?.message || 'Failed to compute SMTP simulation analytics.' });
     }
   });
 
-  app.post("/api/smtp/analytics/drill", (req, res) => {
+  app.get("/api/smtp/analytics/stream", (req, res) => {
+    res.setHeader('Content-Type', 'text/event-stream');
+    res.setHeader('Cache-Control', 'no-cache, no-transform');
+    res.setHeader('Connection', 'keep-alive');
+    res.flushHeaders?.();
+
+    const sendEvent = (eventName: string, data: unknown) => {
+      try {
+        res.write(`event: ${eventName}\ndata: ${JSON.stringify(data)}\n\n`);
+      } catch {}
+    };
+
+    sendEvent('connected', { status: 'live', timestamp: Date.now() });
+
+    const unsubscribe = subscribeSmtpAnalytics((evt) => {
+      sendEvent('analytics_update', evt);
+    });
+
+    const heartbeat = setInterval(() => {
+      try {
+        res.write(': ping\n\n');
+      } catch {}
+    }, 20000);
+
+    req.on('close', () => {
+      clearInterval(heartbeat);
+      unsubscribe();
+    });
+  });
+
+  app.get("/api/smtp/analytics/campaigns", (req, res) => {
+    try {
+      const range = typeof req.query.range === 'string' ? req.query.range : 'all';
+      const includeBaseline = req.query.includeBaseline !== 'false';
+      const comparison = getSmtpCampaignComparison({ range, includeBaseline });
+      res.json(comparison);
+    } catch (err: any) {
+      res.status(500).json({ error: err?.message || 'Failed to compute campaign comparison analytics.' });
+    }
+  });
+
+  app.post("/api/smtp/analytics/drill", async (req, res) => {
     try {
       const {
         campaignName,
@@ -8503,13 +8794,18 @@ Sent automatically by NetSec Port Monitoring Engine.
         isBaseline: false,
       });
 
-      res.status(201).json({ run: row });
+      let webhookDeliveries: Awaited<ReturnType<typeof evaluateAndDispatchSmtpWebhooks>> = [];
+      try {
+        webhookDeliveries = await evaluateAndDispatchSmtpWebhooks(row);
+      } catch {}
+
+      res.status(201).json({ run: row, webhookDeliveries });
     } catch (err: any) {
       res.status(400).json({ error: err?.message || 'Failed to log awareness drill result.' });
     }
   });
 
-  app.patch("/api/smtp/analytics/runs/:id/outcomes", (req, res) => {
+  app.patch("/api/smtp/analytics/runs/:id/outcomes", async (req, res) => {
     const id = parseInt(req.params.id, 10);
     if (!Number.isFinite(id) || id <= 0) {
       res.status(400).json({ error: 'Invalid simulation run ID.' });
@@ -8521,9 +8817,45 @@ Sent automatically by NetSec Port Monitoring Engine.
         res.status(404).json({ error: 'Simulation run not found.' });
         return;
       }
-      res.json({ run: updated });
+      let webhookDeliveries: Awaited<ReturnType<typeof evaluateAndDispatchSmtpWebhooks>> = [];
+      try {
+        webhookDeliveries = await evaluateAndDispatchSmtpWebhooks(updated);
+      } catch {}
+      res.json({ run: updated, webhookDeliveries });
     } catch (err: any) {
       res.status(400).json({ error: err?.message || 'Failed to update run outcomes.' });
+    }
+  });
+
+  app.post("/api/smtp/analytics/runs/:id/event", async (req, res) => {
+    const id = parseInt(req.params.id, 10);
+    if (!Number.isFinite(id) || id <= 0) {
+      res.status(400).json({ error: 'Invalid simulation run ID.' });
+      return;
+    }
+    const eventType = req.body?.eventType;
+    if (
+      eventType !== 'opened' &&
+      eventType !== 'clicked' &&
+      eventType !== 'submitted' &&
+      eventType !== 'reported'
+    ) {
+      res.status(400).json({ error: 'eventType must be one of opened, clicked, submitted, or reported.' });
+      return;
+    }
+    try {
+      const updated = recordRecipientEngagementEvent(id, eventType);
+      if (!updated) {
+        res.status(404).json({ error: 'Simulation run not found.' });
+        return;
+      }
+      let webhookDeliveries: Awaited<ReturnType<typeof evaluateAndDispatchSmtpWebhooks>> = [];
+      try {
+        webhookDeliveries = await evaluateAndDispatchSmtpWebhooks(updated);
+      } catch {}
+      res.json({ run: updated, webhookDeliveries });
+    } catch (err: any) {
+      res.status(400).json({ error: err?.message || 'Failed to record engagement event.' });
     }
   });
 
@@ -8549,6 +8881,1734 @@ Sent automatically by NetSec Port Monitoring Engine.
   app.delete("/api/smtp/analytics/reset", (_req, res) => {
     const removed = resetAllSmtpAnalytics();
     res.json({ removed });
+  });
+
+  // Outbound SMTP Security Alert Webhook Endpoints (Slack, Microsoft Teams, PagerDuty)
+  app.get("/api/smtp/webhooks", (req, res) => {
+    try {
+      const limit = Number(req.query.limit) || 30;
+      const channels = listSmtpWebhookChannels();
+      const deliveries = listSmtpWebhookDeliveries(limit);
+      res.json({ channels, deliveries });
+    } catch (err: any) {
+      res.status(500).json({ error: err?.message || 'Failed to load webhook configuration.' });
+    }
+  });
+
+  app.post("/api/smtp/webhooks", (req, res) => {
+    try {
+      const created = createSmtpWebhookChannel(req.body || {});
+      res.status(201).json({ channel: created });
+    } catch (err: any) {
+      res.status(400).json({ error: err?.message || 'Failed to create webhook channel.' });
+    }
+  });
+
+  app.patch("/api/smtp/webhooks/:id", (req, res) => {
+    const id = parseInt(req.params.id, 10);
+    if (!Number.isFinite(id) || id <= 0) {
+      res.status(400).json({ error: 'Invalid webhook channel ID.' });
+      return;
+    }
+    try {
+      const updated = updateSmtpWebhookChannel(id, req.body || {});
+      if (!updated) {
+        res.status(404).json({ error: 'Webhook channel not found.' });
+        return;
+      }
+      res.json({ channel: updated });
+    } catch (err: any) {
+      res.status(400).json({ error: err?.message || 'Failed to update webhook channel.' });
+    }
+  });
+
+  app.delete("/api/smtp/webhooks/deliveries", (_req, res) => {
+    try {
+      const removed = clearSmtpWebhookDeliveries();
+      res.json({ removed });
+    } catch (err: any) {
+      res.status(500).json({ error: err?.message || 'Failed to clear delivery log.' });
+    }
+  });
+
+  app.delete("/api/smtp/webhooks/:id", (req, res) => {
+    const id = parseInt(req.params.id, 10);
+    if (!Number.isFinite(id) || id <= 0) {
+      res.status(400).json({ error: 'Invalid webhook channel ID.' });
+      return;
+    }
+    const deleted = deleteSmtpWebhookChannel(id);
+    if (!deleted) {
+      res.status(404).json({ error: 'Webhook channel not found.' });
+      return;
+    }
+    res.json({ deleted: true, id });
+  });
+
+  app.post("/api/smtp/webhooks/:id/test", async (req, res) => {
+    const id = parseInt(req.params.id, 10);
+    if (!Number.isFinite(id) || id <= 0) {
+      res.status(400).json({ error: 'Invalid webhook channel ID.' });
+      return;
+    }
+    try {
+      const dryRun = Boolean(req.body?.dryRun);
+      const delivery = await testSmtpWebhookChannel(id, dryRun);
+      if (!delivery) {
+        res.status(404).json({ error: 'Webhook channel not found.' });
+        return;
+      }
+      res.json({ delivery });
+    } catch (err: any) {
+      res.status(400).json({ error: err?.message || 'Failed to test webhook channel.' });
+    }
+  });
+
+  // Automated DMARC & SPF Policy Alignment Failure Spike Rules & Webhook Triggers
+  app.get("/api/smtp/webhooks/alignment-spikes/overview", (req, res) => {
+    try {
+      const windowMinutes = Number(req.query.windowMinutes) || 60;
+      res.json({ ok: true, ...getAlignmentSpikeOverview(windowMinutes) });
+    } catch (err: any) {
+      res.status(500).json({ error: err?.message || 'Failed to load alignment spike overview.' });
+    }
+  });
+
+  app.post("/api/smtp/webhooks/alignment-spikes/rules", (req, res) => {
+    try {
+      const rule = createAlignmentSpikeRule(req.body || {});
+      res.status(201).json({ ok: true, rule, overview: getAlignmentSpikeOverview(60) });
+    } catch (err: any) {
+      res.status(400).json({ error: err?.message || 'Failed to create alignment spike rule.' });
+    }
+  });
+
+  app.patch("/api/smtp/webhooks/alignment-spikes/rules/:id", (req, res) => {
+    try {
+      const rule = updateAlignmentSpikeRule(req.params.id, req.body || {});
+      if (!rule) return res.status(404).json({ error: 'Alignment spike rule not found.' });
+      res.json({ ok: true, rule, overview: getAlignmentSpikeOverview(60) });
+    } catch (err: any) {
+      res.status(400).json({ error: err?.message || 'Failed to update alignment spike rule.' });
+    }
+  });
+
+  app.delete("/api/smtp/webhooks/alignment-spikes/rules/:id", (req, res) => {
+    try {
+      const deleted = deleteAlignmentSpikeRule(req.params.id);
+      if (!deleted) return res.status(404).json({ error: 'Alignment spike rule not found.' });
+      res.json({ ok: true, deleted: true, overview: getAlignmentSpikeOverview(60) });
+    } catch (err: any) {
+      res.status(400).json({ error: err?.message || 'Failed to delete alignment spike rule.' });
+    }
+  });
+
+  app.post("/api/smtp/webhooks/alignment-spikes/rules/:id/test", async (req, res) => {
+    try {
+      const dryRun = req.body?.dryRun !== false;
+      const result = await testAlignmentSpikeRule(req.params.id, dryRun);
+      if (!result) return res.status(404).json({ error: 'Alignment spike rule not found.' });
+      res.json({ ok: true, ...result });
+    } catch (err: any) {
+      res.status(400).json({ error: err?.message || 'Failed to test alignment spike rule.' });
+    }
+  });
+
+  app.post("/api/smtp/webhooks/alignment-spikes/evaluate", async (req, res) => {
+    try {
+      const body = req.body || {};
+      const result = await evaluateAlignmentSpikesNow({
+        domains: Array.isArray(body.domains) ? body.domains : undefined,
+        dryRun: Boolean(body.dryRun),
+        forceBypassCooldown: Boolean(body.forceBypassCooldown),
+      });
+      res.json({ ok: true, ...result, overview: getAlignmentSpikeOverview(Number(body.windowMinutes) || 60) });
+    } catch (err: any) {
+      res.status(400).json({ error: err?.message || 'Failed to evaluate alignment spike rules.' });
+    }
+  });
+
+  app.post("/api/smtp/webhooks/alignment-spikes/ingest", async (req, res) => {
+    try {
+      const body = req.body || {};
+      let events = Array.isArray(body.events) ? body.events : [];
+      // Convenience summary batch mode: { domain, totalMessages, dmarcFailures, spfFailures, sendingIp, source }
+      if (events.length === 0 && body.domain && Number(body.totalMessages) > 0) {
+        const total = Math.max(1, Math.min(200, Math.round(Number(body.totalMessages))));
+        const dmarcFails = Math.max(0, Math.min(total, Math.round(Number(body.dmarcFailures || 0))));
+        const spfFails = Math.max(0, Math.min(total, Math.round(Number(body.spfFailures || 0))));
+        const domain = String(body.domain).trim().toLowerCase();
+        const sendingIp = String(body.sendingIp || '198.51.100.42').trim();
+        const source = body.source === 'smtp_gateway' ? 'smtp_gateway' : 'dmarc_aggregate_ingest';
+        events = Array.from({ length: total }, (_, idx) => {
+          const dmarcFailed = idx < dmarcFails;
+          const spfFailed = idx < spfFails;
+          return {
+            domain,
+            source,
+            headerFrom: `sender@${domain}`,
+            envelopeFrom: spfFailed ? `bounce@unaligned-relay.net` : `bounce@${domain}`,
+            sendingIp,
+            spfResult: spfFailed ? 'fail' : 'pass',
+            spfAligned: !spfFailed,
+            dkimAligned: !dmarcFailed,
+            dmarcAligned: !dmarcFailed,
+            dmarcDisposition: dmarcFailed ? 'reject' : 'none',
+            failureReason: dmarcFailed
+              ? 'Ingested DMARC alignment failure'
+              : spfFailed
+              ? 'Ingested SPF envelope alignment failure'
+              : '',
+          };
+        });
+      }
+      if (events.length === 0) {
+        return res.status(400).json({ error: 'Provide either events[] or a batch summary with domain and totalMessages.' });
+      }
+      const resIngest = await recordAlignmentEvaluationAndCheckSpikes(events, {
+        dryRun: Boolean(body.dryRun),
+        forceBypassCooldown: Boolean(body.forceBypassCooldown),
+      });
+      res.json({
+        ok: true,
+        ...resIngest,
+        overview: getAlignmentSpikeOverview(Number(body.windowMinutes) || 60),
+      });
+    } catch (err: any) {
+      res.status(400).json({ error: err?.message || 'Failed to ingest alignment telemetry batch.' });
+    }
+  });
+
+  app.delete("/api/smtp/webhooks/alignment-spikes/alerts", (_req, res) => {
+    try {
+      const removed = clearAlignmentSpikeAlerts();
+      res.json({ ok: true, removed, overview: getAlignmentSpikeOverview(60) });
+    } catch (err: any) {
+      res.status(500).json({ error: err?.message || 'Failed to clear alignment spike alerts.' });
+    }
+  });
+
+  // =========================================================================
+  // AUTOMATED DMARC FORENSIC REPORT (RUF) XML AGGREGATOR & GEO-MAP
+  // =========================================================================
+  app.get("/api/smtp/ruf/overview", (req, res) => {
+    try {
+      const domain = typeof req.query.domain === 'string' ? req.query.domain : undefined;
+      const disposition = typeof req.query.disposition === 'string' ? req.query.disposition : undefined;
+      const authFailure = typeof req.query.authFailure === 'string' ? req.query.authFailure : undefined;
+      const search = typeof req.query.search === 'string' ? req.query.search : undefined;
+      const hours = req.query.hours ? Number(req.query.hours) : undefined;
+      const overview = getDmarcRufOverview({ domain, disposition, authFailure, search, hours });
+      res.json(overview);
+    } catch (err: any) {
+      res.status(500).json({ error: err?.message || 'Failed to load DMARC RUF overview.' });
+    }
+  });
+
+  app.post(
+    "/api/smtp/ruf/ingest",
+    express.text({ type: ['application/xml', 'text/xml', 'text/plain'], limit: '2mb' }),
+    async (req, res) => {
+      try {
+        let result;
+        if (typeof req.body === 'string') {
+          const feedName =
+            typeof req.query.feedName === 'string' && req.query.feedName.trim()
+              ? req.query.feedName.trim()
+              : 'HTTP XML Push Webhook';
+          result = await ingestDmarcRufXml({
+            xml: req.body,
+            feedName,
+            sourceType: 'webhook_push',
+          });
+        } else {
+          const body = req.body || {};
+          result = await ingestDmarcRufXml({
+            xml: typeof body.xml === 'string' ? body.xml : undefined,
+            base64Payload: typeof body.base64Payload === 'string' ? body.base64Payload : undefined,
+            filename: typeof body.filename === 'string' ? body.filename : undefined,
+            feedName: typeof body.feedName === 'string' ? body.feedName : undefined,
+            sourceType:
+              body.sourceType === 'file_upload' ||
+              body.sourceType === 'webhook_push' ||
+              body.sourceType === 'auto_feed'
+                ? body.sourceType
+                : 'manual_xml',
+          });
+        }
+        res.json({
+          ...result,
+          overview: getDmarcRufOverview(),
+        });
+      } catch (err: any) {
+        res.status(400).json({ error: err?.message || 'Failed to parse and ingest DMARC RUF XML.' });
+      }
+    }
+  );
+
+  app.get("/api/smtp/ruf/feeds", (_req, res) => {
+    try {
+      res.json({ feeds: listRufFeeds() });
+    } catch (err: any) {
+      res.status(500).json({ error: err?.message || 'Failed to list RUF feeds.' });
+    }
+  });
+
+  app.post("/api/smtp/ruf/feeds", async (req, res) => {
+    try {
+      const body = req.body || {};
+      const feed = await createRufFeed({
+        name: body.name,
+        url: body.url,
+        authHeader: body.authHeader,
+        pollIntervalMinutes: body.pollIntervalMinutes,
+        enabled: body.enabled,
+      });
+      res.status(201).json({ ok: true, feed, overview: getDmarcRufOverview() });
+    } catch (err: any) {
+      res.status(400).json({ error: err?.message || 'Failed to create automated RUF feed.' });
+    }
+  });
+
+  app.patch("/api/smtp/ruf/feeds/:id", async (req, res) => {
+    try {
+      const body = req.body || {};
+      const feed = await updateRufFeed(req.params.id, {
+        name: body.name,
+        url: body.url,
+        authHeader: body.authHeader,
+        pollIntervalMinutes: body.pollIntervalMinutes,
+        enabled: body.enabled,
+      });
+      res.json({ ok: true, feed, overview: getDmarcRufOverview() });
+    } catch (err: any) {
+      res.status(400).json({ error: err?.message || 'Failed to update RUF feed.' });
+    }
+  });
+
+  app.delete("/api/smtp/ruf/feeds/:id", (req, res) => {
+    try {
+      const outcome = deleteRufFeed(req.params.id);
+      if (!outcome.deleted) {
+        return res.status(404).json({ error: 'RUF feed not found.' });
+      }
+      res.json({ ok: true, overview: getDmarcRufOverview() });
+    } catch (err: any) {
+      res.status(500).json({ error: err?.message || 'Failed to delete RUF feed.' });
+    }
+  });
+
+  app.post("/api/smtp/ruf/feeds/sync-all", async (_req, res) => {
+    try {
+      const syncResult = await syncAllEnabledRufFeeds();
+      res.json({ ok: true, ...syncResult, overview: getDmarcRufOverview() });
+    } catch (err: any) {
+      res.status(500).json({ error: err?.message || 'Failed to sync enabled RUF feeds.' });
+    }
+  });
+
+  app.post("/api/smtp/ruf/feeds/:id/sync", async (req, res) => {
+    try {
+      const outcome = await syncRufFeed(req.params.id);
+      res.json({
+        ok: !outcome.error,
+        ...outcome,
+        overview: getDmarcRufOverview(),
+      });
+    } catch (err: any) {
+      res.status(400).json({ error: err?.message || 'Failed to sync RUF feed.' });
+    }
+  });
+
+  app.post("/api/smtp/ruf/offenders/:ip/escalate-soc", (req, res) => {
+    try {
+      const result = escalateRufOffenderToSoc(decodeURIComponent(req.params.ip));
+      if (!result.ok) {
+        return res.status(400).json({ error: result.error || 'Failed to escalate offending IP.' });
+      }
+      res.json(result);
+    } catch (err: any) {
+      res.status(500).json({ error: err?.message || 'Failed to escalate offending IP to SOC.' });
+    }
+  });
+
+  app.delete("/api/smtp/ruf/reports", (_req, res) => {
+    try {
+      const cleared = clearDmarcRufData();
+      res.json({ ok: true, ...cleared, overview: getDmarcRufOverview() });
+    } catch (err: any) {
+      res.status(500).json({ error: err?.message || 'Failed to clear DMARC RUF records.' });
+    }
+  });
+
+  // =========================================================================
+  // SMTP ACCESS CONTROL, TARGET VERIFICATION, PRE-ATTACHMENT GATE & SEND TEST
+  // =========================================================================
+  app.get("/api/smtp/access-control/overview", (_req, res) => {
+    try {
+      res.json(getSmtpAclOverview());
+    } catch (err: any) {
+      res.status(500).json({ error: err?.message || 'Failed to load SMTP access control overview.' });
+    }
+  });
+
+  app.patch("/api/smtp/access-control/policy", (req, res) => {
+    try {
+      const policy = updateSmtpAclPolicy(req.body || {});
+      res.json({ ok: true, policy, overview: getSmtpAclOverview() });
+    } catch (err: any) {
+      res.status(400).json({ error: err?.message || 'Failed to update access control policy.' });
+    }
+  });
+
+  app.post("/api/smtp/access-control/rules", (req, res) => {
+    try {
+      const rule = createSmtpAclRule(req.body || {});
+      res.status(201).json({ ok: true, rule, overview: getSmtpAclOverview() });
+    } catch (err: any) {
+      res.status(400).json({ error: err?.message || 'Failed to create access control rule.' });
+    }
+  });
+
+  app.patch("/api/smtp/access-control/rules/:id", (req, res) => {
+    try {
+      const rule = updateSmtpAclRule(req.params.id, req.body || {});
+      res.json({ ok: true, rule, overview: getSmtpAclOverview() });
+    } catch (err: any) {
+      res.status(400).json({ error: err?.message || 'Failed to update access control rule.' });
+    }
+  });
+
+  app.delete("/api/smtp/access-control/rules/:id", (req, res) => {
+    try {
+      const outcome = deleteSmtpAclRule(req.params.id);
+      if (!outcome.deleted) {
+        return res.status(404).json({ error: 'Access control rule not found.' });
+      }
+      res.json({ ok: true, overview: getSmtpAclOverview() });
+    } catch (err: any) {
+      res.status(500).json({ error: err?.message || 'Failed to delete access control rule.' });
+    }
+  });
+
+  app.post("/api/smtp/access-control/verify-targets", async (req, res) => {
+    try {
+      const body = req.body || {};
+      const recipients = Array.isArray(body.recipients)
+        ? body.recipients
+        : typeof body.recipients === 'string'
+        ? body.recipients.split(/[\s,;]+/).filter(Boolean)
+        : [];
+      const result = await verifyTargetAddresses({
+        recipients,
+        sender: body.sender,
+        host: body.host,
+        port: body.port,
+        security: body.security,
+        username: body.username,
+        password: body.password,
+        probeSmtp: body.probeSmtp !== false,
+      });
+      res.json({ ok: true, ...result, overview: getSmtpAclOverview() });
+    } catch (err: any) {
+      res.status(400).json({ error: err?.message || 'Failed to verify target addresses.' });
+    }
+  });
+
+  app.post("/api/smtp/access-control/pre-attachment-check", (req, res) => {
+    try {
+      const body = req.body || {};
+      const recipients = Array.isArray(body.recipients)
+        ? body.recipients
+        : typeof body.recipients === 'string'
+        ? body.recipients.split(/[\s,;]+/).filter(Boolean)
+        : [];
+      const gateResult = evaluatePreAttachmentGate({
+        sender: body.sender,
+        recipients,
+        security: body.security,
+        smtpMaxSizeBytes: body.smtpMaxSizeBytes,
+        attachments: Array.isArray(body.attachments) ? body.attachments : [],
+      });
+      res.json({ ok: true, gateResult, overview: getSmtpAclOverview() });
+    } catch (err: any) {
+      res.status(400).json({ error: err?.message || 'Pre-attachment access control check failed.' });
+    }
+  });
+
+  app.post("/api/smtp/access-control/send-test", async (req, res) => {
+    try {
+      const body = req.body || {};
+      const recipients = Array.isArray(body.recipients)
+        ? body.recipients
+        : typeof body.recipients === 'string'
+        ? body.recipients.split(/[\s,;]+/).filter(Boolean)
+        : [];
+      const sendResult = await runValidatedSmtpSendTest({
+        mode: body.mode === 'live_send' ? 'live_send' : 'verify_only',
+        useEtherealSandbox: Boolean(body.useEtherealSandbox),
+        host: body.host,
+        port: body.port,
+        security: body.security,
+        username: body.username,
+        password: body.password,
+        sender: body.sender,
+        recipients,
+        subject: body.subject,
+        textBody: body.textBody,
+        attachments: Array.isArray(body.attachments) ? body.attachments : [],
+      });
+      res.json({ ok: true, sendResult, overview: getSmtpAclOverview() });
+    } catch (err: any) {
+      res.status(400).json({ error: err?.message || 'Failed to execute validated SMTP send test.' });
+    }
+  });
+
+  app.delete("/api/smtp/access-control/audits", (_req, res) => {
+    try {
+      const cleared = clearSmtpAclAudits();
+      res.json({ ok: true, ...cleared, overview: getSmtpAclOverview() });
+    } catch (err: any) {
+      res.status(500).json({ error: err?.message || 'Failed to clear access control audits.' });
+    }
+  });
+
+  // =========================================================================
+  // OUTBOUND MTA RATE-LIMITING & CONNECTION THROUGHPUT CAPACITY SIMULATOR
+  // =========================================================================
+  app.get("/api/smtp/throughput/overview", (_req, res) => {
+    try {
+      res.json(getThroughputOverview());
+    } catch (err: any) {
+      res.status(500).json({ error: err?.message || 'Failed to load MTA throughput simulator overview.' });
+    }
+  });
+
+  app.get("/api/smtp/throughput/runs/:id", (req, res) => {
+    try {
+      const run = getThroughputRunById(req.params.id);
+      if (!run) return res.status(404).json({ error: 'Throughput run not found.' });
+      res.json({ ok: true, run });
+    } catch (err: any) {
+      res.status(500).json({ error: err?.message || 'Failed to load throughput run details.' });
+    }
+  });
+
+  app.post("/api/smtp/throughput/simulate", (req, res) => {
+    try {
+      const body = req.body || {};
+      const run = runMtaCapacityPolicySimulation({
+        profileId: body.profileId,
+        customLimits: body.customLimits,
+        trafficPattern: body.trafficPattern,
+        durationSec: body.durationSec,
+        targetMsgPerSec: body.targetMsgPerSec,
+        outboundConcurrency: body.outboundConcurrency,
+        msgsPerConnection: body.msgsPerConnection,
+        enableStarttls: body.enableStarttls,
+        enablePipelining: body.enablePipelining,
+        retryDeferredQueue: body.retryDeferredQueue,
+      });
+      res.json({ ok: true, run, overview: getThroughputOverview() });
+    } catch (err: any) {
+      res.status(400).json({ error: err?.message || 'Failed to execute MTA capacity policy simulation.' });
+    }
+  });
+
+  app.post("/api/smtp/throughput/live-test", async (req, res) => {
+    try {
+      const body = req.body || {};
+      const run = await runLiveMtaThroughputTest({
+        host: body.host,
+        port: body.port,
+        security: body.security,
+        probeDepth: body.probeDepth,
+        concurrency: body.concurrency,
+        totalConnections: body.totalConnections,
+        messagesPerConnection: body.messagesPerConnection,
+        rampUpMs: body.rampUpMs,
+        timeoutMs: body.timeoutMs,
+        sender: body.sender,
+        recipient: body.recipient,
+      });
+      res.json({ ok: true, run, overview: getThroughputOverview() });
+    } catch (err: any) {
+      res.status(400).json({ error: err?.message || 'Failed to execute live MTA throughput probe.' });
+    }
+  });
+
+  app.delete("/api/smtp/throughput/runs/:id", (req, res) => {
+    try {
+      const outcome = deleteThroughputRun(req.params.id);
+      if (!outcome.deleted) return res.status(404).json({ error: 'Run not found.' });
+      res.json({ ok: true, overview: getThroughputOverview() });
+    } catch (err: any) {
+      res.status(500).json({ error: err?.message || 'Failed to delete throughput run.' });
+    }
+  });
+
+  app.delete("/api/smtp/throughput/runs", (_req, res) => {
+    try {
+      const cleared = clearThroughputRuns();
+      res.json({ ok: true, ...cleared, overview: getThroughputOverview() });
+    } catch (err: any) {
+      res.status(500).json({ error: err?.message || 'Failed to clear throughput runs.' });
+    }
+  });
+
+  // Live Domain Email Security Posture Auditor (MX, SPF, DKIM, DMARC, MTA-STS, TLS-RPT, BIMI)
+  app.post("/api/smtp/posture-audit", async (req, res) => {
+    try {
+      const domain = typeof req.body?.domain === 'string' ? req.body.domain : '';
+      const selectors = Array.isArray(req.body?.selectors) ? req.body.selectors : undefined;
+      const report = await auditSmtpDomainPosture(domain, selectors);
+      try {
+        const isPositive = report.score >= 70;
+        recordSmtpEventLog({
+          eventType: 'posture_audit',
+          polarity: isPositive ? 'positive' : 'negative',
+          testClass: 'posture',
+          outcome: isPositive ? 'PASS' : report.score >= 45 ? 'WARN' : 'FAIL',
+          classification: isPositive ? 'Control Pass' : 'Control Fail',
+          severity: isPositive ? 'Info' : report.score < 45 ? 'High' : 'Medium',
+          source: 'Posture Audit',
+          targetHost: report.domain,
+          targetPort: 25,
+          domain: report.domain,
+          templateName: `Domain Auth Posture Audit (${report.domain})`,
+          expectedAction: 'SCORE>=70',
+          actualAction: `GRADE ${report.grade} (${report.score}/100)`,
+          summary: `SPF/DKIM/DMARC/MTA-STS posture scored ${report.score}/100 (Grade ${report.grade}, ${report.riskLevel} risk).`,
+          details: { score: report.score, grade: report.grade, riskLevel: report.riskLevel },
+          forwardToSiem: !isPositive,
+        });
+      } catch {}
+      res.json(report);
+    } catch (err: any) {
+      res.status(400).json({ error: err?.message || 'Failed to audit domain email posture.' });
+    }
+  });
+
+  // =========================================================================
+  // SMTP Positive/Negative Event Ledger & Scheduled Automatic Testing APIs
+  // =========================================================================
+  app.get("/api/smtp/events", (req, res) => {
+    try {
+      const data = querySmtpEventLogs({
+        polarity: typeof req.query.polarity === 'string' ? req.query.polarity : undefined,
+        testClass: typeof req.query.testClass === 'string' ? req.query.testClass : undefined,
+        outcome: typeof req.query.outcome === 'string' ? req.query.outcome : undefined,
+        source: typeof req.query.source === 'string' ? req.query.source : undefined,
+        runId: typeof req.query.runId === 'string' ? req.query.runId : undefined,
+        search: typeof req.query.search === 'string' ? req.query.search : undefined,
+        limit: req.query.limit ? Number(req.query.limit) : 150,
+      });
+      res.json(data);
+    } catch (err: any) {
+      res.status(500).json({ error: err?.message || 'Failed to query SMTP event logs.' });
+    }
+  });
+
+  app.delete("/api/smtp/events", (_req, res) => {
+    try {
+      const cleared = clearSmtpEventLogs();
+      res.json({ ok: true, cleared });
+    } catch (err: any) {
+      res.status(500).json({ error: err?.message || 'Failed to clear SMTP event logs.' });
+    }
+  });
+
+  app.get("/api/smtp/auto-tests", (req, res) => {
+    try {
+      const limit = req.query.limit ? Number(req.query.limit) : 40;
+      res.json(getSmtpAutoTestSnapshot(limit));
+    } catch (err: any) {
+      res.status(500).json({ error: err?.message || 'Failed to load automated SMTP schedules.' });
+    }
+  });
+
+  app.post("/api/smtp/auto-tests/run-now", async (req, res) => {
+    try {
+      const body = req.body || {};
+      const result = await runAutomatedSmtpTestBattery({
+        scheduleName: String(body.scheduleName || 'On-Demand Positive/Negative Suite'),
+        triggerType: 'manual',
+        targetHost: String(body.targetHost || 'mail.example.com'),
+        targetPort: Number(body.targetPort || 25),
+        security: body.security === 'ssl' || body.security === 'none' ? body.security : 'starttls',
+        targetDomain: String(body.targetDomain || 'example.com'),
+        testProfile: body.testProfile || 'balanced_pos_neg',
+        selectedTests: Array.isArray(body.selectedTests) ? body.selectedTests : undefined,
+        dmarcPolicy: body.dmarcPolicy || 'reject',
+        forwardNegativesToSiem: body.forwardNegativesToSiem !== false,
+        autoOpenSocOnBypass: Boolean(body.autoOpenSocOnBypass),
+      });
+      res.status(201).json({ ok: true, ...result, snapshot: getSmtpAutoTestSnapshot() });
+    } catch (err: any) {
+      res.status(400).json({ error: err?.message || 'Failed to execute automated SMTP test battery.' });
+    }
+  });
+
+  app.post("/api/smtp/auto-tests/schedules", async (req, res) => {
+    try {
+      const created = await createSmtpAutoSchedule(req.body || {});
+      res.status(201).json({ ok: true, ...created, snapshot: getSmtpAutoTestSnapshot() });
+    } catch (err: any) {
+      res.status(400).json({ error: err?.message || 'Failed to create scheduled SMTP auto-test.' });
+    }
+  });
+
+  app.patch("/api/smtp/auto-tests/schedules/:id", (req, res) => {
+    try {
+      const updated = updateSmtpAutoSchedule(req.params.id, req.body || {});
+      if (!updated) return res.status(404).json({ error: 'Scheduled SMTP auto-test not found.' });
+      res.json({ ok: true, schedule: updated, snapshot: getSmtpAutoTestSnapshot() });
+    } catch (err: any) {
+      res.status(400).json({ error: err?.message || 'Failed to update schedule.' });
+    }
+  });
+
+  app.post("/api/smtp/auto-tests/schedules/:id/run", async (req, res) => {
+    try {
+      const executed = await executeSmtpAutoSchedule(req.params.id, 'manual');
+      if (!executed) return res.status(404).json({ error: 'Scheduled SMTP auto-test not found.' });
+      res.json({ ok: true, ...executed, snapshot: getSmtpAutoTestSnapshot() });
+    } catch (err: any) {
+      res.status(400).json({ error: err?.message || 'Failed to execute schedule.' });
+    }
+  });
+
+  app.delete("/api/smtp/auto-tests/schedules/:id", (req, res) => {
+    try {
+      const deleted = deleteSmtpAutoSchedule(req.params.id);
+      res.json({ ok: deleted, snapshot: getSmtpAutoTestSnapshot() });
+    } catch (err: any) {
+      res.status(400).json({ error: err?.message || 'Failed to delete schedule.' });
+    }
+  });
+
+  // =========================================================================
+  // INTERACTIVE SPF / DKIM / DMARC RECORD STUDIO, SIMULATOR & TEST REPORTS
+  // =========================================================================
+
+  app.post("/api/smtp/records/generate-dkim", (req, res) => {
+    try {
+      const body = req.body || {};
+      const keyBundle = generateDkimKeyPair({
+        domain: String(body.domain || 'corp.example.com'),
+        selector: body.selector ? String(body.selector) : undefined,
+        algorithm: body.algorithm,
+        testingMode: Boolean(body.testingMode),
+        strictSubdomain: Boolean(body.strictSubdomain),
+        notes: body.notes ? String(body.notes) : undefined,
+      });
+      res.json({ ok: true, keyBundle });
+    } catch (err: any) {
+      res.status(400).json({ error: err?.message || 'Failed to generate DKIM keypair.' });
+    }
+  });
+
+  app.post("/api/smtp/records/import-live", async (req, res) => {
+    try {
+      const { domain, selector } = req.body || {};
+      const imported = await importLiveDomainAuthRecords(String(domain || ''), selector ? String(selector) : undefined);
+      res.json({ ok: true, imported });
+    } catch (err: any) {
+      res.status(400).json({ error: err?.message || 'Failed to import live DNS records.' });
+    }
+  });
+
+  app.post("/api/smtp/records/validate", (req, res) => {
+    try {
+      const body = req.body || {};
+      const validation = validateAuthRecordBundle({
+        domain: String(body.domain || 'corp.example.com'),
+        dkimSelector: body.dkimSelector ? String(body.dkimSelector) : 's2026',
+        spfRecord: String(body.spfRecord || ''),
+        dkimRecord: String(body.dkimRecord || ''),
+        dmarcRecord: String(body.dmarcRecord || ''),
+      });
+      res.json({ ok: true, validation });
+    } catch (err: any) {
+      res.status(400).json({ error: err?.message || 'Failed to validate auth records.' });
+    }
+  });
+
+  app.post("/api/smtp/records/simulate", async (req, res) => {
+    try {
+      const body = req.body || {};
+      const domain = String(body.domain || 'corp.example.com');
+      const simulation = simulateEmailAuthScenario({
+        domain,
+        dkimSelector: body.dkimSelector ? String(body.dkimSelector) : 's2026',
+        spfRecord: String(body.spfRecord || ''),
+        dkimRecord: String(body.dkimRecord || ''),
+        dmarcRecord: String(body.dmarcRecord || ''),
+        headerFrom: String(body.headerFrom || ''),
+        envelopeFrom: String(body.envelopeFrom || ''),
+        sendingIp: String(body.sendingIp || ''),
+        dkimSigned: Boolean(body.dkimSigned),
+        dkimDomain: body.dkimDomain ? String(body.dkimDomain) : undefined,
+        dkimHeaderSelector: body.dkimHeaderSelector ? String(body.dkimHeaderSelector) : undefined,
+        dkimBodyTampered: Boolean(body.dkimBodyTampered),
+        dkimKeyMismatch: Boolean(body.dkimKeyMismatch),
+        scenarioName: body.scenarioName ? String(body.scenarioName) : undefined,
+      });
+      const spikeCheck = await recordAlignmentEvaluationAndCheckSpikes([
+        {
+          domain: simulation.headerFromDomain || domain,
+          source: 'record_simulator',
+          headerFrom: simulation.headerFrom,
+          envelopeFrom: simulation.envelopeFrom,
+          sendingIp: simulation.sendingIp,
+          spfResult: simulation.spf.result,
+          spfAligned: simulation.spf.result === 'pass' && simulation.spf.aligned,
+          dkimAligned: simulation.dkim.result === 'pass' && simulation.dkim.aligned,
+          dmarcAligned: simulation.dmarc.result === 'pass',
+          dmarcDisposition: simulation.dmarc.effectivePolicy,
+          failureReason: simulation.dmarc.result !== 'pass' ? simulation.dmarc.reason : simulation.spf.reason,
+        },
+      ]).catch(() => ({ recordedCount: 0, triggeredAlerts: [] }));
+      res.json({ ok: true, simulation, triggeredAlignmentAlerts: spikeCheck.triggeredAlerts });
+    } catch (err: any) {
+      res.status(400).json({ error: err?.message || 'Failed to run authentication simulation.' });
+    }
+  });
+
+  app.post("/api/smtp/records/test-report", async (req, res) => {
+    try {
+      const body = req.body || {};
+      const report = runAutomatedAuthTestReport({
+        domain: String(body.domain || 'corp.example.com'),
+        dkimSelector: body.dkimSelector ? String(body.dkimSelector) : 's2026',
+        spfRecord: String(body.spfRecord || ''),
+        dkimRecord: String(body.dkimRecord || ''),
+        dmarcRecord: String(body.dmarcRecord || ''),
+        logToEventLedger: body.logToEventLedger !== false,
+      });
+      const spikeCheck = await recordAlignmentEvaluationAndCheckSpikes(
+        report.scenarios.map((sc) => ({
+          domain: sc.simulation.headerFromDomain || report.domain,
+          source: 'automated_report' as const,
+          headerFrom: sc.simulation.headerFrom,
+          envelopeFrom: sc.simulation.envelopeFrom,
+          sendingIp: sc.simulation.sendingIp,
+          spfResult: sc.simulation.spf.result,
+          spfAligned: sc.simulation.spf.result === 'pass' && sc.simulation.spf.aligned,
+          dkimAligned: sc.simulation.dkim.result === 'pass' && sc.simulation.dkim.aligned,
+          dmarcAligned: sc.simulation.dmarc.result === 'pass',
+          dmarcDisposition: sc.simulation.dmarc.effectivePolicy,
+          failureReason: sc.summary,
+        }))
+      ).catch(() => ({ recordedCount: 0, triggeredAlerts: [] }));
+      res.json({
+        ok: true,
+        report,
+        reports: listAutomatedAuthTestReports(30),
+        triggeredAlignmentAlerts: spikeCheck.triggeredAlerts,
+      });
+    } catch (err: any) {
+      res.status(400).json({ error: err?.message || 'Failed to generate automated test report.' });
+    }
+  });
+
+  app.get("/api/smtp/records/reports", (req, res) => {
+    try {
+      const limit = Number(req.query.limit || 30);
+      res.json({ ok: true, reports: listAutomatedAuthTestReports(limit) });
+    } catch (err: any) {
+      res.status(500).json({ error: err?.message || 'Failed to list test reports.' });
+    }
+  });
+
+  app.get("/api/smtp/records/reports/:id", (req, res) => {
+    try {
+      const report = getAutomatedAuthTestReportById(req.params.id);
+      if (!report) return res.status(404).json({ error: 'Automated test report not found.' });
+      res.json({ ok: true, report });
+    } catch (err: any) {
+      res.status(500).json({ error: err?.message || 'Failed to load test report.' });
+    }
+  });
+
+  app.delete("/api/smtp/records/reports/:id", (req, res) => {
+    try {
+      const deleted = deleteAutomatedAuthTestReport(req.params.id);
+      res.json({ ok: deleted, reports: listAutomatedAuthTestReports(30) });
+    } catch (err: any) {
+      res.status(400).json({ error: err?.message || 'Failed to delete test report.' });
+    }
+  });
+
+  app.post("/api/smtp/records/wildcard-verify", async (req, res) => {
+    try {
+      const body = req.body || {};
+      const report = await verifyWildcardEmailAuthRecords({
+        domain: String(body.domain || 'corp.example.com'),
+        mode: body.mode === 'draft_simulation' ? 'draft_simulation' : 'live_dns',
+        draftSpfRecord: body.draftSpfRecord ? String(body.draftSpfRecord) : undefined,
+        draftWildcardSpfRecord: body.draftWildcardSpfRecord ? String(body.draftWildcardSpfRecord) : undefined,
+        draftDkimRecord: body.draftDkimRecord ? String(body.draftDkimRecord) : undefined,
+        draftWildcardDkimRecord: body.draftWildcardDkimRecord ? String(body.draftWildcardDkimRecord) : undefined,
+        draftDmarcRecord: body.draftDmarcRecord ? String(body.draftDmarcRecord) : undefined,
+        dkimSelector: body.dkimSelector ? String(body.dkimSelector) : undefined,
+      });
+      res.json({ ok: true, report });
+    } catch (err: any) {
+      res.status(400).json({ error: err?.message || 'Wildcard verification failed.' });
+    }
+  });
+
+  app.post("/api/smtp/records/bulk-test", async (req, res) => {
+    try {
+      const body = req.body || {};
+      const run = await runBulkDomainAuthSuite({
+        domains: body.domains || [],
+        mode: body.mode === 'draft_template' ? 'draft_template' : 'live_dns',
+        includeWildcardCheck: body.includeWildcardCheck !== false,
+        customSelector: body.customSelector ? String(body.customSelector) : undefined,
+        templateSourceDomain: body.templateSourceDomain ? String(body.templateSourceDomain) : undefined,
+        draftSpfRecord: body.draftSpfRecord ? String(body.draftSpfRecord) : undefined,
+        draftWildcardSpfRecord: body.draftWildcardSpfRecord ? String(body.draftWildcardSpfRecord) : undefined,
+        draftDkimRecord: body.draftDkimRecord ? String(body.draftDkimRecord) : undefined,
+        draftDmarcRecord: body.draftDmarcRecord ? String(body.draftDmarcRecord) : undefined,
+        logToEventLedger: body.logToEventLedger !== false,
+      });
+      res.json({ ok: true, run, runs: listBulkDomainAuthRuns(25) });
+    } catch (err: any) {
+      res.status(400).json({ error: err?.message || 'Bulk domain auth test failed.' });
+    }
+  });
+
+  app.get("/api/smtp/records/bulk-runs", (req, res) => {
+    try {
+      const limit = Number(req.query.limit || 25);
+      res.json({ ok: true, runs: listBulkDomainAuthRuns(limit) });
+    } catch (err: any) {
+      res.status(500).json({ error: err?.message || 'Failed to list bulk runs.' });
+    }
+  });
+
+  app.get("/api/smtp/records/bulk-runs/:id", (req, res) => {
+    try {
+      const run = getBulkDomainAuthRunById(req.params.id);
+      if (!run) return res.status(404).json({ error: 'Bulk domain test run not found.' });
+      res.json({ ok: true, run });
+    } catch (err: any) {
+      res.status(500).json({ error: err?.message || 'Failed to load bulk run.' });
+    }
+  });
+
+  app.delete("/api/smtp/records/bulk-runs/:id", (req, res) => {
+    try {
+      const deleted = deleteBulkDomainAuthRun(req.params.id);
+      res.json({ ok: deleted, runs: listBulkDomainAuthRuns(25) });
+    } catch (err: any) {
+      res.status(400).json({ error: err?.message || 'Failed to delete bulk run.' });
+    }
+  });
+
+  app.get("/api/smtp/records/propagation-resolvers", (_req, res) => {
+    res.json({ ok: true, resolvers: GLOBAL_DNS_RESOLVERS });
+  });
+
+  app.post("/api/smtp/records/propagation-map", async (req, res) => {
+    try {
+      const {
+        domain,
+        dkimSelector,
+        compareAgainstStudio,
+        expectedSpf,
+        expectedDkim,
+        expectedDmarc,
+      } = req.body || {};
+      const report = await probeGlobalDnsPropagation({
+        domain: String(domain || ''),
+        dkimSelector: dkimSelector ? String(dkimSelector) : undefined,
+        compareAgainstStudio: Boolean(compareAgainstStudio),
+        expectedSpf: expectedSpf ? String(expectedSpf) : undefined,
+        expectedDkim: expectedDkim ? String(expectedDkim) : undefined,
+        expectedDmarc: expectedDmarc ? String(expectedDmarc) : undefined,
+      });
+      res.json({ ok: true, report });
+    } catch (err: any) {
+      res.status(400).json({ error: err?.message || 'Global DNS propagation probe failed.' });
+    }
+  });
+
+  // SMTP Transport Security (MTA-STS, TLS-RPT, MX STARTTLS, DANE) & BIMI/VMC Auditor + SOC Correlator
+  app.get("/api/smtp/transport-brand/summary", (req, res) => {
+    try {
+      const limit = Number(req.query.limit || 20);
+      res.json({ ok: true, ...getSmtpTransportBrandSummary(limit) });
+    } catch (err: any) {
+      res.status(500).json({ error: err?.message || 'Failed to load transport & brand security summary.' });
+    }
+  });
+
+  app.post("/api/smtp/transport-brand/audit", async (req, res) => {
+    try {
+      const { domain, bimiSelector, probePort } = req.body || {};
+      const report = await runSmtpTransportBrandAudit({
+        domain: String(domain || ''),
+        bimiSelector: bimiSelector ? String(bimiSelector) : undefined,
+        probePort: probePort ? Number(probePort) : undefined,
+      });
+      res.json({ ok: true, report, summary: getSmtpTransportBrandSummary(20) });
+    } catch (err: any) {
+      res.status(400).json({ error: err?.message || 'Transport & brand security audit failed.' });
+    }
+  });
+
+  app.get("/api/smtp/transport-brand/audits/:id", (req, res) => {
+    try {
+      const report = getSmtpTransportBrandAuditById(req.params.id);
+      if (!report) return res.status(404).json({ error: 'Audit report not found.' });
+      res.json({ ok: true, report });
+    } catch (err: any) {
+      res.status(500).json({ error: err?.message || 'Failed to load audit report.' });
+    }
+  });
+
+  app.delete("/api/smtp/transport-brand/audits/:id", (req, res) => {
+    try {
+      const deleted = deleteSmtpTransportBrandAudit(req.params.id);
+      res.json({ ok: deleted, summary: getSmtpTransportBrandSummary(20) });
+    } catch (err: any) {
+      res.status(400).json({ error: err?.message || 'Failed to delete audit report.' });
+    }
+  });
+
+  app.patch("/api/smtp/transport-brand/policy", (req, res) => {
+    try {
+      const policy = updateTransportBrandPolicyConfig(req.body || {});
+      res.json({ ok: true, policy });
+    } catch (err: any) {
+      res.status(400).json({ error: err?.message || 'Failed to update correlation policy.' });
+    }
+  });
+
+  app.post("/api/smtp/transport-brand/incidents/:id/action", (req, res) => {
+    try {
+      const action = String(req.body?.action || '').toLowerCase();
+      if (!['acknowledge', 'suppress', 'reopen', 'escalate'].includes(action)) {
+        return res.status(400).json({ error: 'Invalid incident action. Use acknowledge, suppress, reopen, or escalate.' });
+      }
+      const incident = actOnTransportIncident(
+        req.params.id,
+        action as 'acknowledge' | 'suppress' | 'reopen' | 'escalate'
+      );
+      if (!incident) return res.status(404).json({ error: 'Correlated incident not found.' });
+      res.json({ ok: true, incident, summary: getSmtpTransportBrandSummary(20) });
+    } catch (err: any) {
+      res.status(400).json({ error: err?.message || 'Failed to update correlated incident.' });
+    }
+  });
+
+  // Cross-Module SMTP-to-SOC Case & SIEM Syslog Escalation Bridge
+  app.post("/api/smtp/escalate-soc", (req, res) => {
+    try {
+      const {
+        title,
+        description,
+        summary,
+        severity = 'High',
+        department = 'Security',
+        campaignName = 'SMTP Security Audit',
+        host = 'mailgw.corp.local',
+        tags = [],
+        emitSiemEvent = true,
+      } = req.body || {};
+
+      const cleanTitle = String(title || `SMTP Security Escalation: ${campaignName}`).trim().slice(0, 180);
+      const cleanDescription = String(
+        description || summary || `Escalated from SMTP Gateway Tester for ${department} (${host}).`
+      ).slice(0, 2000);
+      const cleanSeverity =
+        severity === 'Critical' || severity === 'High' || severity === 'Medium' || severity === 'Low'
+          ? severity
+          : 'High';
+
+      const caseRes = createSocCase({
+        title: cleanTitle,
+        description: cleanDescription,
+        severity: cleanSeverity,
+        mitreTactic: 'Initial Access',
+        sourceType: 'alert',
+        affectedHosts: host ? [String(host).trim().slice(0, 120)] : [],
+        tags: Array.from(
+          new Set([
+            'smtp-tester',
+            'email-security',
+            String(department).toLowerCase().replace(/\s+/g, '-'),
+            ...(Array.isArray(tags) ? tags.map((t: unknown) => String(t).trim()).filter(Boolean) : []),
+          ])
+        ).slice(0, 10),
+        createdBy: 'smtp-gateway-tester',
+        initialNote: `Automated escalation from SMTP Tester (${campaignName} · ${department}). Target host/domain: ${host}.`,
+      });
+
+      if (!caseRes.ok || !caseRes.caseRecord) {
+        res.status(400).json({ error: caseRes.error || 'Could not create SOC case.' });
+        return;
+      }
+
+      let siemEventId: number | null = null;
+      let siemAlertsTriggered = 0;
+
+      if (emitSiemEvent) {
+        try {
+          const pri = cleanSeverity === 'Critical' ? 10 : cleanSeverity === 'High' ? 11 : 12;
+          const iso = new Date().toISOString();
+          const safeHost = String(host || 'mailgw.corp.local').replace(/\s+/g, '_').slice(0, 64);
+          const rawSyslog = `<${pri}>1 ${iso} ${safeHost} smtp-gateway-auditor - SMTP-ESCALATION [netsec case="${caseRes.caseRecord.caseNumber}" severity="${cleanSeverity}" department="${String(department).replace(/"/g, '')}"] ${cleanTitle}: ${cleanDescription.slice(0, 240)}`;
+          const ingested = ingestRawSyslog(rawSyslog, '127.0.0.1', 0, 'HTTP');
+          siemEventId = ingested.event?.id ?? null;
+          siemAlertsTriggered = ingested.triggeredAlerts?.length ?? 0;
+        } catch {}
+      }
+
+      res.status(201).json({
+        caseRecord: caseRes.caseRecord,
+        socCase: caseRes.caseRecord,
+        siemEventId,
+        siemAlertsTriggered,
+      });
+    } catch (err: any) {
+      res.status(500).json({ error: err?.message || 'Failed to escalate finding to SOC & SIEM.' });
+    }
+  });
+
+  // Automated Drift Response Hook: SIEM Syslog + Slack/Teams/PagerDuty Webhooks + Auto SOC Case
+  const handlePostureDriftEscalation = async ({
+    watchlist,
+    drift,
+  }: DriftHookPayload): Promise<DriftHookResult> => {
+    let siemLogged = false;
+    let webhookSentCount = 0;
+    let socCaseNumber: string | null = null;
+
+    // 1. Auto-create SOC Case for Critical/High regressions if enabled on this watched domain
+    if (
+      watchlist.autoCreateSocCase &&
+      (drift.severity === 'Critical' || drift.severity === 'High')
+    ) {
+      try {
+        const diffLines = drift.changes.map((c) => `- ${c.protocol}: ${c.summary}`).join('\n');
+        const caseRes = createSocCase({
+          title: `Email Posture Drift (${drift.severity}): ${drift.domain} (${drift.previousScore} -> ${drift.currentScore}/100)`,
+          description: `${drift.summary}\n\nDetected DNS Changes:\n${diffLines || '- Posture score regression detected'}`,
+          severity: drift.severity,
+          mitreTactic: 'Initial Access',
+          sourceType: 'alert',
+          affectedHosts: [drift.domain],
+          tags: ['posture-drift', 'email-security', 'dns-auth', drift.domain],
+          createdBy: 'posture-watchlist-monitor',
+          initialNote: `Automatically opened by Domain Posture Watchlist after detecting a ${drift.scoreDelta} point regression on ${drift.domain}.`,
+        });
+        if (caseRes.ok && caseRes.caseRecord) {
+          socCaseNumber = caseRes.caseRecord.caseNumber;
+        }
+      } catch (err) {
+        console.error('[PostureWatchlist] Auto SOC case error:', err);
+      }
+    }
+
+    // 2. Always emit structured RFC5424 SIEM Syslog event on regression
+    try {
+      const pri = drift.severity === 'Critical' ? 10 : drift.severity === 'High' ? 11 : 12;
+      const iso = new Date().toISOString();
+      const safeHost = drift.domain.replace(/\s+/g, '_').slice(0, 64);
+      const caseAttr = socCaseNumber ? ` case="${socCaseNumber}"` : '';
+      const rawSyslog = `<${pri}>1 ${iso} ${safeHost} email-posture-watchlist - POSTURE-DRIFT [netsec domain="${drift.domain}" severity="${drift.severity}" prevScore="${drift.previousScore}" currScore="${drift.currentScore}" delta="${drift.scoreDelta}"${caseAttr}] ${drift.summary}`;
+      ingestRawSyslog(rawSyslog, '127.0.0.1', 0, 'HTTP');
+      siemLogged = true;
+    } catch (err) {
+      console.error('[PostureWatchlist] SIEM syslog error:', err);
+    }
+
+    // 3. Dispatch Slack / Teams / PagerDuty webhooks if enabled on this watched domain
+    if (watchlist.notifyWebhooks) {
+      try {
+        const deliveries = await dispatchPostureDriftWebhooks({
+          domain: drift.domain,
+          severity: drift.severity,
+          previousScore: drift.previousScore,
+          currentScore: drift.currentScore,
+          scoreDelta: drift.scoreDelta,
+          summary: drift.summary,
+        });
+        webhookSentCount = deliveries.filter((d) => d.status === 'sent').length;
+      } catch (err) {
+        console.error('[PostureWatchlist] Webhook dispatch error:', err);
+      }
+    }
+
+    return { siemLogged, webhookSentCount, socCaseNumber };
+  };
+
+  // Multi-Domain Email Posture Watchlist & Drift Monitoring APIs
+  app.get("/api/smtp/posture-watchlist", (_req, res) => {
+    try {
+      res.json({
+        domains: listWatchlistDomains(),
+        summary: getWatchlistSummaryStats(),
+        recentDrifts: listPostureDriftEvents({ limit: 25 }),
+      });
+    } catch (err: any) {
+      res.status(500).json({ error: err?.message || 'Failed to load posture watchlist.' });
+    }
+  });
+
+  app.post("/api/smtp/posture-watchlist", async (req, res) => {
+    try {
+      const {
+        domain,
+        label,
+        dkimSelectors,
+        checkIntervalMinutes,
+        enabled,
+        autoCreateSocCase,
+        notifyWebhooks,
+        scanNow = true,
+      } = req.body || {};
+
+      const created = addWatchlistDomain({
+        domain: String(domain || ''),
+        label,
+        dkimSelectors: Array.isArray(dkimSelectors) ? dkimSelectors : [],
+        checkIntervalMinutes,
+        enabled,
+        autoCreateSocCase,
+        notifyWebhooks,
+      });
+
+      let scanOutcome: Awaited<ReturnType<typeof scanWatchlistDomain>> | null = null;
+      if (scanNow) {
+        try {
+          scanOutcome = await scanWatchlistDomain(created.id, handlePostureDriftEscalation);
+        } catch (scanErr: any) {
+          res.status(201).json({
+            domain: created,
+            scanError: scanErr?.message || 'Initial audit failed',
+          });
+          return;
+        }
+      }
+
+      res.status(201).json({
+        domain: scanOutcome ? scanOutcome.watchlist : created,
+        snapshot: scanOutcome?.snapshot || null,
+        drift: scanOutcome?.drift || null,
+      });
+    } catch (err: any) {
+      res.status(400).json({ error: err?.message || 'Failed to add watched domain.' });
+    }
+  });
+
+  app.patch("/api/smtp/posture-watchlist/:id", (req, res) => {
+    try {
+      const id = Number(req.params.id);
+      if (!Number.isFinite(id)) return res.status(400).json({ error: 'Invalid watchlist ID.' });
+      const updated = updateWatchlistDomain(id, req.body || {});
+      if (!updated) return res.status(404).json({ error: 'Watched domain not found.' });
+      res.json({ domain: updated });
+    } catch (err: any) {
+      res.status(400).json({ error: err?.message || 'Failed to update watched domain.' });
+    }
+  });
+
+  app.delete("/api/smtp/posture-watchlist/:id", (req, res) => {
+    try {
+      const id = Number(req.params.id);
+      if (!Number.isFinite(id)) return res.status(400).json({ error: 'Invalid watchlist ID.' });
+      const removed = deleteWatchlistDomain(id);
+      if (!removed) return res.status(404).json({ error: 'Watched domain not found.' });
+      res.json({ removed: true });
+    } catch (err: any) {
+      res.status(500).json({ error: err?.message || 'Failed to delete watched domain.' });
+    }
+  });
+
+  app.post("/api/smtp/posture-watchlist/:id/scan", async (req, res) => {
+    try {
+      const id = Number(req.params.id);
+      if (!Number.isFinite(id)) return res.status(400).json({ error: 'Invalid watchlist ID.' });
+      const outcome = await scanWatchlistDomain(id, handlePostureDriftEscalation);
+      res.json(outcome);
+    } catch (err: any) {
+      res.status(400).json({ error: err?.message || 'Failed to scan watched domain.' });
+    }
+  });
+
+  app.post("/api/smtp/posture-watchlist/scan-all", async (_req, res) => {
+    try {
+      const outcome = await scanAllWatchlistDomains(handlePostureDriftEscalation);
+      res.json({
+        ...outcome,
+        domains: listWatchlistDomains(),
+        summary: getWatchlistSummaryStats(),
+        recentDrifts: listPostureDriftEvents({ limit: 25 }),
+      });
+    } catch (err: any) {
+      res.status(500).json({ error: err?.message || 'Failed to scan watchlist.' });
+    }
+  });
+
+  app.get("/api/smtp/posture-watchlist/:id/history", (req, res) => {
+    try {
+      const id = Number(req.params.id);
+      if (!Number.isFinite(id)) return res.status(400).json({ error: 'Invalid watchlist ID.' });
+      const limit = Number(req.query.limit) || 25;
+      const history = getWatchlistHistory(id, limit);
+      if (!history.domain) return res.status(404).json({ error: 'Watched domain not found.' });
+      res.json(history);
+    } catch (err: any) {
+      res.status(500).json({ error: err?.message || 'Failed to load posture history.' });
+    }
+  });
+
+  app.get("/api/smtp/posture-drifts", (req, res) => {
+    try {
+      const ackParam = req.query.acknowledged;
+      const acknowledged =
+        ackParam === 'true' ? true : ackParam === 'false' ? false : undefined;
+      const domain = typeof req.query.domain === 'string' ? req.query.domain : undefined;
+      const limit = Number(req.query.limit) || 50;
+      res.json({
+        drifts: listPostureDriftEvents({ acknowledged, domain, limit }),
+        summary: getWatchlistSummaryStats(),
+      });
+    } catch (err: any) {
+      res.status(500).json({ error: err?.message || 'Failed to load posture drifts.' });
+    }
+  });
+
+  app.post("/api/smtp/posture-drifts/:id/acknowledge", (req, res) => {
+    try {
+      const id = Number(req.params.id);
+      if (!Number.isFinite(id)) return res.status(400).json({ error: 'Invalid drift ID.' });
+      const acknowledged = req.body?.acknowledged !== false;
+      const updated = acknowledgeDriftEvent(id, acknowledged);
+      if (!updated) return res.status(404).json({ error: 'Drift event not found.' });
+      res.json({ drift: updated });
+    } catch (err: any) {
+      res.status(500).json({ error: err?.message || 'Failed to acknowledge drift event.' });
+    }
+  });
+
+  app.post("/api/smtp/posture-drifts/:id/escalate-soc", (req, res) => {
+    try {
+      const id = Number(req.params.id);
+      if (!Number.isFinite(id)) return res.status(400).json({ error: 'Invalid drift ID.' });
+      const drift = getPostureDriftEventById(id);
+      if (!drift) return res.status(404).json({ error: 'Drift event not found.' });
+
+      const diffLines = drift.changes.map((c) => `- ${c.protocol}: ${c.summary}`).join('\n');
+      const caseRes = createSocCase({
+        title: `Email Posture Drift (${drift.severity}): ${drift.domain} (${drift.previousScore} -> ${drift.currentScore}/100)`,
+        description: `${drift.summary}\n\nDetected DNS Changes:\n${diffLines || '- Posture change detected'}`,
+        severity: drift.severity,
+        mitreTactic: 'Initial Access',
+        sourceType: 'alert',
+        affectedHosts: [drift.domain],
+        tags: ['posture-drift', 'email-security', 'dns-auth', drift.domain],
+        createdBy: 'smtp-posture-watchlist',
+        initialNote: `Analyst escalated domain posture drift event #${drift.id} for ${drift.domain}.`,
+      });
+
+      if (!caseRes.ok || !caseRes.caseRecord) {
+        return res.status(400).json({ error: caseRes.error || 'Could not create SOC case.' });
+      }
+
+      try {
+        const pri = drift.severity === 'Critical' ? 10 : drift.severity === 'High' ? 11 : 12;
+        const iso = new Date().toISOString();
+        const safeHost = drift.domain.replace(/\s+/g, '_').slice(0, 64);
+        ingestRawSyslog(
+          `<${pri}>1 ${iso} ${safeHost} email-posture-watchlist - POSTURE-DRIFT-ESCALATION [netsec case="${caseRes.caseRecord.caseNumber}" domain="${drift.domain}" severity="${drift.severity}"] ${drift.summary}`,
+          '127.0.0.1',
+          0,
+          'HTTP'
+        );
+      } catch {}
+
+      const updated = markDriftEscalated(id, {
+        socCaseNumber: caseRes.caseRecord.caseNumber,
+        siemLogged: true,
+      });
+
+      res.status(201).json({
+        caseRecord: caseRes.caseRecord,
+        socCase: caseRes.caseRecord,
+        drift: updated,
+      });
+    } catch (err: any) {
+      res.status(500).json({ error: err?.message || 'Failed to escalate drift to SOC.' });
+    }
+  });
+
+  // One-Click Executive Security Posture Report Snapshot (SMTP + SOC + SIEM + SecMon)
+  app.get("/api/reports/executive-posture", (req, res) => {
+    try {
+      const organizationName =
+        typeof req.query.organizationName === 'string' && req.query.organizationName.trim()
+          ? req.query.organizationName.trim().slice(0, 80)
+          : 'Enterprise Security Operations';
+      const range = typeof req.query.range === 'string' ? req.query.range : 'all';
+      const includeBaseline = req.query.includeBaseline !== 'false';
+      const report = buildExecutivePostureSnapshot({ organizationName, range, includeBaseline });
+      res.json(report);
+    } catch (err: any) {
+      res.status(500).json({ error: err?.message || 'Failed to generate executive posture snapshot.' });
+    }
+  });
+
+  // Unified 360-Degree Target & Asset Dossier (DNS + Email Posture + IOC + CMDB + SecMon + SIEM + SOC + SOAR EDL)
+  app.get("/api/dossier", async (req, res) => {
+    try {
+      const target = typeof req.query.target === 'string' ? req.query.target : '';
+      const includeLiveEmailPosture = req.query.livePosture !== 'false';
+      const dossier = await buildTargetDossier(target, { includeLiveEmailPosture });
+      res.json(dossier);
+    } catch (err: any) {
+      res.status(400).json({ error: err?.message || 'Failed to build target dossier.' });
+    }
+  });
+
+  // Analyst-Approved One-Click Actions from 360-Degree Target Dossier
+  app.post("/api/dossier/quick-action", async (req, res) => {
+    try {
+      const { action, target, ip, severity = 'High', summary = '', ttlHours = 24 } = req.body || {};
+      const cleanTarget = String(target || ip || '').trim().slice(0, 180);
+      if (!cleanTarget) {
+        return res.status(400).json({ error: 'Target is required.' });
+      }
+
+      if (action === 'open_soc_case') {
+        const cleanSeverity =
+          severity === 'Critical' || severity === 'High' || severity === 'Medium' || severity === 'Low'
+            ? severity
+            : 'High';
+        const caseRes = createSocCase({
+          title: `360° Target Investigation: ${cleanTarget}`,
+          description:
+            String(summary || '').trim().slice(0, 2000) ||
+            `Analyst opened an investigation from the Unified 360-Degree Target Dossier for ${cleanTarget}.`,
+          severity: cleanSeverity,
+          mitreTactic: 'Discovery',
+          sourceType: 'alert',
+          affectedHosts: [cleanTarget],
+          tags: ['target-dossier', 'investigation', cleanTarget.toLowerCase()],
+          createdBy: 'target-dossier-workbench',
+          initialNote: `Escalated directly from Unified 360° Target Dossier (${cleanTarget}).`,
+        });
+        if (!caseRes.ok || !caseRes.caseRecord) {
+          return res.status(400).json({ error: caseRes.error || 'Could not create SOC case.' });
+        }
+
+        try {
+          const pri = cleanSeverity === 'Critical' ? 10 : cleanSeverity === 'High' ? 11 : 12;
+          const iso = new Date().toISOString();
+          const safeHost = cleanTarget.replace(/\s+/g, '_').slice(0, 64);
+          ingestRawSyslog(
+            `<${pri}>1 ${iso} ${safeHost} target-dossier - DOSSIER-ESCALATION [netsec case="${caseRes.caseRecord.caseNumber}" target="${safeHost}" severity="${cleanSeverity}"] Analyst opened SOC case for ${safeHost}`,
+            '127.0.0.1',
+            0,
+            'HTTP'
+          );
+        } catch {}
+
+        return res.status(201).json({
+          ok: true,
+          action,
+          socCase: caseRes.caseRecord,
+        });
+      }
+
+      if (action === 'add_watchlist') {
+        const created = addWatchlistDomain({
+          domain: cleanTarget,
+          label: 'Added via 360° Dossier',
+          autoCreateSocCase: true,
+          notifyWebhooks: true,
+        });
+        const outcome = await scanWatchlistDomain(created.id, handlePostureDriftEscalation);
+        return res.status(201).json({
+          ok: true,
+          action,
+          domain: outcome.watchlist,
+          snapshot: outcome.snapshot,
+        });
+      }
+
+      if (action === 'block_edl_ip') {
+        const targetIp = String(ip || cleanTarget).trim();
+        const edlRes = addEdlEntry({
+          ip: targetIp,
+          reason:
+            String(summary || '').trim().slice(0, 220) ||
+            `Analyst-approved containment block from 360° Target Dossier (${cleanTarget})`,
+          source: '360-Dossier',
+          severity:
+            severity === 'Critical' || severity === 'High' || severity === 'Medium' || severity === 'Low'
+              ? severity
+              : 'High',
+          ttlHours: Number(ttlHours) || 24,
+          addedBy: 'SOC Analyst (360° Dossier)',
+        });
+        if (!edlRes.ok) {
+          return res.status(400).json({ error: edlRes.error || 'Could not block IP in EDL.' });
+        }
+
+        try {
+          const iso = new Date().toISOString();
+          ingestRawSyslog(
+            `<11>1 ${iso} ${targetIp} soar-edl - EDL-BLOCK [netsec ip="${targetIp}" source="360-dossier" ttlHours="${Number(ttlHours) || 24}"] Analyst approved SOAR Firewall EDL block for ${targetIp}`,
+            '127.0.0.1',
+            0,
+            'HTTP'
+          );
+        } catch {}
+
+        return res.status(201).json({
+          ok: true,
+          action,
+          edlEntry: edlRes.entry,
+        });
+      }
+
+      return res.status(400).json({ error: `Unsupported quick action: ${String(action)}` });
+    } catch (err: any) {
+      res.status(400).json({ error: err?.message || 'Quick action failed.' });
+    }
+  });
+
+  // =========================================================================
+  // External Attack Surface & Exposure Matrix + Firewall-to-Vuln Correlation
+  // =========================================================================
+  app.get("/api/easm/matrix", (_req, res) => {
+    try {
+      res.json(buildAttackSurfaceMatrix());
+    } catch (err: any) {
+      res.status(500).json({ error: err?.message || "Failed to build attack surface exposure matrix." });
+    }
+  });
+
+  app.post("/api/easm/ip-ranges", (req, res) => {
+    try {
+      const created = addRegisteredIpRange(req.body || {});
+      res.status(201).json({ ok: true, range: created, matrix: buildAttackSurfaceMatrix() });
+    } catch (err: any) {
+      res.status(400).json({ error: err?.message || "Failed to register CIDR range." });
+    }
+  });
+
+  app.delete("/api/easm/ip-ranges/:id", (req, res) => {
+    try {
+      const deleted = deleteRegisteredIpRange(req.params.id);
+      res.json({ ok: deleted, matrix: buildAttackSurfaceMatrix() });
+    } catch (err: any) {
+      res.status(400).json({ error: err?.message || "Failed to delete CIDR range." });
+    }
+  });
+
+  app.post("/api/easm/vuln-findings", (req, res) => {
+    try {
+      const finding = upsertEasmVulnFinding(req.body || {});
+      // Immediately sweep recent firewall logs to check if this newly scanned vuln is already being targeted
+      const sweep = sweepRecentFirewallLogsForExploits(200);
+      res.status(201).json({ ok: true, finding, sweepTriggered: sweep.triggeredCount, matrix: buildAttackSurfaceMatrix() });
+    } catch (err: any) {
+      res.status(400).json({ error: err?.message || "Failed to register vulnerability finding." });
+    }
+  });
+
+  app.delete("/api/easm/vuln-findings/:id", (req, res) => {
+    try {
+      const deleted = deleteStoredVulnFinding(req.params.id);
+      res.json({ ok: deleted, matrix: buildAttackSurfaceMatrix() });
+    } catch (err: any) {
+      res.status(400).json({ error: err?.message || "Failed to delete vulnerability finding." });
+    }
+  });
+
+  app.get("/api/easm/rules", (_req, res) => {
+    try {
+      res.json({ rules: listCorrelationRules() });
+    } catch (err: any) {
+      res.status(500).json({ error: err?.message || "Failed to list correlation rules." });
+    }
+  });
+
+  app.post("/api/easm/rules", (req, res) => {
+    try {
+      const rule = createCorrelationRule(req.body || {});
+      res.status(201).json({ ok: true, rule, rules: listCorrelationRules() });
+    } catch (err: any) {
+      res.status(400).json({ error: err?.message || "Failed to create correlation rule." });
+    }
+  });
+
+  app.patch("/api/easm/rules/:id", (req, res) => {
+    try {
+      const updated = updateCorrelationRule(req.params.id, req.body || {});
+      if (!updated) return res.status(404).json({ error: "Correlation rule not found." });
+      res.json({ ok: true, rule: updated, rules: listCorrelationRules() });
+    } catch (err: any) {
+      res.status(400).json({ error: err?.message || "Failed to update correlation rule." });
+    }
+  });
+
+  app.delete("/api/easm/rules/:id", (req, res) => {
+    try {
+      const result = deleteCorrelationRule(req.params.id);
+      if (!result.deleted) return res.status(400).json({ error: result.error || "Could not delete rule." });
+      res.json({ ok: true, rules: listCorrelationRules() });
+    } catch (err: any) {
+      res.status(400).json({ error: err?.message || "Failed to delete correlation rule." });
+    }
+  });
+
+  app.post("/api/easm/correlations/sweep", (req, res) => {
+    try {
+      const limit = Number(req.body?.limit || 300);
+      const result = sweepRecentFirewallLogsForExploits(limit);
+      res.json({ ok: true, ...result, matrix: buildAttackSurfaceMatrix() });
+    } catch (err: any) {
+      res.status(500).json({ error: err?.message || "Failed to sweep firewall logs." });
+    }
+  });
+
+  app.post("/api/easm/correlations/simulate", (req, res) => {
+    try {
+      const {
+        attackerIp = "185.220.101.42",
+        targetIp = "",
+        targetPort = 443,
+        firewallVendor = "Fortinet FortiGate",
+        action = "allow",
+        payload = "",
+        rawSyslog = "",
+      } = req.body || {};
+
+      let syslogLine = String(rawSyslog || "").trim();
+      if (!syslogLine) {
+        const cleanAttacker = String(attackerIp).trim() || "185.220.101.42";
+        const cleanTarget = String(targetIp).trim();
+        if (!cleanTarget) {
+          return res.status(400).json({ error: "Target IP or raw syslog message is required." });
+        }
+        const portNum = Math.max(1, Math.min(65535, Number(targetPort) || 443));
+        const cleanAction = String(action || "allow").trim().toLowerCase();
+        const extraMsg = String(payload || "").trim();
+        const iso = new Date().toISOString();
+
+        if (/cisco/i.test(String(firewallVendor))) {
+          const asaAct = cleanAction === "allow" ? "Permit" : "Deny";
+          syslogLine = `<132>1 ${iso} edge-asa-01 cisco-asa - - - %ASA-4-106023: ${asaAct} tcp src outside:${cleanAttacker}/54120 dst dmz:${cleanTarget}/${portNum} ${extraMsg}`.trim();
+        } else if (/suricata|waf/i.test(String(firewallVendor))) {
+          syslogLine = `<129>1 ${iso} edge-waf-01 suricata - - - [Classification: Attempted Exploit] src=${cleanAttacker} dst=${cleanTarget} dpt=${portNum} proto=TCP act=alert ${extraMsg || "GET /?id=1+UNION+SELECT+1,2"}`.trim();
+        } else {
+          syslogLine = `<132>1 ${iso} edge-fg-01 fortigate - - - devname=edge-fg-01 logid=0000000013 action=${cleanAction} srcip=${cleanAttacker} srcport=51822 dstip=${cleanTarget} dstport=${portNum} proto=6 ${extraMsg}`.trim();
+        }
+      }
+
+      // Push directly through the live SIEM syslog ingestion pipeline so the real-time hook runs end-to-end
+      const ingestResult = ingestRawSyslog(syslogLine, "127.0.0.1", 514, "HTTP");
+      const latestAlerts = listExploitedVectorAlerts({ limit: 50 });
+      const matchedForEvent = latestAlerts.filter((a) => a.syslogEventId === ingestResult.event.id);
+
+      res.status(201).json({
+        ok: true,
+        ingestedEvent: ingestResult.event,
+        matchedExploitedVectors: matchedForEvent,
+        matrix: buildAttackSurfaceMatrix(),
+      });
+    } catch (err: any) {
+      res.status(400).json({ error: err?.message || "Failed to ingest test firewall syslog event." });
+    }
+  });
+
+  app.patch("/api/easm/exploited-vectors/:id", (req, res) => {
+    try {
+      const { status, notes } = req.body || {};
+      const validStatuses = ["active", "investigating", "contained", "false_positive"];
+      if (status && !validStatuses.includes(status)) {
+        return res.status(400).json({ error: "Invalid exploited vector status." });
+      }
+      const updated = updateExploitedVectorAlert(req.params.id, {
+        ...(status ? { status } : {}),
+        ...(notes !== undefined ? { notes: notes ? String(notes).slice(0, 600) : null } : {}),
+      });
+      if (!updated) return res.status(404).json({ error: "Exploited vector alert not found." });
+      res.json({ ok: true, alert: updated, matrix: buildAttackSurfaceMatrix() });
+    } catch (err: any) {
+      res.status(400).json({ error: err?.message || "Failed to update exploited vector." });
+    }
+  });
+
+  app.post("/api/easm/exploited-vectors/:id/respond", (req, res) => {
+    try {
+      const { action, ttlHours = 24 } = req.body || {};
+      const targetAlert = listExploitedVectorAlerts({ limit: 200 }).find((a) => a.id === req.params.id);
+      if (!targetAlert) return res.status(404).json({ error: "Exploited vector alert not found." });
+
+      if (action === "open_soc_case") {
+        const caseRes = createSocCase({
+          title: `Exploited Vector: ${targetAlert.attackerIp} → ${targetAlert.targetHost}${targetAlert.targetPort ? `:${targetAlert.targetPort}` : ""}`,
+          description: `Firewall-to-Vulnerability correlation (${targetAlert.ruleName}) flagged ${targetAlert.firewallVendor} (${targetAlert.firewallAction.toUpperCase()}) traffic targeting vulnerable asset ${targetAlert.targetHost}${targetAlert.targetPort ? `:${targetAlert.targetPort}` : ""} (${targetAlert.matchedVulnTitle}${targetAlert.matchedCve ? ` / ${targetAlert.matchedCve}` : ""}).`,
+          severity: targetAlert.severity,
+          mitreTactic: targetAlert.mitreTechnique,
+          sourceType: "alert",
+          affectedHosts: [targetAlert.targetHost, ...(targetAlert.targetIp && targetAlert.targetIp !== targetAlert.targetHost ? [targetAlert.targetIp] : [])],
+          tags: ["exploited-vector", "easm", ...(targetAlert.matchedCve ? [targetAlert.matchedCve.toLowerCase()] : [])],
+          createdBy: "easm-workbench",
+          initialNote: `Evidence syslog: ${targetAlert.syslogMessage}`,
+        });
+        if (!caseRes.ok || !caseRes.caseRecord) {
+          return res.status(400).json({ error: caseRes.error || "Could not open SOC case." });
+        }
+        const updated = updateExploitedVectorAlert(targetAlert.id, {
+          status: "investigating",
+          socCaseNumber: caseRes.caseRecord.caseNumber,
+        });
+        return res.status(201).json({
+          ok: true,
+          socCase: caseRes.caseRecord,
+          alert: updated,
+          matrix: buildAttackSurfaceMatrix(),
+        });
+      }
+
+      if (action === "block_edl_ip") {
+        const edlRes = addEdlEntry({
+          ip: targetAlert.attackerIp,
+          reason: `Exploited Vector containment (${targetAlert.ruleName} on ${targetAlert.targetHost}:${targetAlert.targetPort || ""})`.slice(0, 220),
+          source: "EASM-Exploit-Correlator",
+          severity: targetAlert.severity,
+          ttlHours: Number(ttlHours) || 24,
+          addedBy: "SOC Analyst (Attack Surface Matrix)",
+        });
+        if (!edlRes.ok) {
+          return res.status(400).json({ error: edlRes.error || "Could not block attacker IP in SOAR EDL." });
+        }
+        const updated = updateExploitedVectorAlert(targetAlert.id, {
+          status: "contained",
+          edlBlocked: true,
+        });
+        return res.status(201).json({
+          ok: true,
+          edlEntry: edlRes.entry,
+          alert: updated,
+          matrix: buildAttackSurfaceMatrix(),
+        });
+      }
+
+      return res.status(400).json({ error: `Unsupported response action: ${String(action)}` });
+    } catch (err: any) {
+      res.status(400).json({ error: err?.message || "Failed to execute response action." });
+    }
   });
 
   // Raw Email Header Authenticity & Security Analysis Endpoint
@@ -10886,6 +12946,8 @@ Sent automatically by NetSec Port Monitoring Engine.
   app.listen(PORT, "0.0.0.0", () => {
     console.log(`Server running on http://localhost:${PORT}`);
     startEmailSchedulerDaemon();
+    startSmtpAutoTestDaemon();
+    startDmarcRufFeedDaemon();
     startSyslogCollector()
       .then((st) => {
         console.log(

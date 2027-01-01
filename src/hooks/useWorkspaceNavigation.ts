@@ -53,6 +53,7 @@ export interface DesignPreset {
 
 export const MINIMAL_WIDGET_IDS = [
   'siemops',
+  'posturedrift',
   'livethreatfeed',
   'netlatency',
   'threatmap',
@@ -218,26 +219,23 @@ export interface WorkspacePreset {
 }
 
 export const DEFAULT_CATEGORIES = [
-  'Overview',
+  'Command & SOC',
+  'Email & Perimeter',
   'Security Monitoring Service',
-  'Email & Web Security',
-  'SIEM & Incident Ops',
-  'Purple Team & Assets',
-  'Threat Intel & Tools',
+  'Threat Intel & Assets',
 ] as const;
 
 export const DEFAULT_PINNED_TABS = [
   'dashboard',
-  'secmon',
   'smtp',
-  'nmap',
+  'secmon',
   'syslogsiem',
+  'soccases',
 ];
 
 const INITIAL_COLLAPSED_CATEGORIES: string[] = [
-  'SIEM & Incident Ops',
-  'Purple Team & Assets',
-  'Threat Intel & Tools',
+  'Security Monitoring Service',
+  'Threat Intel & Assets',
 ];
 
 export const DEFAULT_WIDGET_SPANS: Record<string, WidgetSpanMode> = {
@@ -376,6 +374,14 @@ export function useWorkspaceNavigation() {
   });
 
   const [collapsedCategories, setCollapsedCategoriesState] = useState<string[]>(() => {
+    try {
+      if (!localStorage.getItem('netsec_migrated_4domains_v1')) {
+        localStorage.setItem('netsec_migrated_4domains_v1', '1');
+        localStorage.setItem(STORAGE_KEYS.categoryOrder, JSON.stringify([...DEFAULT_CATEGORIES]));
+        localStorage.setItem(STORAGE_KEYS.collapsedCategories, JSON.stringify(INITIAL_COLLAPSED_CATEGORIES));
+        return [...INITIAL_COLLAPSED_CATEGORIES];
+      }
+    } catch {}
     const parsed = readJsonStorage<unknown>(STORAGE_KEYS.collapsedCategories, INITIAL_COLLAPSED_CATEGORIES);
     return Array.isArray(parsed) ? parsed.filter((v): v is string => typeof v === 'string') : INITIAL_COLLAPSED_CATEGORIES;
   });
@@ -386,9 +392,10 @@ export function useWorkspaceNavigation() {
   });
 
   const [categoryOrder, setCategoryOrderState] = useState<string[]>(() => {
+    const legacySet = new Set(['Overview', 'Email & Web Security', 'SIEM & Incident Ops', 'Purple Team & Assets', 'Threat Intel & Tools']);
     const parsed = readJsonStorage<unknown>(STORAGE_KEYS.categoryOrder, [...DEFAULT_CATEGORIES]);
     if (!Array.isArray(parsed) || parsed.length === 0) return [...DEFAULT_CATEGORIES];
-    const clean = parsed.filter((v): v is string => typeof v === 'string' && v.trim().length > 0);
+    const clean = parsed.filter((v): v is string => typeof v === 'string' && v.trim().length > 0 && !legacySet.has(v));
     const missingDefaults = DEFAULT_CATEGORIES.filter((c) => !clean.includes(c));
     return [...clean, ...missingDefaults];
   });

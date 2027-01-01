@@ -2,6 +2,7 @@ import net from "net";
 import tls from "tls";
 import type { Request, Response } from "express";
 import { isValidTarget, isValidIp } from "./validation.server.ts";
+import { recordNmapVulnAuditReport } from "./attackSurfaceStore.server.ts";
 
 export type VulnSeverity = "critical" | "high" | "medium" | "low" | "info";
 
@@ -1109,6 +1110,12 @@ export async function handleNmapVulnAuditRequest(req: Request, res: Response) {
           : "All discovered open ports in scope were audited.",
       ],
     };
+
+    try {
+      recordNmapVulnAuditReport(report);
+    } catch (persistErr) {
+      console.error("[Nmap Vuln Audit] Failed to persist findings to EASM store:", persistErr);
+    }
 
     safeWrite({
       type: "progress",

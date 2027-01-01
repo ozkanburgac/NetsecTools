@@ -439,6 +439,13 @@ export function setSyslogCorrelationCallback(cb: CorrelationCallback | null): vo
   correlationCallback = cb;
 }
 
+type EventIngestHook = (event: SyslogEventRecord) => void;
+let eventIngestHook: EventIngestHook | null = null;
+
+export function setSyslogEventIngestHook(cb: EventIngestHook | null): void {
+  eventIngestHook = cb;
+}
+
 function parseValidPort(raw: string | undefined, fallback: number): number {
   const cleaned = sanitizeEnvValue(raw);
   if (!cleaned) return fallback;
@@ -2323,6 +2330,14 @@ export function ingestRawSyslog(
       DELETE FROM syslog_correlations
       WHERE id NOT IN (SELECT id FROM syslog_correlations ORDER BY created_at_ms DESC LIMIT ?)
     `).run(MAX_STORED_CORRELATIONS);
+  }
+
+  if (eventIngestHook) {
+    try {
+      eventIngestHook(record);
+    } catch (err) {
+      console.error("[Syslog SIEM] Event ingest hook error:", err);
+    }
   }
 
   syslogEventBus.emit("event", record);

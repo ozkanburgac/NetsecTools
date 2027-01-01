@@ -66,6 +66,7 @@ export interface DashboardWidgetOption {
 
 export const ALL_DASHBOARD_WIDGETS: DashboardWidgetOption[] = [
   { id: 'siemops', name: 'SIEM Operations & Response', description: 'Live Syslog Collector status, open alerts, correlated attacks, and IOC hits.', category: 'SIEM Analytics' },
+  { id: 'posturedrift', name: 'Email Posture & Drift Watchlist', description: 'Continuous SPF, DKIM, DMARC, and MTA-STS domain monitoring with live drift alerts.', category: 'Email Security' },
   { id: 'livethreatfeed', name: 'Live Threat Feed', description: 'Latest global security advisories and active threat intelligence.', category: 'Threat Intelligence' },
   { id: 'netlatency', name: 'Network Latency', description: 'Real-time ping response times (ms) to configured monitoring targets.', category: 'Telemetry' },
   { id: 'threatmap', name: 'Global Threat Heatmap', description: 'Interactive world threat origin map with category filters.', category: 'Visualization' },

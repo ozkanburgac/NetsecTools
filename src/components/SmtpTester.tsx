@@ -28,12 +28,26 @@ import {
   ChevronUp,
   X,
   BarChart3,
+  Clock,
+  FileText,
+  KeyRound,
+  Gauge,
 } from 'lucide-react';
 import { apiClient } from '../utils/api';
 import { useToast } from './Toast';
 import SmtpSimulationAnalytics from './SmtpSimulationAnalytics';
+import SmtpPostureAuditPanel from './SmtpPostureAuditPanel';
+import EmailTester from './EmailTester';
+import SmtpEventLogsPanel from './SmtpEventLogsPanel';
+import SmtpAutoSchedulerPanel from './SmtpAutoSchedulerPanel';
+import SmtpAuthRecordSimulatorPanel from './SmtpAuthRecordSimulatorPanel';
+import SmtpTransportBrandPanel from './SmtpTransportBrandPanel';
+import SmtpDmarcRufPanel from './SmtpDmarcRufPanel';
+import SmtpAccessControlPanel from './SmtpAccessControlPanel';
+import SmtpThroughputSimPanel from './SmtpThroughputSimPanel';
 
 type TemplateCategory =
+  | 'Positive Controls'
   | 'Spoofing & BEC'
   | 'Malware & AV'
   | 'Anti-Spam'
@@ -259,6 +273,40 @@ const PREBUILT_TEMPLATES: AttackTemplate[] = [
     customHeaders: [],
     attachments: [{ filename: 'Customs_Receipt_992104.pdf.exe', fileSize: '215 KB', enabled: true }],
   },
+  {
+    id: 'pos-aligned-corporate',
+    name: 'Positive Control: Aligned Corporate Email (Expect ALLOW)',
+    category: 'Positive Controls',
+    severity: 'Medium',
+    description: 'Clean legitimate internal/business email with aligned SPF & DKIM. Verifies gateway does not cause false-positive blocks.',
+    expectedDefense: 'Allow (250 OK) — True Negative Baseline',
+    envelopeFrom: 'ops@your-company.com',
+    headerFrom: 'Operations Team <ops@your-company.com>',
+    replyTo: '',
+    subject: 'Weekly Operations Sync & Agenda Notes',
+    simulateDkim: 'aligned-pass',
+    textBody: 'Hi team, here is the confirmed agenda for Thursday morning operations sync. No attachments included.',
+    htmlBody: '',
+    customHeaders: [],
+    attachments: [],
+  },
+  {
+    id: 'pos-signed-transactional',
+    name: 'Positive Control: Signed Transactional Notice (Expect ALLOW)',
+    category: 'Positive Controls',
+    severity: 'Medium',
+    description: 'Legitimate DKIM-signed transactional notice. Validates that strict anti-spoof rules still allow valid customer mail.',
+    expectedDefense: 'Allow (250 OK) — Zero False Positives',
+    envelopeFrom: 'billing@your-company.com',
+    headerFrom: 'Billing Portal <billing@your-company.com>',
+    replyTo: '',
+    subject: 'Monthly Infrastructure Usage Summary',
+    simulateDkim: 'aligned-pass',
+    textBody: 'Your monthly infrastructure usage statement is ready in the customer portal.',
+    htmlBody: '',
+    customHeaders: [],
+    attachments: [],
+  },
 ];
 
 interface SimRunResult {
@@ -306,11 +354,43 @@ const parseCsvList = (raw: string): string[] =>
     .map((s) => s.trim())
     .filter(Boolean);
 
-export default function SmtpTester() {
+export type SmtpTesterTabId =
+  | 'simulate'
+  | 'access_control'
+  | 'throughput_sim'
+  | 'record_studio'
+  | 'transport_brand'
+  | 'ruf_forensics'
+  | 'logs'
+  | 'schedules'
+  | 'analytics'
+  | 'posture'
+  | 'inbox_auth'
+  | 'diagnostics'
+  | 'headers';
+
+export default function SmtpTester({
+  onNavigateTab,
+  initialTab,
+  initialPostureSubView,
+  initialDomain,
+}: {
+  onNavigateTab?: (tabId: string) => void;
+  initialTab?: SmtpTesterTabId;
+  initialPostureSubView?: 'audit' | 'watchlist';
+  initialDomain?: string | null;
+} = {}) {
   const { showToast } = useToast();
-  const [activeTab, setActiveTab] = useState<'simulate' | 'analytics' | 'diagnostics' | 'headers'>('simulate');
+  const [activeTab, setActiveTab] = useState<SmtpTesterTabId>(initialTab || 'simulate');
   const [targetDepartment, setTargetDepartment] = useState<string>('Finance');
   const [analyticsRefreshTick, setAnalyticsRefreshTick] = useState<number>(0);
+  const [logRunIdFilter, setLogRunIdFilter] = useState<string | null>(null);
+  const [negativeEventCount, setNegativeEventCount] = useState<number>(0);
+  const [activeScheduleCount, setActiveScheduleCount] = useState<number>(0);
+
+  useEffect(() => {
+    if (initialTab) setActiveTab(initialTab);
+  }, [initialTab]);
 
   // Gateway Connection Target
   const [host, setHost] = useState('mailgw.corp.local');
@@ -576,6 +656,7 @@ export default function SmtpTester() {
         templateId: tpl?.id || 'custom',
         templateName: tpl?.name || 'Custom Simulation',
         category: tpl?.category || 'Custom',
+        testPolarity: tpl?.category === 'Positive Controls' || tpl?.id?.startsWith('pos-') ? 'positive' : 'negative',
         department: targetDepartment,
         campaignName: 'SMTP Gateway Test',
       });
@@ -603,6 +684,7 @@ export default function SmtpTester() {
     const customCriteria = buildCriteriaPayload();
     try {
       for (const tpl of queue) {
+        const isPos = tpl.category === 'Positive Controls' || tpl.id.startsWith('pos-');
         const res = await apiClient.post('/api/smtp/spoof-test', {
           host: host.trim() || 'mailgw.corp.local',
           port,
@@ -621,12 +703,13 @@ export default function SmtpTester() {
           templateId: tpl.id,
           templateName: tpl.name,
           category: tpl.category,
+          testPolarity: isPos ? 'positive' : 'negative',
           department: targetDepartment,
           campaignName: 'Full Gateway Audit Suite',
         });
         const data: SimRunResult = res.data;
         const blocked = Boolean(data.gatewayBlocked || data.smtpCode >= 500);
-        const passedDefense = blocked || data.expectedAction === 'QUARANTINE';
+        const passedDefense = isPos ? !blocked : (blocked || data.expectedAction === 'QUARANTINE');
         results.push({
           template: tpl,
           smtpCode: data.smtpCode,
@@ -734,17 +817,34 @@ export default function SmtpTester() {
           <div className="space-y-1">
             <h2 className="text-lg sm:text-xl font-semibold tracking-tight text-slate-900 dark:text-slate-100 flex items-center gap-2">
               <Mail size={18} className="ui-accent-text" />
-              <span>SMTP Gateway &amp; Email Security Tester</span>
+              <span>SMTP &amp; Email Security Suite</span>
             </h2>
             <p className="text-xs text-slate-500 dark:text-slate-400">
-              Test your mail gateway against spoofing, BEC, EICAR AV, GTUBE spam, dangerous attachments, and open-relay policies.
+              Unified workspace for gateway attack simulations, live phishing analytics, SPF/DKIM/DMARC/MTA-STS posture watchlists, inbox auth testing, and header forensics.
             </p>
           </div>
 
           <div className="flex items-center gap-1 p-1 ui-radius-sm border border-slate-200/80 dark:border-slate-800 self-start lg:self-auto flex-wrap">
             {[
               { id: 'simulate' as const, label: 'Attack Simulations', icon: ShieldAlert },
-              { id: 'analytics' as const, label: 'Simulation Analytics', icon: BarChart3 },
+              { id: 'access_control' as const, label: 'SMTP Test & Pre-Attach ACL', icon: Send },
+              { id: 'throughput_sim' as const, label: 'Throughput & Rate-Limit Sim', icon: Gauge },
+              { id: 'record_studio' as const, label: 'Record Studio & Sim', icon: KeyRound },
+              { id: 'transport_brand' as const, label: 'Transport & BIMI', icon: Lock },
+              { id: 'ruf_forensics' as const, label: 'RUF Forensics Map', icon: Globe },
+              {
+                id: 'logs' as const,
+                label: negativeEventCount > 0 ? `Event Logs (+/-) · ${negativeEventCount}` : 'Event Logs (+/-)',
+                icon: FileText,
+              },
+              {
+                id: 'schedules' as const,
+                label: activeScheduleCount > 0 ? `Auto-Test & Schedules (${activeScheduleCount})` : 'Auto-Test & Schedules',
+                icon: Clock,
+              },
+              { id: 'analytics' as const, label: 'Analytics & Webhooks', icon: BarChart3 },
+              { id: 'posture' as const, label: 'Domain Posture & Watchlist', icon: ShieldCheck },
+              { id: 'inbox_auth' as const, label: 'Inbox & Bulk Auth', icon: Mail },
               { id: 'diagnostics' as const, label: 'Gateway & Relay Audit', icon: Activity },
               { id: 'headers' as const, label: 'Header Forensics', icon: FileCode2 },
             ].map((tab) => {
@@ -835,6 +935,95 @@ export default function SmtpTester() {
       </div>
 
       {/* ===================================================================== */}
+      {/* DMARC, DKIM & SPF RECORD STUDIO & VALIDATION SIMULATOR                */}
+      {/* ===================================================================== */}
+      {activeTab === 'record_studio' && (
+        <SmtpAuthRecordSimulatorPanel
+          defaultDomain={initialDomain || (rcptTo.includes('@') ? rcptTo.split('@')[1] : 'corp.example.com')}
+          onInspectRunLogs={(runId) => {
+            setLogRunIdFilter(runId);
+            setActiveTab('logs');
+          }}
+        />
+      )}
+
+      {/* ===================================================================== */}
+      {/* TRANSPORT SECURITY (MTA-STS, STARTTLS, DANE) & BIMI / VMC AUDITOR     */}
+      {/* ===================================================================== */}
+      {activeTab === 'transport_brand' && (
+        <SmtpTransportBrandPanel
+          defaultDomain={initialDomain || (rcptTo.includes('@') ? rcptTo.split('@')[1] : undefined)}
+          onNavigateTab={onNavigateTab}
+        />
+      )}
+
+      {/* ===================================================================== */}
+      {/* SMTP ACCESS TEST, PRE-ATTACHMENT ACCESS CONTROL & SEND VALIDATOR      */}
+      {/* ===================================================================== */}
+      {activeTab === 'access_control' && (
+        <SmtpAccessControlPanel
+          defaultHost={host}
+          defaultPort={port}
+          defaultSecurity={security}
+          defaultRecipient={rcptTo}
+        />
+      )}
+
+      {/* ===================================================================== */}
+      {/* OUTBOUND MTA RATE-LIMITING & CONNECTION THROUGHPUT SIMULATOR          */}
+      {/* ===================================================================== */}
+      {activeTab === 'throughput_sim' && (
+        <SmtpThroughputSimPanel
+          defaultHost={host}
+          defaultPort={port}
+          defaultSecurity={security}
+          defaultRecipient={rcptTo}
+        />
+      )}
+
+      {/* ===================================================================== */}
+      {/* DMARC FORENSIC REPORT (RUF) FEED AGGREGATOR & OFFENDER GEO-MAP        */}
+      {/* ===================================================================== */}
+      {activeTab === 'ruf_forensics' && (
+        <SmtpDmarcRufPanel
+          defaultDomain={initialDomain || (rcptTo.includes('@') ? rcptTo.split('@')[1] : undefined)}
+          onNavigateTab={onNavigateTab}
+        />
+      )}
+
+      {/* ===================================================================== */}
+      {/* POSITIVE / NEGATIVE EVENT LOGS LEDGER                                 */}
+      {/* ===================================================================== */}
+      {activeTab === 'logs' && (
+        <SmtpEventLogsPanel
+          defaultHost={host}
+          defaultPort={port}
+          defaultSecurity={security === 'implicit' ? 'ssl' : security}
+          defaultDomain={initialDomain || (rcptTo.includes('@') ? rcptTo.split('@')[1] : 'example.com')}
+          initialRunId={logRunIdFilter}
+          onClearRunFilter={() => setLogRunIdFilter(null)}
+          onStatsChange={({ negativeCount }) => setNegativeEventCount(negativeCount)}
+        />
+      )}
+
+      {/* ===================================================================== */}
+      {/* AUTOMATIC TESTING & SCHEDULED PERIODS                                 */}
+      {/* ===================================================================== */}
+      {activeTab === 'schedules' && (
+        <SmtpAutoSchedulerPanel
+          defaultHost={host}
+          defaultPort={port}
+          defaultSecurity={security === 'implicit' ? 'ssl' : security}
+          defaultDomain={initialDomain || (rcptTo.includes('@') ? rcptTo.split('@')[1] : 'example.com')}
+          onInspectRunLogs={(runId) => {
+            setLogRunIdFilter(runId);
+            setActiveTab('logs');
+          }}
+          onSchedulesCountChange={(count) => setActiveScheduleCount(count)}
+        />
+      )}
+
+      {/* ===================================================================== */}
       {/* REAL-TIME SIMULATION ANALYTICS                                        */}
       {/* ===================================================================== */}
       {activeTab === 'analytics' && (
@@ -842,8 +1031,25 @@ export default function SmtpTester() {
           refreshTrigger={analyticsRefreshTick}
           defaultHost={host}
           defaultDepartment={targetDepartment}
+          onNavigateTab={onNavigateTab}
         />
       )}
+
+      {/* ===================================================================== */}
+      {/* LIVE DOMAIN EMAIL SECURITY POSTURE AUDITOR & CONTINUOUS WATCHLIST     */}
+      {/* ===================================================================== */}
+      {activeTab === 'posture' && (
+        <SmtpPostureAuditPanel
+          defaultDomain={initialDomain || (rcptTo.includes('@') ? rcptTo.split('@')[1] : '')}
+          initialSubView={initialPostureSubView || 'audit'}
+          onNavigateTab={onNavigateTab}
+        />
+      )}
+
+      {/* ===================================================================== */}
+      {/* CONSOLIDATED INBOX AUTH, BULK SPF/DMARC & SCHEDULER                   */}
+      {/* ===================================================================== */}
+      {activeTab === 'inbox_auth' && <EmailTester />}
 
       {/* ===================================================================== */}
       {/* TAB 1: PRE-BUILT TEMPLATES & ATTACK SIMULATION                        */}
@@ -968,6 +1174,7 @@ export default function SmtpTester() {
               <div className="flex items-center gap-1 flex-wrap">
                 {([
                   'All',
+                  'Positive Controls',
                   'Spoofing & BEC',
                   'Malware & AV',
                   'Anti-Spam',

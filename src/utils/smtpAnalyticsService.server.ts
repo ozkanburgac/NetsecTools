@@ -1,6 +1,34 @@
 import Database from 'better-sqlite3';
+import { EventEmitter } from 'events';
 import fs from 'fs';
 import path from 'path';
+
+export interface SmtpAnalyticsUpdateEvent {
+  type: 'run_recorded' | 'outcomes_updated' | 'engagement_event' | 'run_deleted' | 'baseline_cleared' | 'reset';
+  runId?: number;
+  campaignName?: string;
+  eventType?: 'opened' | 'clicked' | 'submitted' | 'reported';
+  timestamp: number;
+}
+
+const analyticsEmitter = new EventEmitter();
+analyticsEmitter.setMaxListeners(50);
+
+export function subscribeSmtpAnalytics(
+  listener: (event: SmtpAnalyticsUpdateEvent) => void
+): () => void {
+  analyticsEmitter.on('update', listener);
+  return () => {
+    analyticsEmitter.off('update', listener);
+  };
+}
+
+function emitAnalyticsUpdate(event: Omit<SmtpAnalyticsUpdateEvent, 'timestamp'>) {
+  analyticsEmitter.emit('update', {
+    ...event,
+    timestamp: Date.now(),
+  });
+}
 
 export interface SmtpSimulationRunRow {
   id: number;
@@ -262,9 +290,15 @@ export function recordSmtpSimulationRun(input: RecordRunInput): SmtpSimulationRu
     typeof input.createdAt === 'number' && Number.isFinite(input.createdAt) ? input.createdAt : Date.now()
   );
 
-  return db
+  const created = db
     .prepare('SELECT * FROM smtp_simulation_runs WHERE id = ?')
     .get(Number(result.lastInsertRowid)) as SmtpSimulationRunRow;
+  emitAnalyticsUpdate({
+    type: 'run_recorded',
+    runId: created.id,
+    campaignName: created.campaign_name,
+  });
+  return created;
 }
 
 export function updateRunAwarenessOutcomes(
@@ -308,24 +342,88 @@ export function updateRunAwarenessOutcomes(
     WHERE id = ?
   `).run(recipientCount, openedCount, clickedCount, submittedCount, reportedCount, department, expectedAction, gatewayBlocked, id);
 
-  return db.prepare('SELECT * FROM smtp_simulation_runs WHERE id = ?').get(id) as SmtpSimulationRunRow;
+  const updated = db.prepare('SELECT * FROM smtp_simulation_runs WHERE id = ?').get(id) as SmtpSimulationRunRow;
+  emitAnalyticsUpdate({
+    type: 'outcomes_updated',
+    runId: updated.id,
+    campaignName: updated.campaign_name,
+  });
+  return updated;
+}
+
+export function recordRecipientEngagementEvent(
+  id: number,
+  eventType: 'opened' | 'clicked' | 'submitted' | 'reported'
+): SmtpSimulationRunRow | null {
+  const db = getDb();
+  const existing = db
+    .prepare('SELECT * FROM smtp_simulation_runs WHERE id = ?')
+    .get(id) as SmtpSimulationRunRow | undefined;
+  if (!existing) return null;
+
+  let recipients = Math.max(1, existing.recipient_count);
+  let opened = existing.opened_count;
+  let clicked = existing.clicked_count;
+  let submitted = existing.submitted_count;
+  let reported = existing.reported_count;
+
+  if (eventType === 'opened') {
+    opened += 1;
+    if (opened > recipients) recipients = opened;
+  } else if (eventType === 'clicked') {
+    clicked += 1;
+    if (clicked > opened) opened = clicked;
+    if (opened > recipients) recipients = opened;
+  } else if (eventType === 'submitted') {
+    submitted += 1;
+    if (submitted > clicked) clicked = submitted;
+    if (clicked > opened) opened = clicked;
+    if (opened > recipients) recipients = opened;
+  } else if (eventType === 'reported') {
+    reported += 1;
+    if (reported > recipients) recipients = reported;
+  }
+
+  db.prepare(`
+    UPDATE smtp_simulation_runs
+    SET recipient_count = ?, opened_count = ?, clicked_count = ?, submitted_count = ?, reported_count = ?
+    WHERE id = ?
+  `).run(recipients, opened, clicked, submitted, reported, id);
+
+  const updated = db.prepare('SELECT * FROM smtp_simulation_runs WHERE id = ?').get(id) as SmtpSimulationRunRow;
+  emitAnalyticsUpdate({
+    type: 'engagement_event',
+    runId: updated.id,
+    campaignName: updated.campaign_name,
+    eventType,
+  });
+  return updated;
 }
 
 export function deleteSmtpSimulationRun(id: number): boolean {
   const db = getDb();
   const info = db.prepare('DELETE FROM smtp_simulation_runs WHERE id = ?').run(id);
+  if (info.changes > 0) {
+    emitAnalyticsUpdate({ type: 'run_deleted', runId: id });
+  }
   return info.changes > 0;
 }
 
 export function clearBaselineRuns(): number {
   const db = getDb();
   const info = db.prepare('DELETE FROM smtp_simulation_runs WHERE is_baseline = 1').run();
+  if (info.changes > 0) {
+    emitAnalyticsUpdate({ type: 'baseline_cleared' });
+  }
   return info.changes;
 }
 
 export function resetAllSmtpAnalytics(): number {
   const db = getDb();
   const info = db.prepare('DELETE FROM smtp_simulation_runs').run();
+  if (info.changes > 0) {
+    emitAnalyticsUpdate({ type: 'reset' });
+  }
   return info.changes;
 }
 
@@ -337,12 +435,14 @@ function pct(num: number, den: number): number {
 export function getSmtpAnalyticsSnapshot(options: {
   range?: string;
   department?: string;
+  campaign?: string;
   includeBaseline?: boolean;
 }) {
   const db = getDb();
   const range = options.range === '24h' || options.range === '7d' || options.range === '30d' ? options.range : 'all';
   const includeBaseline = options.includeBaseline !== false;
   const departmentFilter = options.department && options.department !== 'All' ? options.department : null;
+  const campaignFilter = options.campaign && options.campaign !== 'All' ? options.campaign : null;
 
   const now = Date.now();
   const cutoffMs =
@@ -368,6 +468,10 @@ export function getSmtpAnalyticsSnapshot(options: {
     conditions.push('department = ?');
     params.push(departmentFilter);
   }
+  if (campaignFilter) {
+    conditions.push('campaign_name = ?');
+    params.push(campaignFilter);
+  }
 
   const whereClause = conditions.length > 0 ? `WHERE ${conditions.join(' AND ')}` : '';
   const rows = db
@@ -390,6 +494,17 @@ export function getSmtpAnalyticsSnapshot(options: {
   const availableDepartments = Array.from(
     new Set([...DEFAULT_DEPARTMENTS, ...deptListRows.map((d) => d.department)])
   );
+
+  const campaignListRows = db
+    .prepare(
+      `SELECT campaign_name, MAX(created_at) AS last_ts
+       FROM smtp_simulation_runs
+       ${includeBaseline ? '' : 'WHERE is_baseline = 0'}
+       GROUP BY campaign_name
+       ORDER BY last_ts DESC`
+    )
+    .all() as Array<{ campaign_name: string; last_ts: number }>;
+  const availableCampaigns = campaignListRows.map((c) => c.campaign_name);
 
   // Summary aggregations
   let totalRecipients = 0;
@@ -429,6 +544,23 @@ export function getSmtpAnalyticsSnapshot(options: {
       clicked: number;
       submitted: number;
       reported: number;
+    }
+  >();
+
+  const campaignMap = new Map<
+    string,
+    {
+      campaignName: string;
+      runs: number;
+      recipients: number;
+      blocked: number;
+      quarantined: number;
+      delivered: number;
+      opened: number;
+      clicked: number;
+      submitted: number;
+      reported: number;
+      lastRunAt: number;
     }
   >();
 
@@ -513,6 +645,33 @@ export function getSmtpAnalyticsSnapshot(options: {
     dept.reported += r.reported_count;
     departmentMap.set(r.department, dept);
 
+    // By Active Campaign
+    const campKey = (r.campaign_name || 'Mail Gateway Test').trim();
+    const camp = campaignMap.get(campKey) || {
+      campaignName: campKey,
+      runs: 0,
+      recipients: 0,
+      blocked: 0,
+      quarantined: 0,
+      delivered: 0,
+      opened: 0,
+      clicked: 0,
+      submitted: 0,
+      reported: 0,
+      lastRunAt: r.created_at,
+    };
+    camp.runs += 1;
+    camp.recipients += r.recipient_count;
+    if (isBlocked) camp.blocked += 1;
+    else if (isQuarantined) camp.quarantined += 1;
+    else camp.delivered += 1;
+    camp.opened += r.opened_count;
+    camp.clicked += r.clicked_count;
+    camp.submitted += r.submitted_count;
+    camp.reported += r.reported_count;
+    if (r.created_at > camp.lastRunAt) camp.lastRunAt = r.created_at;
+    campaignMap.set(campKey, camp);
+
     // Timeline Bucket
     const d = new Date(r.created_at);
     const key = bucketByHour
@@ -559,6 +718,7 @@ export function getSmtpAnalyticsSnapshot(options: {
     .map((b) => ({
       ...b,
       blockRate: pct(b.blocked + b.quarantined, b.runs),
+      openRate: pct(b.opened, b.recipients),
       clickRate: pct(b.clicked, b.recipients),
       captureRate: pct(b.submitted, b.recipients),
       reportRate: pct(b.reported, b.recipients),
@@ -574,6 +734,56 @@ export function getSmtpAnalyticsSnapshot(options: {
       defenseRate: pct(d.blocked + d.quarantined, d.runs),
     }))
     .sort((a, b) => b.ctr - a.ctr || b.captureRate - a.captureRate);
+
+  const activeCampaigns = Array.from(campaignMap.values())
+    .map((c) => ({
+      ...c,
+      openRate: pct(c.opened, c.recipients),
+      ctr: pct(c.clicked, c.recipients),
+      captureRate: pct(c.submitted, c.recipients),
+      reportRate: pct(c.reported, c.recipients),
+      defenseRate: pct(c.blocked + c.quarantined, c.runs),
+    }))
+    .sort((a, b) => b.lastRunAt - a.lastRunAt)
+    .slice(0, 10);
+
+  const engagementFunnel = [
+    {
+      stage: 'Sent',
+      key: 'sent',
+      count: totalRecipients,
+      rateOfSent: totalRecipients > 0 ? 100 : 0,
+      conversionFromPrev: totalRecipients > 0 ? 100 : 0,
+    },
+    {
+      stage: 'Opened',
+      key: 'opened',
+      count: totalOpened,
+      rateOfSent: pct(totalOpened, totalRecipients),
+      conversionFromPrev: pct(totalOpened, totalRecipients),
+    },
+    {
+      stage: 'Link Clicked',
+      key: 'clicked',
+      count: totalClicked,
+      rateOfSent: pct(totalClicked, totalRecipients),
+      conversionFromPrev: pct(totalClicked, totalOpened),
+    },
+    {
+      stage: 'Credentials Submitted',
+      key: 'submitted',
+      count: totalSubmitted,
+      rateOfSent: pct(totalSubmitted, totalRecipients),
+      conversionFromPrev: pct(totalSubmitted, totalClicked),
+    },
+    {
+      stage: 'Reported to SOC',
+      key: 'reported',
+      count: totalReported,
+      rateOfSent: pct(totalReported, totalRecipients),
+      conversionFromPrev: pct(totalReported, totalRecipients),
+    },
+  ];
 
   const byCategory = Array.from(categoryMap.values())
     .map((c) => ({
@@ -635,14 +845,271 @@ export function getSmtpAnalyticsSnapshot(options: {
       clickThroughRate: pct(totalClicked, totalRecipients),
       credentialCaptureRate: pct(totalSubmitted, totalRecipients),
       reportRate: pct(totalReported, totalRecipients),
+      openToClickRate: pct(totalClicked, totalOpened),
+      clickToSubmitRate: pct(totalSubmitted, totalClicked),
       baselineCount: Number(countInfo.baselineAll || 0),
       liveRunCount: Number(countInfo.liveAll || 0),
       lastUpdated: Date.now(),
     },
     availableDepartments,
+    availableCampaigns,
     timeline,
     departments,
+    activeCampaigns,
+    engagementFunnel,
     byCategory,
     recentRuns,
   };
 }
+
+export interface CampaignDepartmentMetric {
+  department: string;
+  runs: number;
+  recipients: number;
+  ctr: number;
+  captureRate: number;
+  reportRate: number;
+  defenseRate: number;
+}
+
+export interface CampaignComparisonStat {
+  campaignName: string;
+  runs: number;
+  recipients: number;
+  blocked: number;
+  quarantined: number;
+  delivered: number;
+  opened: number;
+  clicked: number;
+  submitted: number;
+  reported: number;
+  blockRate: number;
+  quarantineRate: number;
+  defenseRate: number;
+  deliveryRate: number;
+  openRate: number;
+  clickThroughRate: number;
+  credentialCaptureRate: number;
+  reportRate: number;
+  dmarcPassRate: number;
+  spfAlignRate: number;
+  dkimAlignRate: number;
+  riskScore: number;
+  categories: string[];
+  departments: string[];
+  isBaselineOnly: boolean;
+  firstRunAt: number;
+  lastRunAt: number;
+  departmentBreakdown: CampaignDepartmentMetric[];
+}
+
+export function getSmtpCampaignComparison(options: {
+  range?: string;
+  includeBaseline?: boolean;
+}) {
+  const db = getDb();
+  const range =
+    options.range === '24h' || options.range === '7d' || options.range === '30d'
+      ? options.range
+      : 'all';
+  const includeBaseline = options.includeBaseline !== false;
+
+  const now = Date.now();
+  const cutoffMs =
+    range === '24h'
+      ? now - 24 * 3600 * 1000
+      : range === '7d'
+      ? now - 7 * 24 * 3600 * 1000
+      : range === '30d'
+      ? now - 30 * 24 * 3600 * 1000
+      : 0;
+
+  const conditions: string[] = [];
+  const params: any[] = [];
+  if (cutoffMs > 0) {
+    conditions.push('created_at >= ?');
+    params.push(cutoffMs);
+  }
+  if (!includeBaseline) {
+    conditions.push('is_baseline = 0');
+  }
+
+  const whereClause = conditions.length > 0 ? `WHERE ${conditions.join(' AND ')}` : '';
+  const rows = db
+    .prepare(`SELECT * FROM smtp_simulation_runs ${whereClause} ORDER BY created_at ASC`)
+    .all(...params) as SmtpSimulationRunRow[];
+
+  type DeptAcc = {
+    department: string;
+    runs: number;
+    recipients: number;
+    defended: number;
+    clicked: number;
+    submitted: number;
+    reported: number;
+  };
+
+  type CampaignAcc = {
+    campaignName: string;
+    runs: number;
+    recipients: number;
+    blocked: number;
+    quarantined: number;
+    delivered: number;
+    opened: number;
+    clicked: number;
+    submitted: number;
+    reported: number;
+    dmarcPass: number;
+    spfAligned: number;
+    dkimAligned: number;
+    baselineRuns: number;
+    categories: Set<string>;
+    departments: Set<string>;
+    firstRunAt: number;
+    lastRunAt: number;
+    deptMap: Map<string, DeptAcc>;
+  };
+
+  const map = new Map<string, CampaignAcc>();
+
+  for (const r of rows) {
+    const key = (r.campaign_name || 'Untitled Campaign').trim();
+    let acc = map.get(key);
+    if (!acc) {
+      acc = {
+        campaignName: key,
+        runs: 0,
+        recipients: 0,
+        blocked: 0,
+        quarantined: 0,
+        delivered: 0,
+        opened: 0,
+        clicked: 0,
+        submitted: 0,
+        reported: 0,
+        dmarcPass: 0,
+        spfAligned: 0,
+        dkimAligned: 0,
+        baselineRuns: 0,
+        categories: new Set<string>(),
+        departments: new Set<string>(),
+        firstRunAt: r.created_at,
+        lastRunAt: r.created_at,
+        deptMap: new Map<string, DeptAcc>(),
+      };
+      map.set(key, acc);
+    }
+
+    const isBlocked = Boolean(r.gateway_blocked || r.smtp_code >= 500 || r.expected_action === 'BLOCK');
+    const isQuarantined = !isBlocked && r.expected_action === 'QUARANTINE';
+    const isDefended = isBlocked || isQuarantined;
+
+    acc.runs += 1;
+    acc.recipients += r.recipient_count;
+    if (isBlocked) acc.blocked += 1;
+    else if (isQuarantined) acc.quarantined += 1;
+    else acc.delivered += 1;
+
+    acc.opened += r.opened_count;
+    acc.clicked += r.clicked_count;
+    acc.submitted += r.submitted_count;
+    acc.reported += r.reported_count;
+    if (String(r.dmarc_status).toLowerCase() === 'pass') acc.dmarcPass += 1;
+    if (r.spf_aligned) acc.spfAligned += 1;
+    if (r.dkim_aligned) acc.dkimAligned += 1;
+    if (r.is_baseline) acc.baselineRuns += 1;
+
+    if (r.category) acc.categories.add(r.category);
+    if (r.department) acc.departments.add(r.department);
+    if (r.created_at < acc.firstRunAt) acc.firstRunAt = r.created_at;
+    if (r.created_at > acc.lastRunAt) acc.lastRunAt = r.created_at;
+
+    const deptKey = r.department || 'Unassigned';
+    const dAcc = acc.deptMap.get(deptKey) || {
+      department: deptKey,
+      runs: 0,
+      recipients: 0,
+      defended: 0,
+      clicked: 0,
+      submitted: 0,
+      reported: 0,
+    };
+    dAcc.runs += 1;
+    dAcc.recipients += r.recipient_count;
+    if (isDefended) dAcc.defended += 1;
+    dAcc.clicked += r.clicked_count;
+    dAcc.submitted += r.submitted_count;
+    dAcc.reported += r.reported_count;
+    acc.deptMap.set(deptKey, dAcc);
+  }
+
+  const campaigns: CampaignComparisonStat[] = Array.from(map.values())
+    .map((acc) => {
+      const defenseRate = pct(acc.blocked + acc.quarantined, acc.runs);
+      const deliveryRate = pct(acc.delivered, acc.runs);
+      const openRate = pct(acc.opened, acc.recipients);
+      const clickThroughRate = pct(acc.clicked, acc.recipients);
+      const credentialCaptureRate = pct(acc.submitted, acc.recipients);
+      const reportRate = pct(acc.reported, acc.recipients);
+
+      // Composite awareness risk score (0–100): higher submission, CTR, and inbox delivery increase risk; high user reporting lowers risk.
+      const rawRisk =
+        credentialCaptureRate * 2.5 +
+        clickThroughRate * 1.1 +
+        deliveryRate * 0.25 -
+        reportRate * 0.35;
+      const riskScore = Math.max(0, Math.min(100, Math.round(rawRisk)));
+
+      const departmentBreakdown: CampaignDepartmentMetric[] = Array.from(acc.deptMap.values())
+        .map((d) => ({
+          department: d.department,
+          runs: d.runs,
+          recipients: d.recipients,
+          ctr: pct(d.clicked, d.recipients),
+          captureRate: pct(d.submitted, d.recipients),
+          reportRate: pct(d.reported, d.recipients),
+          defenseRate: pct(d.defended, d.runs),
+        }))
+        .sort((a, b) => b.captureRate - a.captureRate || b.ctr - a.ctr);
+
+      return {
+        campaignName: acc.campaignName,
+        runs: acc.runs,
+        recipients: acc.recipients,
+        blocked: acc.blocked,
+        quarantined: acc.quarantined,
+        delivered: acc.delivered,
+        opened: acc.opened,
+        clicked: acc.clicked,
+        submitted: acc.submitted,
+        reported: acc.reported,
+        blockRate: pct(acc.blocked, acc.runs),
+        quarantineRate: pct(acc.quarantined, acc.runs),
+        defenseRate,
+        deliveryRate,
+        openRate,
+        clickThroughRate,
+        credentialCaptureRate,
+        reportRate,
+        dmarcPassRate: pct(acc.dmarcPass, acc.runs),
+        spfAlignRate: pct(acc.spfAligned, acc.runs),
+        dkimAlignRate: pct(acc.dkimAligned, acc.runs),
+        riskScore,
+        categories: Array.from(acc.categories),
+        departments: Array.from(acc.departments),
+        isBaselineOnly: acc.baselineRuns === acc.runs,
+        firstRunAt: acc.firstRunAt,
+        lastRunAt: acc.lastRunAt,
+        departmentBreakdown,
+      };
+    })
+    .sort((a, b) => b.lastRunAt - a.lastRunAt);
+
+  return {
+    campaigns,
+    totalCampaigns: campaigns.length,
+    lastUpdated: Date.now(),
+  };
+}
+

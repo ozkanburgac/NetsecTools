@@ -4,8 +4,15 @@ import { useScanHistory } from '../hooks/useScanHistory';
 import { downloadJson } from '../utils/export';
 
 import { getApiUrl } from '../utils/api';
+import ReconScannerBar from './ReconScannerBar';
 
-export default function ZmapScanner({ initialTarget }: { initialTarget?: string | null }) {
+export default function ZmapScanner({
+  initialTarget,
+  onPivotTool,
+}: {
+  initialTarget?: string | null;
+  onPivotTool?: (toolId: string, target?: string) => void;
+}) {
   const [target, setTarget] = useState(initialTarget || '');
   const [port, setPort] = useState('80');
   const [rate, setRate] = useState('');
@@ -112,6 +119,7 @@ export default function ZmapScanner({ initialTarget }: { initialTarget?: string 
 
   return (
     <div className="space-y-6">
+      <ReconScannerBar activeTool="zmap" target={target} onPivotTool={onPivotTool} />
       <div className="bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 rounded-2xl p-6">
         <div className="flex justify-between items-center mb-4">
           <h3 className="text-lg font-medium">ZMap Scanner</h3>

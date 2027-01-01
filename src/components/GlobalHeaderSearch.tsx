@@ -323,6 +323,33 @@ export default function GlobalHeaderSearch({ tabs, onSelectTab }: GlobalHeaderSe
             </div>
           )}
 
+          {/* Unified 360° Target Dossier Primary Action for IP / Domain / Email */}
+          {(detectedEntity.type === 'ip' ||
+            detectedEntity.type === 'domain' ||
+            detectedEntity.type === 'email') && (
+            <div className="p-2">
+              <button
+                type="button"
+                data-testid="header-search-open-dossier"
+                onClick={() => handleExecuteAction('dossier', query)}
+                className="w-full text-left p-2.5 rounded-lg bg-blue-600/10 hover:bg-blue-600/15 text-blue-700 dark:text-blue-300 transition-colors flex items-center justify-between group"
+              >
+                <div className="flex items-center gap-2 min-w-0">
+                  <Radar size={15} className="text-blue-500 shrink-0" />
+                  <div className="min-w-0">
+                    <div className="font-semibold truncate">
+                      Open 360° Target Dossier for &quot;{query.trim()}&quot;
+                    </div>
+                    <div className="text-[10px] text-slate-500 dark:text-slate-400">
+                      Live DNS &amp; email posture, IOC hits, CMDB, SIEM logs, SOC cases &amp; EDL
+                    </div>
+                  </div>
+                </div>
+                <ArrowRight size={13} className="shrink-0" />
+              </button>
+            </div>
+          )}
+
           {/* Quick Action Routing Suggestions Based on Entity Type */}
           {detectedEntity.type === 'ip' && (
             <div className="p-2 space-y-1">

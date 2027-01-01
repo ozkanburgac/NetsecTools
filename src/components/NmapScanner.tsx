@@ -64,6 +64,7 @@ import { isValidTarget } from '../utils/validation';
 import { getApiUrl } from '../utils/api';
 import { useToast } from './Toast';
 import { clsx } from 'clsx';
+import ReconScannerBar from './ReconScannerBar';
 
 export interface NmapScanMeta {
   engine: 'nmap-binary' | 'node-tcp-probe';
@@ -506,7 +507,13 @@ function buildFlagsPreview(params: {
   return parts.length > 0 ? parts.join(' ') : '-sT -T4';
 }
 
-export default function NmapScanner({ initialTarget }: { initialTarget?: string | null }) {
+export default function NmapScanner({
+  initialTarget,
+  onPivotTool,
+}: {
+  initialTarget?: string | null;
+  onPivotTool?: (toolId: string, target?: string) => void;
+}) {
   const [target, setTarget] = useState(initialTarget || 'scanme.nmap.org');
 
   // Core scan mode & technique
@@ -1686,6 +1693,7 @@ export default function NmapScanner({ initialTarget }: { initialTarget?: string 
 
   return (
     <div className="space-y-6">
+      <ReconScannerBar activeTool="nmap" target={target} onPivotTool={onPivotTool} />
       {/* Scanner Configuration Card */}
       <div className="bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 rounded-2xl p-6 space-y-5">
         {/* Top Header */}

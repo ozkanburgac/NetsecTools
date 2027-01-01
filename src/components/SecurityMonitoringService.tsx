@@ -55,6 +55,7 @@ import SecMonAssetMonitorPanel from './SecMonAssetMonitorPanel';
 import SecMonThreatTimeline from './SecMonThreatTimeline';
 import SecMonPingPanel from './SecMonPingPanel';
 import type { DriftSoarSandboxPayload } from './SecMonDriftMonitorPanel';
+import ReconScannerBar from './ReconScannerBar';
 
 const QUICK_THREAT_SIMULATIONS = [
   {
@@ -139,12 +140,14 @@ function getAlertCardClass(alert: SecurityAlert) {
 interface SecurityMonitoringServiceProps {
   onSendToSoarSandbox?: (payload: DriftSoarSandboxPayload) => void;
   onNavigateTab?: (tabId: string) => void;
+  onPivotTool?: (toolId: string, target?: string) => void;
   initialPingTarget?: string | null;
 }
 
 export default function SecurityMonitoringService({
   onSendToSoarSandbox,
   onNavigateTab,
+  onPivotTool,
   initialPingTarget,
 }: SecurityMonitoringServiceProps = {}) {
   const { showToast } = useToast();
@@ -1383,6 +1386,13 @@ export default function SecurityMonitoringService({
         isCompact ? 'p-4 space-y-4' : 'p-6 space-y-6'
       } shadow-xs`}
     >
+      <ReconScannerBar
+        activeTool="secmon"
+        target={initialPingTarget || monitoredCidrs.find((c) => c.enabled)?.cidr || null}
+        onPivotTool={
+          onPivotTool || (onNavigateTab ? (toolId) => onNavigateTab(toolId) : undefined)
+        }
+      />
       {/* Header */}
       <div className="flex flex-col md:flex-row md:items-center justify-between gap-4 border-b border-slate-200 dark:border-slate-800 pb-5">
         <div>

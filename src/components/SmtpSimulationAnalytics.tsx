@@ -17,14 +17,24 @@ import {
   Trash2,
   Loader2,
   BarChart3,
-  Pause,
   Play,
   Edit3,
   Check,
   X,
+  Bell,
+  GitCompareArrows,
+  FileText,
+  Briefcase,
 } from 'lucide-react';
 import { apiClient } from '../utils/api';
 import { useToast } from './Toast';
+import SmtpWebhookPanel from './SmtpWebhookPanel';
+import SmtpCampaignCompare from './SmtpCampaignCompare';
+import SmtpCampaignEngagementCharts, {
+  type ActiveCampaignStat,
+  type EngagementFunnelStage,
+} from './SmtpCampaignEngagementCharts';
+import ExecutivePostureReportModal from './ExecutivePostureReportModal';
 
 interface AnalyticsSummary {
   totalRuns: number;
@@ -44,6 +54,8 @@ interface AnalyticsSummary {
   clickThroughRate: number;
   credentialCaptureRate: number;
   reportRate: number;
+  openToClickRate?: number;
+  clickToSubmitRate?: number;
   baselineCount: number;
   liveRunCount: number;
   lastUpdated: number;
@@ -63,6 +75,7 @@ interface TimelinePoint {
   submitted: number;
   reported: number;
   blockRate: number;
+  openRate?: number;
   clickRate: number;
   captureRate: number;
   reportRate: number;
@@ -127,8 +140,11 @@ interface RecentRunItem {
 interface AnalyticsSnapshot {
   summary: AnalyticsSummary;
   availableDepartments: string[];
+  availableCampaigns?: string[];
   timeline: TimelinePoint[];
   departments: DepartmentStat[];
+  activeCampaigns?: ActiveCampaignStat[];
+  engagementFunnel?: EngagementFunnelStage[];
   byCategory: CategoryStat[];
   recentRuns: RecentRunItem[];
 }
@@ -137,6 +153,7 @@ interface SmtpSimulationAnalyticsProps {
   refreshTrigger: number;
   defaultHost: string;
   defaultDepartment: string;
+  onNavigateTab?: (tabId: string) => void;
 }
 
 const CHART_COLORS = {
@@ -188,13 +205,23 @@ export default function SmtpSimulationAnalytics({
   refreshTrigger,
   defaultHost,
   defaultDepartment,
+  onNavigateTab,
 }: SmtpSimulationAnalyticsProps) {
   const { showToast } = useToast();
+  const [activeView, setActiveView] = useState<'charts' | 'compare' | 'webhooks'>('charts');
+  const [enabledWebhookCount, setEnabledWebhookCount] = useState<number>(0);
+  const [webhookRefreshTrigger, setWebhookRefreshTrigger] = useState<number>(0);
   const [range, setRange] = useState<'24h' | '7d' | '30d' | 'all'>('all');
   const [departmentFilter, setDepartmentFilter] = useState<string>('All');
+  const [campaignFilter, setCampaignFilter] = useState<string>('All');
   const [includeBaseline, setIncludeBaseline] = useState<boolean>(true);
   const [liveSync, setLiveSync] = useState<boolean>(true);
+  const [streamConnected, setStreamConnected] = useState<boolean>(false);
+  const [tickingRunId, setTickingRunId] = useState<number | null>(null);
   const [timelineMetric, setTimelineMetric] = useState<'counts' | 'rates'>('counts');
+  const [showExecReport, setShowExecReport] = useState<boolean>(false);
+  const [escalatingRunId, setEscalatingRunId] = useState<number | null>(null);
+  const [lastEscalatedCase, setLastEscalatedCase] = useState<string | null>(null);
 
   const [snapshot, setSnapshot] = useState<AnalyticsSnapshot | null>(null);
   const [loading, setLoading] = useState<boolean>(true);
@@ -235,6 +262,7 @@ export default function SmtpSimulationAnalytics({
           params: {
             range,
             department: departmentFilter,
+            campaign: campaignFilter,
             includeBaseline: String(includeBaseline),
           },
         });
@@ -247,7 +275,7 @@ export default function SmtpSimulationAnalytics({
         setRefreshing(false);
       }
     },
-    [range, departmentFilter, includeBaseline]
+    [range, departmentFilter, campaignFilter, includeBaseline]
   );
 
   useEffect(() => {
@@ -256,24 +284,97 @@ export default function SmtpSimulationAnalytics({
   }, [fetchAnalytics, refreshTrigger]);
 
   useEffect(() => {
-    if (!liveSync) return;
-    const timer = window.setInterval(() => {
+    let active = true;
+    apiClient
+      .get('/api/smtp/webhooks', { params: { limit: 1 } })
+      .then((res) => {
+        if (!active) return;
+        const list = Array.isArray(res.data?.channels) ? res.data.channels : [];
+        setEnabledWebhookCount(list.filter((c: any) => c.enabled).length);
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, [refreshTrigger, webhookRefreshTrigger]);
+
+  // Real-time Server-Sent Events stream with graceful fallback polling
+  useEffect(() => {
+    if (!liveSync || activeView !== 'charts') {
+      setStreamConnected(false);
+      return;
+    }
+
+    let es: EventSource | null = null;
+    try {
+      es = new EventSource('/api/smtp/analytics/stream');
+      es.addEventListener('connected', () => {
+        setStreamConnected(true);
+      });
+      es.addEventListener('analytics_update', () => {
+        fetchAnalytics(true);
+      });
+      es.onerror = () => {
+        setStreamConnected(false);
+      };
+    } catch {
+      setStreamConnected(false);
+    }
+
+    const fallbackTimer = window.setInterval(() => {
       fetchAnalytics(true);
-    }, 5000);
-    return () => window.clearInterval(timer);
-  }, [liveSync, fetchAnalytics]);
+    }, 10000);
+
+    return () => {
+      es?.close();
+      setStreamConnected(false);
+      window.clearInterval(fallbackTimer);
+    };
+  }, [liveSync, activeView, fetchAnalytics]);
+
+  const handleQuickEngagementEvent = async (
+    runId: number,
+    eventType: 'opened' | 'clicked' | 'submitted' | 'reported'
+  ) => {
+    setTickingRunId(runId);
+    try {
+      const res = await apiClient.post(`/api/smtp/analytics/runs/${runId}/event`, { eventType });
+      const deliveries = Array.isArray(res.data?.webhookDeliveries) ? res.data.webhookDeliveries : [];
+      if (deliveries.length > 0) {
+        setWebhookRefreshTrigger((v) => v + 1);
+        showToast(
+          `Recorded +1 ${eventType} event and dispatched ${deliveries.length} webhook alert${deliveries.length === 1 ? '' : 's'}.`,
+          'success'
+        );
+      }
+      fetchAnalytics(true);
+    } catch (err: any) {
+      showToast(err?.response?.data?.error || 'Could not record live engagement event.', 'error');
+    } finally {
+      setTickingRunId(null);
+    }
+  };
 
   const handleLogDrill = async (e: React.FormEvent) => {
     e.preventDefault();
     setSubmittingDrill(true);
     try {
-      await apiClient.post('/api/smtp/analytics/drill', {
+      const res = await apiClient.post('/api/smtp/analytics/drill', {
         ...drillForm,
         host: defaultHost || 'mailgw.corp.local',
         templateName: `${drillForm.category} Exercise`,
       });
       setShowLogForm(false);
-      showToast('Logged awareness drill metrics to real-time charts.', 'success');
+      const deliveries = Array.isArray(res.data?.webhookDeliveries) ? res.data.webhookDeliveries : [];
+      if (deliveries.length > 0) {
+        setWebhookRefreshTrigger((v) => v + 1);
+        showToast(
+          `Logged drill metrics and dispatched ${deliveries.length} webhook alert${deliveries.length === 1 ? '' : 's'}.`,
+          'success'
+        );
+      } else {
+        showToast('Logged awareness drill metrics to real-time charts.', 'success');
+      }
       fetchAnalytics(true);
     } catch (err: any) {
       showToast(err?.response?.data?.error || 'Could not log drill metrics.', 'error');
@@ -284,9 +385,18 @@ export default function SmtpSimulationAnalytics({
 
   const handleSaveRunEdit = async (id: number) => {
     try {
-      await apiClient.patch(`/api/smtp/analytics/runs/${id}/outcomes`, editValues);
+      const res = await apiClient.patch(`/api/smtp/analytics/runs/${id}/outcomes`, editValues);
       setEditingRunId(null);
-      showToast('Updated run interaction outcomes.', 'success');
+      const deliveries = Array.isArray(res.data?.webhookDeliveries) ? res.data.webhookDeliveries : [];
+      if (deliveries.length > 0) {
+        setWebhookRefreshTrigger((v) => v + 1);
+        showToast(
+          `Updated outcomes and triggered ${deliveries.length} webhook alert${deliveries.length === 1 ? '' : 's'}.`,
+          'success'
+        );
+      } else {
+        showToast('Updated run interaction outcomes.', 'success');
+      }
       fetchAnalytics(true);
     } catch (err: any) {
       showToast(err?.response?.data?.error || 'Failed to update outcomes.', 'error');
@@ -310,6 +420,54 @@ export default function SmtpSimulationAnalytics({
       fetchAnalytics(true);
     } catch {
       showToast('Could not clear baseline records.', 'error');
+    }
+  };
+
+  const handleEscalateRun = async (run: RecentRunItem) => {
+    setEscalatingRunId(run.id);
+    try {
+      const capturePct = run.recipientCount > 0 ? Math.round((run.submittedCount / run.recipientCount) * 100) : 0;
+      const clickPct = run.recipientCount > 0 ? Math.round((run.clickedCount / run.recipientCount) * 100) : 0;
+      const severity =
+        run.submittedCount >= 3 || capturePct >= 15
+          ? 'Critical'
+          : run.submittedCount > 0 || !run.gatewayBlocked || clickPct >= 20
+          ? 'High'
+          : 'Medium';
+      const title = `SMTP Phishing Exposure: ${run.templateName} (${run.department})`;
+      const summary = [
+        `Campaign "${run.campaignName}" (${run.category}) targeting ${run.department} via ${run.host}:${run.port}.`,
+        `Gateway verdict: ${run.gatewayBlocked ? 'Blocked' : run.expectedAction} (SMTP ${run.smtpCode}, DMARC ${run.dmarcStatus || 'n/a'}).`,
+        `Telemetry: ${run.recipientCount} sent, ${run.openedCount} opened, ${run.clickedCount} clicked (${clickPct}%), ${run.submittedCount} credentials submitted (${capturePct}%), ${run.reportedCount} reported.`,
+      ].join(' ');
+
+      const res = await apiClient.post('/api/smtp/escalate-soc', {
+        title,
+        summary,
+        severity,
+        sourceType: 'phishing-simulation',
+        host: run.host,
+        department: run.department,
+        campaignName: run.campaignName,
+        metrics: {
+          runId: run.id,
+          smtpCode: run.smtpCode,
+          gatewayBlocked: run.gatewayBlocked,
+          recipients: run.recipientCount,
+          clicked: run.clickedCount,
+          submitted: run.submittedCount,
+          reported: run.reportedCount,
+        },
+        tags: ['smtp-tester', 'phishing-sim', run.department.toLowerCase()],
+      });
+
+      const caseNo = res.data?.socCase?.caseNumber || res.data?.socCase?.id || 'SOC Case';
+      setLastEscalatedCase(caseNo);
+      showToast(`Escalated to ${caseNo} and logged SIEM syslog event.`, 'success');
+    } catch (err: any) {
+      showToast(err?.response?.data?.error || 'Failed to escalate run to SOC.', 'error');
+    } finally {
+      setEscalatingRunId(null);
     }
   };
 
@@ -362,76 +520,163 @@ export default function SmtpSimulationAnalytics({
           </div>
 
           <div className="flex items-center gap-2 flex-wrap">
-            {/* Time Range Segmented Filter */}
-            <div className="flex items-center gap-0.5 p-0.5 ui-radius-sm border border-slate-200 dark:border-slate-800 text-[11px]">
-              {(['24h', '7d', '30d', 'all'] as const).map((r) => (
-                <button
-                  key={r}
-                  type="button"
-                  onClick={() => setRange(r)}
-                  className={`px-2.5 py-1 ui-radius-sm font-medium transition-colors whitespace-nowrap uppercase ${
-                    range === r
-                      ? 'ui-accent-soft font-semibold'
-                      : 'text-slate-500 hover:text-slate-900 dark:hover:text-slate-100'
-                  }`}
-                >
-                  {r}
-                </button>
-              ))}
+            {/* Sub-view Switcher: Charts & Trends | Campaign Compare | Webhook Alerts */}
+            <div className="flex items-center gap-0.5 p-0.5 ui-radius-sm border border-slate-200 dark:border-slate-800 text-xs">
+              <button
+                type="button"
+                data-testid="analytics-subtab-charts"
+                onClick={() => setActiveView('charts')}
+                className={`px-2.5 py-1 ui-radius-sm font-medium inline-flex items-center gap-1.5 transition-colors whitespace-nowrap ${
+                  activeView === 'charts'
+                    ? 'ui-accent-soft font-semibold'
+                    : 'text-slate-500 hover:text-slate-900 dark:hover:text-slate-100'
+                }`}
+              >
+                <BarChart3 size={12} />
+                <span>Charts &amp; Trends</span>
+              </button>
+              <button
+                type="button"
+                data-testid="analytics-subtab-compare"
+                onClick={() => setActiveView('compare')}
+                className={`px-2.5 py-1 ui-radius-sm font-medium inline-flex items-center gap-1.5 transition-colors whitespace-nowrap ${
+                  activeView === 'compare'
+                    ? 'ui-accent-soft font-semibold'
+                    : 'text-slate-500 hover:text-slate-900 dark:hover:text-slate-100'
+                }`}
+              >
+                <GitCompareArrows size={12} />
+                <span>Campaign Compare</span>
+              </button>
+              <button
+                type="button"
+                data-testid="analytics-subtab-webhooks"
+                onClick={() => setActiveView('webhooks')}
+                className={`px-2.5 py-1 ui-radius-sm font-medium inline-flex items-center gap-1.5 transition-colors whitespace-nowrap ${
+                  activeView === 'webhooks'
+                    ? 'ui-accent-soft font-semibold'
+                    : 'text-slate-500 hover:text-slate-900 dark:hover:text-slate-100'
+                }`}
+              >
+                <Bell size={12} />
+                <span>
+                  Webhook Alerts{enabledWebhookCount > 0 ? ` (${enabledWebhookCount})` : ''}
+                </span>
+              </button>
             </div>
 
-            <select
-              aria-label="Filter analytics by department"
-              value={departmentFilter}
-              onChange={(e) => setDepartmentFilter(e.target.value)}
-              className="px-2.5 py-1.5 ui-radius-sm bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-xs text-slate-700 dark:text-slate-200"
-            >
-              <option value="All">All Departments</option>
-              {(snapshot?.availableDepartments || []).map((dept) => (
-                <option key={dept} value={dept}>
-                  {dept}
-                </option>
-              ))}
-            </select>
+            {(activeView === 'charts' || activeView === 'compare') && (
+              /* Time Range Segmented Filter */
+              <div className="flex items-center gap-0.5 p-0.5 ui-radius-sm border border-slate-200 dark:border-slate-800 text-[11px]">
+                {(['24h', '7d', '30d', 'all'] as const).map((r) => (
+                  <button
+                    key={r}
+                    type="button"
+                    onClick={() => setRange(r)}
+                    className={`px-2.5 py-1 ui-radius-sm font-medium transition-colors whitespace-nowrap uppercase ${
+                      range === r
+                        ? 'ui-accent-soft font-semibold'
+                        : 'text-slate-500 hover:text-slate-900 dark:hover:text-slate-100'
+                    }`}
+                  >
+                    {r}
+                  </button>
+                ))}
+              </div>
+            )}
 
-            <button
-              type="button"
-              onClick={() => setLiveSync((v) => !v)}
-              className={`px-2.5 py-1.5 ui-radius-sm border text-xs font-medium inline-flex items-center gap-1.5 whitespace-nowrap transition-colors ${
-                liveSync
-                  ? 'border-emerald-500/40 text-emerald-700 dark:text-emerald-400 bg-emerald-500/5'
-                  : 'border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-400'
-              }`}
-              title="Toggle 5-second live polling"
-            >
-              {liveSync ? <Pause size={12} /> : <Play size={12} />}
-              <span>{liveSync ? 'Live Sync' : 'Paused'}</span>
-            </button>
+            {activeView === 'charts' && (
+              <>
 
-            <button
-              type="button"
-              onClick={() => fetchAnalytics(true)}
-              disabled={refreshing}
-              className="p-1.5 ui-radius-sm border border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors"
-              aria-label="Refresh analytics"
-              title="Refresh now"
-            >
-              <RefreshCw size={13} className={refreshing ? 'animate-spin' : ''} />
-            </button>
+                <select
+                  aria-label="Filter analytics by active campaign"
+                  value={campaignFilter}
+                  onChange={(e) => setCampaignFilter(e.target.value)}
+                  className="px-2.5 py-1.5 ui-radius-sm bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-xs text-slate-700 dark:text-slate-200 max-w-[175px]"
+                >
+                  <option value="All">All Campaigns</option>
+                  {(snapshot?.availableCampaigns || []).map((camp) => (
+                    <option key={camp} value={camp}>
+                      {camp}
+                    </option>
+                  ))}
+                </select>
 
-            <button
-              type="button"
-              onClick={() => setShowLogForm((v) => !v)}
-              className="px-3 py-1.5 ui-radius-sm ui-accent-solid text-xs font-semibold inline-flex items-center gap-1.5 whitespace-nowrap"
-            >
-              <Plus size={13} />
-              <span>Log Drill Result</span>
-            </button>
+                <select
+                  aria-label="Filter analytics by department"
+                  value={departmentFilter}
+                  onChange={(e) => setDepartmentFilter(e.target.value)}
+                  className="px-2.5 py-1.5 ui-radius-sm bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-xs text-slate-700 dark:text-slate-200"
+                >
+                  <option value="All">All Departments</option>
+                  {(snapshot?.availableDepartments || []).map((dept) => (
+                    <option key={dept} value={dept}>
+                      {dept}
+                    </option>
+                  ))}
+                </select>
+
+                <button
+                  type="button"
+                  onClick={() => setLiveSync((v) => !v)}
+                  className={`px-2.5 py-1.5 ui-radius-sm border text-xs font-medium inline-flex items-center gap-1.5 whitespace-nowrap transition-colors ${
+                    liveSync
+                      ? 'border-emerald-500/40 text-emerald-700 dark:text-emerald-400 bg-emerald-500/5'
+                      : 'border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-400'
+                  }`}
+                  title={streamConnected ? 'Live SSE stream connected' : 'Toggle real-time live sync'}
+                >
+                  {liveSync ? (
+                    <span
+                      className={`w-1.5 h-1.5 rounded-full ${
+                        streamConnected ? 'bg-emerald-500 animate-pulse' : 'bg-emerald-500/60'
+                      }`}
+                    />
+                  ) : (
+                    <Play size={12} />
+                  )}
+                  <span>{liveSync ? (streamConnected ? 'Live Stream' : 'Live Sync') : 'Paused'}</span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => fetchAnalytics(true)}
+                  disabled={refreshing}
+                  className="p-1.5 ui-radius-sm border border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors"
+                  aria-label="Refresh analytics"
+                  title="Refresh now"
+                >
+                  <RefreshCw size={13} className={refreshing ? 'animate-spin' : ''} />
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => setShowLogForm((v) => !v)}
+                  className="px-3 py-1.5 ui-radius-sm ui-accent-solid text-xs font-semibold inline-flex items-center gap-1.5 whitespace-nowrap"
+                >
+                  <Plus size={13} />
+                  <span>Log Drill Result</span>
+                </button>
+              </>
+            )}
+
+            {(activeView === 'charts' || activeView === 'compare') && (
+              <button
+                type="button"
+                data-testid="smtp-analytics-exec-report-btn"
+                onClick={() => setShowExecReport(true)}
+                className="px-2.5 py-1.5 ui-radius-sm border border-slate-200 dark:border-slate-700 text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 inline-flex items-center gap-1.5 whitespace-nowrap transition-colors"
+                title="Generate Executive Security Posture PDF & HTML Report"
+              >
+                <FileText size={13} />
+                <span>Executive Report</span>
+              </button>
+            )}
           </div>
         </div>
 
         {/* Baseline Controls Row */}
-        {s && s.baselineCount > 0 && (
+        {(activeView === 'charts' || activeView === 'compare') && s && s.baselineCount > 0 && (
           <div className="pt-3 border-t border-slate-200/70 dark:border-slate-800/80 flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-500">
             <label className="inline-flex items-center gap-2 cursor-pointer select-none">
               <input
@@ -453,7 +698,7 @@ export default function SmtpSimulationAnalytics({
         )}
 
         {/* Log Awareness Drill Result Form */}
-        {showLogForm && (
+        {activeView === 'charts' && showLogForm && (
           <form
             onSubmit={handleLogDrill}
             className="pt-4 border-t border-slate-200/70 dark:border-slate-800/80 space-y-3 text-xs"
@@ -562,7 +807,19 @@ export default function SmtpSimulationAnalytics({
         )}
       </div>
 
-      {loading && !snapshot ? (
+      {activeView === 'webhooks' ? (
+        <SmtpWebhookPanel
+          availableDepartments={snapshot?.availableDepartments || []}
+          refreshTrigger={refreshTrigger + webhookRefreshTrigger}
+          onEnabledCountChange={setEnabledWebhookCount}
+        />
+      ) : activeView === 'compare' ? (
+        <SmtpCampaignCompare
+          range={range}
+          includeBaseline={includeBaseline}
+          refreshTrigger={refreshTrigger + webhookRefreshTrigger}
+        />
+      ) : loading && !snapshot ? (
         <div className="ui-surface-card p-12 flex items-center justify-center gap-2 text-xs text-slate-500">
           <Loader2 size={15} className="animate-spin" />
           <span>Loading simulation analytics...</span>
@@ -706,15 +963,28 @@ export default function SmtpSimulationAnalytics({
                     </>
                   ) : (
                     <>
+                      <Area type="monotone" dataKey="openRate" name="Open Rate" stroke={CHART_COLORS.primary} fill="transparent" strokeWidth={1.5} strokeDasharray="4 3" />
                       <Area type="monotone" dataKey="reportRate" name="Report Rate" stroke={CHART_COLORS.reported} fill="url(#smtpGradReported)" strokeWidth={2} />
                       <Area type="monotone" dataKey="clickRate" name="Click-Through Rate" stroke={CHART_COLORS.clicked} fill="url(#smtpGradClicked)" strokeWidth={2} />
-                      <Area type="monotone" dataKey="captureRate" name="Capture Rate" stroke={CHART_COLORS.submitted} fill="url(#smtpGradSubmitted)" strokeWidth={2} />
+                      <Area type="monotone" dataKey="captureRate" name="Credential Submission Rate" stroke={CHART_COLORS.submitted} fill="url(#smtpGradSubmitted)" strokeWidth={2} />
                     </>
                   )}
                 </AreaChart>
               </ResponsiveContainer>
             </div>
           </div>
+
+          {/* Active Campaigns CTR & Credential Submission Metrics + Recipient Engagement Pipeline */}
+          {(snapshot?.activeCampaigns?.length || 0) > 0 && (
+            <SmtpCampaignEngagementCharts
+              activeCampaigns={snapshot?.activeCampaigns || []}
+              engagementFunnel={snapshot?.engagementFunnel || []}
+              selectedCampaign={campaignFilter}
+              onSelectCampaign={setCampaignFilter}
+              openToClickRate={s.openToClickRate ?? 0}
+              clickToSubmitRate={s.clickToSubmitRate ?? 0}
+            />
+          )}
 
           {/* Side-by-Side: Vector Success Rates & Department Click-Through Analytics */}
           <div className="grid grid-cols-1 xl:grid-cols-2 gap-6">
@@ -792,13 +1062,25 @@ export default function SmtpSimulationAnalytics({
 
           {/* Recent Runs & Awareness Drill Log */}
           <div className="ui-surface-card overflow-hidden">
-            <div className="px-5 py-3.5 border-b border-slate-200/70 dark:border-slate-800/80 flex items-center justify-between gap-2">
+            <div className="px-5 py-3.5 border-b border-slate-200/70 dark:border-slate-800/80 flex flex-wrap items-center justify-between gap-2">
               <div className="text-sm font-semibold text-slate-900 dark:text-slate-100">
                 Recent Simulations &amp; Drill Logs ({snapshot?.recentRuns.length || 0})
               </div>
-              <span className="text-[11px] font-mono tabular-nums text-slate-400">
-                Updated {new Date(s.lastUpdated).toLocaleTimeString([], { hour12: false })}
-              </span>
+              <div className="flex items-center gap-3">
+                {lastEscalatedCase && (
+                  <button
+                    type="button"
+                    onClick={() => onNavigateTab?.('soccases')}
+                    className="inline-flex items-center gap-1.5 text-[11px] font-medium text-emerald-700 dark:text-emerald-400 hover:underline whitespace-nowrap"
+                  >
+                    <Briefcase size={11} />
+                    <span>Opened {lastEscalatedCase} → View SOC Cases</span>
+                  </button>
+                )}
+                <span className="text-[11px] font-mono tabular-nums text-slate-400">
+                  Updated {new Date(s.lastUpdated).toLocaleTimeString([], { hour12: false })}
+                </span>
+              </div>
             </div>
             <div className="overflow-x-auto">
               <table className="w-full text-xs text-left">
@@ -899,6 +1181,48 @@ export default function SmtpSimulationAnalytics({
                             <td className="px-3 py-2.5 text-right font-mono tabular-nums text-red-600 dark:text-red-400">{run.submittedCount}</td>
                             <td className="px-3 py-2.5 text-right font-mono tabular-nums text-emerald-600 dark:text-emerald-400">{run.reportedCount}</td>
                             <td className="px-5 py-2.5 text-right whitespace-nowrap">
+                              <div className="inline-flex items-center gap-1 mr-1.5 font-mono text-[10px]">
+                                <button
+                                  type="button"
+                                  disabled={tickingRunId === run.id}
+                                  onClick={() => handleQuickEngagementEvent(run.id, 'opened')}
+                                  className="px-1.5 py-0.5 ui-radius-sm border border-slate-200 dark:border-slate-700 text-slate-500 hover:text-blue-600 dark:hover:text-blue-400 hover:border-blue-400/50 disabled:opacity-40"
+                                  title="Record +1 recipient email open"
+                                  aria-label={`Record open for ${run.campaignName}`}
+                                >
+                                  +O
+                                </button>
+                                <button
+                                  type="button"
+                                  disabled={tickingRunId === run.id}
+                                  onClick={() => handleQuickEngagementEvent(run.id, 'clicked')}
+                                  className="px-1.5 py-0.5 ui-radius-sm border border-slate-200 dark:border-slate-700 text-amber-600 dark:text-amber-400 hover:border-amber-400/60 disabled:opacity-40"
+                                  title="Record +1 link click-through"
+                                  aria-label={`Record click for ${run.campaignName}`}
+                                >
+                                  +C
+                                </button>
+                                <button
+                                  type="button"
+                                  disabled={tickingRunId === run.id}
+                                  onClick={() => handleQuickEngagementEvent(run.id, 'submitted')}
+                                  className="px-1.5 py-0.5 ui-radius-sm border border-slate-200 dark:border-slate-700 text-red-600 dark:text-red-400 hover:border-red-400/60 disabled:opacity-40"
+                                  title="Record +1 simulated credential submission"
+                                  aria-label={`Record submission for ${run.campaignName}`}
+                                >
+                                  +S
+                                </button>
+                                <button
+                                  type="button"
+                                  disabled={tickingRunId === run.id}
+                                  onClick={() => handleQuickEngagementEvent(run.id, 'reported')}
+                                  className="px-1.5 py-0.5 ui-radius-sm border border-slate-200 dark:border-slate-700 text-emerald-600 dark:text-emerald-400 hover:border-emerald-400/60 disabled:opacity-40"
+                                  title="Record +1 user report to SOC"
+                                  aria-label={`Record report for ${run.campaignName}`}
+                                >
+                                  +R
+                                </button>
+                              </div>
                               <button
                                 type="button"
                                 onClick={() => {
@@ -916,6 +1240,20 @@ export default function SmtpSimulationAnalytics({
                                 aria-label={`Edit outcomes for ${run.templateName}`}
                               >
                                 <Edit3 size={12} />
+                              </button>
+                              <button
+                                type="button"
+                                disabled={escalatingRunId === run.id}
+                                onClick={() => handleEscalateRun(run)}
+                                className="p-1 text-slate-400 hover:text-amber-600 dark:hover:text-amber-400 mr-1 disabled:opacity-40"
+                                title="Escalate run to SOC Case & SIEM Syslog"
+                                aria-label={`Escalate ${run.templateName} to SOC`}
+                              >
+                                {escalatingRunId === run.id ? (
+                                  <Loader2 size={12} className="animate-spin" />
+                                ) : (
+                                  <Briefcase size={12} />
+                                )}
                               </button>
                               <button
                                 type="button"
@@ -938,6 +1276,13 @@ export default function SmtpSimulationAnalytics({
           </div>
         </>
       )}
+
+      <ExecutivePostureReportModal
+        open={showExecReport}
+        onClose={() => setShowExecReport(false)}
+        range={range}
+        includeBaseline={includeBaseline}
+      />
     </div>
   );
 }

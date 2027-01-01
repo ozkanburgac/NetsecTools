@@ -38,6 +38,7 @@ import {
   Plus,
   X,
   Repeat,
+  Grid3X3,
 } from 'lucide-react';
 import { clsx } from 'clsx';
 import { twMerge } from 'tailwind-merge';
@@ -54,7 +55,7 @@ import WebAnalysis from './components/WebAnalysis';
 import PasswordGenerator from './components/PasswordGenerator';
 import SettingsView from './components/SettingsView';
 import EmailTester from './components/EmailTester';
-import SmtpTester from './components/SmtpTester';
+import SmtpTester, { type SmtpTesterTabId } from './components/SmtpTester';
 import PcapAnalyzer from './components/PcapAnalyzer';
 import BrowserFingerprint from './components/BrowserFingerprint';
 import NetworkMap from './components/NetworkMap';
@@ -103,6 +104,10 @@ import MultiTenantPortalView from './components/MultiTenantPortalView';
 import GlobalAlertDrawer, { useGlobalAlertFeed } from './components/GlobalAlertDrawer';
 import GlobalCommandPalette from './components/GlobalCommandPalette';
 import UnifiedSchedulerDrawer from './components/UnifiedSchedulerDrawer';
+import ExecutivePostureReportModal from './components/ExecutivePostureReportModal';
+import DashboardPostureDriftWidget from './components/DashboardPostureDriftWidget';
+import TargetDossierDrawer from './components/TargetDossierDrawer';
+import AttackSurfaceMatrixView from './components/AttackSurfaceMatrixView';
 import {
   useWorkspaceNavigation,
   MINIMAL_WIDGET_IDS,
@@ -161,6 +166,13 @@ function AppContent({
   const [globalTarget, setGlobalTarget] = useState<string | null>(null);
   const [isCommandPaletteOpen, setIsCommandPaletteOpen] = useState(false);
   const [isSchedulerOpen, setIsSchedulerOpen] = useState(false);
+  const [isExecReportOpen, setIsExecReportOpen] = useState(false);
+  const [dossierState, setDossierState] = useState<{ isOpen: boolean; target: string | null }>({
+    isOpen: false,
+    target: null,
+  });
+  const [smtpInitialTab, setSmtpInitialTab] = useState<SmtpTesterTabId | undefined>(undefined);
+  const [smtpPostureSubView, setSmtpPostureSubView] = useState<'audit' | 'watchlist'>('audit');
   const [isAddingView, setIsAddingView] = useState(false);
   const [newViewName, setNewViewName] = useState('');
 
@@ -256,6 +268,11 @@ function AppContent({
             }
             localStorage.setItem('netsec_migrated_hybrid_modules_v1', '1');
           }
+          const migratedEasm = localStorage.getItem('netsec_migrated_easm_v1');
+          if (!migratedEasm) {
+            if (!next.includes('easm')) next = [...next, 'easm'];
+            localStorage.setItem('netsec_migrated_easm_v1', '1');
+          }
           // Strip retired duplicate modules (Port Scanner & standalone Ping Monitor)
           next = next.filter((id) => id !== 'portscan' && id !== 'ping');
           localStorage.setItem('netsec_enabled_tabs', JSON.stringify(next));
@@ -271,9 +288,10 @@ function AppContent({
     localStorage.setItem('netsec_migrated_soarhub_v1', '1');
     localStorage.setItem('netsec_migrated_compliance_v1', '1');
     localStorage.setItem('netsec_migrated_hybrid_modules_v1', '1');
+    localStorage.setItem('netsec_migrated_easm_v1', '1');
     return [
       'dashboard', 'compliance', 'bas', 'detectionstudio', 'cmdb', 'dockerposture', 'deception', 'tenantportal',
-      'metadefender', 'secmon', 'syslogsiem', 'soccases', 'soarhub', 'threathistory', 'networkmap', 'reportgen',
+      'metadefender', 'secmon', 'easm', 'syslogsiem', 'soccases', 'soarhub', 'threathistory', 'networkmap', 'reportgen',
       'iocdb', 'threatgeomap', 'fingerprint', 'dns', 'nmap', 'zmap',
       'nettools', 'webanalysis', 'smtp', 'emailtest', 'webshell', 'vulnscan', 'metasploit',
       'threatintel', 'osint', 'pcap', 'ipcalc', 'wpscan', 'cve', 'password', 'settings'
@@ -293,7 +311,17 @@ function AppContent({
       try {
         const parsed = JSON.parse(saved);
         if (Array.isArray(parsed)) {
-          return parsed.filter((id): id is string => typeof id === 'string');
+          const list = parsed.filter((id): id is string => typeof id === 'string');
+          const migratedPosture = localStorage.getItem('netsec_migrated_posturedrift_widget_v1');
+          if (!migratedPosture) {
+            localStorage.setItem('netsec_migrated_posturedrift_widget_v1', '1');
+            if (!list.includes('posturedrift')) {
+              const next = ['posturedrift', ...list];
+              localStorage.setItem('netsec_enabled_widgets', JSON.stringify(next));
+              return next;
+            }
+          }
+          return list;
         }
       } catch (e) {}
     }
@@ -344,7 +372,7 @@ function AppContent({
   const handleResetTabs = () => {
     const defaultTabs = [
       'dashboard', 'compliance', 'bas', 'detectionstudio', 'cmdb', 'dockerposture', 'deception', 'tenantportal',
-      'metadefender', 'secmon', 'syslogsiem', 'soccases', 'soarhub', 'threathistory', 'networkmap', 'reportgen',
+      'metadefender', 'secmon', 'easm', 'syslogsiem', 'soccases', 'soarhub', 'threathistory', 'networkmap', 'reportgen',
       'iocdb', 'threatgeomap', 'fingerprint', 'dns', 'nmap', 'zmap',
       'nettools', 'webanalysis', 'smtp', 'emailtest', 'webshell', 'vulnscan', 'metasploit',
       'threatintel', 'osint', 'pcap', 'ipcalc', 'wpscan', 'cve', 'password', 'settings'
@@ -470,54 +498,50 @@ function AppContent({
   };
 
   const tabs = [
-    // Overview
-    { id: 'dashboard', name: 'Dashboard Overview', category: 'Overview', icon: LayoutDashboard },
-    { id: 'compliance', name: 'Compliance & Risk Posture', category: 'Overview', icon: ShieldCheck },
-    { id: 'tenantportal', name: 'Multi-Tenant Client Portal', category: 'Overview', icon: Building2 },
-    { id: 'reportgen', name: 'Security Report Generator', category: 'Overview', icon: FileText },
+    // 1. Command & SOC
+    { id: 'dashboard', name: 'Dashboard Overview', category: 'Command & SOC', icon: LayoutDashboard },
+    { id: 'syslogsiem', name: 'SIEM Syslog Collector', category: 'Command & SOC', icon: Radio },
+    { id: 'soccases', name: 'SOC Cases & Governance', category: 'Command & SOC', icon: Briefcase },
+    { id: 'soarhub', name: 'SOAR & Defense Hub', category: 'Command & SOC', icon: Zap },
+    { id: 'detectionstudio', name: 'Detection Engineering Studio', category: 'Command & SOC', icon: Code2 },
+    { id: 'threathistory', name: 'SIEM Threat History', category: 'Command & SOC', icon: ShieldAlert },
+    { id: 'compliance', name: 'Compliance & Risk Posture', category: 'Command & SOC', icon: ShieldCheck },
+    { id: 'reportgen', name: 'Security Report Generator', category: 'Command & SOC', icon: FileText },
+    { id: 'tenantportal', name: 'Multi-Tenant Client Portal', category: 'Command & SOC', icon: Building2 },
 
-    // Security Monitoring Service (Integrated Ping + Nmap & ZMap Scanners)
+    // 2. Email & Perimeter
+    { id: 'smtp', name: 'SMTP & Email Security Suite', category: 'Email & Perimeter', icon: Mail },
+    { id: 'webanalysis', name: 'Web Analysis', category: 'Email & Perimeter', icon: ShieldCheck },
+    { id: 'vulnscan', name: 'Vulnerability Scanner', category: 'Email & Perimeter', icon: ShieldAlert },
+    { id: 'webshell', name: 'Webshell File Scanner', category: 'Email & Perimeter', icon: ShieldAlert },
+    { id: 'wpscan', name: 'WP Scanner', category: 'Email & Perimeter', icon: Search },
+    { id: 'metadefender', name: 'CDR & File Sandbox', category: 'Email & Perimeter', icon: ShieldCheck },
+
+    // 3. Security Monitoring Service (Integrated Ping + Nmap & ZMap Scanners + Attack Surface Matrix + Network Recon)
     { id: 'secmon', name: 'Security Monitoring Service', category: 'Security Monitoring Service', icon: Activity },
+    { id: 'easm', name: 'Attack Surface & Exposure Matrix', category: 'Security Monitoring Service', icon: Grid3X3 },
     { id: 'nmap', name: 'Nmap Scanner', category: 'Security Monitoring Service', icon: Terminal },
     { id: 'zmap', name: 'ZMap Scanner', category: 'Security Monitoring Service', icon: Globe },
     { id: 'networkmap', name: 'Network Topology Map', category: 'Security Monitoring Service', icon: Globe },
+    { id: 'dns', name: 'DNS Record Lookup', category: 'Security Monitoring Service', icon: Globe },
+    { id: 'pcap', name: 'PCAP Analyzer', category: 'Security Monitoring Service', icon: Activity },
+    { id: 'ipcalc', name: 'IP Calculator', category: 'Security Monitoring Service', icon: Calculator },
+    { id: 'nettools', name: 'Network Tools', category: 'Security Monitoring Service', icon: Wrench },
 
-    // Email & Web Security
-    { id: 'smtp', name: 'SMTP Gateway Tester', category: 'Email & Web Security', icon: Mail },
-    { id: 'emailtest', name: 'Email Security (SPF/DMARC)', category: 'Email & Web Security', icon: ShieldCheck },
-    { id: 'webanalysis', name: 'Web Analysis', category: 'Email & Web Security', icon: ShieldCheck },
-    { id: 'vulnscan', name: 'Vulnerability Scanner', category: 'Email & Web Security', icon: ShieldAlert },
-    { id: 'webshell', name: 'Webshell File Scanner', category: 'Email & Web Security', icon: ShieldAlert },
-    { id: 'wpscan', name: 'WP Scanner', category: 'Email & Web Security', icon: Search },
-
-    // SIEM & Incident Ops
-    { id: 'syslogsiem', name: 'SIEM Syslog Collector', category: 'SIEM & Incident Ops', icon: Radio },
-    { id: 'soccases', name: 'SOC Cases & Governance', category: 'SIEM & Incident Ops', icon: Briefcase },
-    { id: 'soarhub', name: 'SOAR & Defense Hub', category: 'SIEM & Incident Ops', icon: Zap },
-    { id: 'detectionstudio', name: 'Detection Engineering Studio', category: 'SIEM & Incident Ops', icon: Code2 },
-    { id: 'threathistory', name: 'SIEM Threat History', category: 'SIEM & Incident Ops', icon: ShieldAlert },
-    { id: 'deception', name: 'Honeypot & Canary Tokens', category: 'SIEM & Incident Ops', icon: Flame },
-
-    // Purple Team & Assets
-    { id: 'bas', name: 'Breach & Attack Simulation', category: 'Purple Team & Assets', icon: Crosshair },
-    { id: 'cmdb', name: 'Enterprise CMDB Inventory', category: 'Purple Team & Assets', icon: Server },
-    { id: 'dockerposture', name: 'Docker & Host Posture', category: 'Purple Team & Assets', icon: Container },
-    { id: 'metasploit', name: 'Metasploit', category: 'Purple Team & Assets', icon: Terminal },
-    { id: 'metadefender', name: 'CDR & File Sandbox', category: 'Purple Team & Assets', icon: ShieldCheck },
-
-    // Threat Intel & Tools
-    { id: 'iocdb', name: 'IOC Database', category: 'Threat Intel & Tools', icon: Database },
-    { id: 'osint', name: 'OSINT Intelligence Hub', category: 'Threat Intel & Tools', icon: Radar },
-    { id: 'threatintel', name: 'Threat Intelligence', category: 'Threat Intel & Tools', icon: ShieldCheck },
-    { id: 'threatgeomap', name: 'Global Threat Origin Map', category: 'Threat Intel & Tools', icon: MapPin },
-    { id: 'cve', name: 'CVE Search', category: 'Threat Intel & Tools', icon: Database },
-    { id: 'dns', name: 'DNS Record Lookup', category: 'Threat Intel & Tools', icon: Globe },
-    { id: 'pcap', name: 'PCAP Analyzer', category: 'Threat Intel & Tools', icon: Activity },
-    { id: 'ipcalc', name: 'IP Calculator', category: 'Threat Intel & Tools', icon: Calculator },
-    { id: 'nettools', name: 'Network Tools', category: 'Threat Intel & Tools', icon: Wrench },
-    { id: 'fingerprint', name: 'Browser Fingerprint', category: 'Threat Intel & Tools', icon: FingerprintIcon },
-    { id: 'password', name: 'Password Generator', category: 'Threat Intel & Tools', icon: Key },
-    { id: 'settings', name: 'Settings', category: 'Threat Intel & Tools', icon: SettingsIcon },
+    // 4. Threat Intel & Assets
+    { id: 'iocdb', name: 'IOC Database', category: 'Threat Intel & Assets', icon: Database },
+    { id: 'osint', name: 'OSINT Intelligence Hub', category: 'Threat Intel & Assets', icon: Radar },
+    { id: 'threatintel', name: 'Threat Intelligence', category: 'Threat Intel & Assets', icon: ShieldCheck },
+    { id: 'threatgeomap', name: 'Global Threat Origin Map', category: 'Threat Intel & Assets', icon: MapPin },
+    { id: 'cve', name: 'CVE Search', category: 'Threat Intel & Assets', icon: Database },
+    { id: 'cmdb', name: 'Enterprise CMDB Inventory', category: 'Threat Intel & Assets', icon: Server },
+    { id: 'dockerposture', name: 'Docker & Host Posture', category: 'Threat Intel & Assets', icon: Container },
+    { id: 'bas', name: 'Breach & Attack Simulation', category: 'Threat Intel & Assets', icon: Crosshair },
+    { id: 'deception', name: 'Honeypot & Canary Tokens', category: 'Threat Intel & Assets', icon: Flame },
+    { id: 'metasploit', name: 'Metasploit', category: 'Threat Intel & Assets', icon: Terminal },
+    { id: 'fingerprint', name: 'Browser Fingerprint', category: 'Threat Intel & Assets', icon: FingerprintIcon },
+    { id: 'password', name: 'Password Generator', category: 'Threat Intel & Assets', icon: Key },
+    { id: 'settings', name: 'Settings', category: 'Threat Intel & Assets', icon: SettingsIcon },
   ];
 
   const resolvedTabs: NavTabDefinition[] = tabs.map((t) => ({
@@ -577,7 +601,23 @@ function AppContent({
     }
   };
 
+  const openTargetDossier = (target?: string | null) => {
+    setDossierState({
+      isOpen: true,
+      target: target && target.trim() ? target.trim() : null,
+    });
+  };
+
   const handleSelectNavTab = (tabId: string) => {
+    if (tabId === 'dossier') {
+      openTargetDossier(globalTarget);
+      return;
+    }
+    if (tabId.startsWith('dossier:')) {
+      const target = tabId.slice('dossier:'.length).trim();
+      openTargetDossier(target || globalTarget);
+      return;
+    }
     if (tabId === 'secmon_ping' || tabId === 'ping') {
       navigateToSecmonSection('ping_monitor');
       return;
@@ -586,10 +626,41 @@ function AppContent({
       setActiveTab('nmap');
       return;
     }
+    if (tabId === 'emailtest') {
+      setSmtpInitialTab('inbox_auth');
+      setActiveTab('smtp');
+      return;
+    }
+    if (tabId === 'smtp:posture') {
+      setSmtpInitialTab('posture');
+      setSmtpPostureSubView('audit');
+      setActiveTab('smtp');
+      return;
+    }
+    if (tabId === 'smtp:watchlist') {
+      setSmtpInitialTab('posture');
+      setSmtpPostureSubView('watchlist');
+      setActiveTab('smtp');
+      return;
+    }
+    if (tabId === 'smtp:transport') {
+      setSmtpInitialTab('transport_brand');
+      setActiveTab('smtp');
+      return;
+    }
     if (tabId === 'dashboard') {
       markDashboardEventsSeen();
     }
     setActiveTab(tabId);
+  };
+
+  const handleReconPivotTool = (toolId: string, target?: string) => {
+    if (toolId === 'dossier') {
+      openTargetDossier(target || globalTarget);
+      return;
+    }
+    if (target) setGlobalTarget(target);
+    handleSelectNavTab(toolId);
   };
 
   const sortedCoreTools = [...coreTools].sort((a, b) => {
@@ -697,6 +768,14 @@ function AppContent({
     switch (widgetId) {
       case 'siemops':
         return <SiemOpsDashboardWidget onNavigateTab={setActiveTab} />;
+      case 'posturedrift':
+        return (
+          <DashboardPostureDriftWidget
+            onOpenWatchlist={() => handleSelectNavTab('smtp:watchlist')}
+            onOpenSocCases={() => handleSelectNavTab('soccases')}
+            onOpenTransportAudit={() => handleSelectNavTab('smtp:transport')}
+          />
+        );
       case 'livethreatfeed':
         return (
           <LiveThreatFeedWidget
@@ -927,6 +1006,10 @@ function AppContent({
             onOpenSocAuthOrCases={() => (socUser ? setActiveTab('soccases') : openAuthModal())}
             onOpenMobileMenu={() => setMobileMenuOpen(true)}
             onSelectSearchTab={(tabId, target) => {
+              if (tabId === 'dossier') {
+                openTargetDossier(target);
+                return;
+              }
               if (target) setGlobalTarget(target);
               handleSelectNavTab(tabId);
             }}
@@ -941,6 +1024,7 @@ function AppContent({
             alertCriticalCount={globalAlertFeed.feed?.criticalUnreadCount ?? 0}
             onOpenAlertDrawer={() => setIsAlertDrawerOpen(true)}
             onOpenCommandPalette={() => setIsCommandPaletteOpen(true)}
+            onOpenDossier={() => openTargetDossier(globalTarget)}
           />
 
           {/* Secondary Horizontal Navigation Ribbon when Top Bar mode is active */}
@@ -1055,14 +1139,26 @@ function AppContent({
                       )}
                     </div>
 
-                    <button
-                      type="button"
-                      onClick={() => setIsSchedulerOpen(true)}
-                      className="inline-flex items-center gap-1.5 text-xs font-medium text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100 transition-colors whitespace-nowrap"
-                    >
-                      <Repeat size={13} className="opacity-75" />
-                      <span>Automated Jobs</span>
-                    </button>
+                    <div className="flex items-center gap-3">
+                      <button
+                        type="button"
+                        data-testid="dashboard-executive-report-btn"
+                        onClick={() => setIsExecReportOpen(true)}
+                        className="inline-flex items-center gap-1.5 text-xs font-medium text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-slate-100 transition-colors whitespace-nowrap"
+                        title="Generate one-click Executive Security Posture PDF & HTML Report"
+                      >
+                        <FileText size={13} className="opacity-75" />
+                        <span>Executive Report</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setIsSchedulerOpen(true)}
+                        className="inline-flex items-center gap-1.5 text-xs font-medium text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100 transition-colors whitespace-nowrap"
+                      >
+                        <Repeat size={13} className="opacity-75" />
+                        <span>Automated Jobs</span>
+                      </button>
+                    </div>
                   </div>
 
                   {/* Minimalist Security Overview & Live KPI Strip */}
@@ -1352,6 +1448,7 @@ function AppContent({
                   setActiveTab('soarhub');
                 }}
                 onNavigateTab={handleSelectNavTab}
+                onPivotTool={handleReconPivotTool}
               />
             )}
             {activeTab === 'syslogsiem' && (
@@ -1387,11 +1484,25 @@ function AppContent({
             )}
             {activeTab === 'reportgen' && <SecurityReportGenerator />}
             {activeTab === 'dns' && <DnsLookup />}
-            {activeTab === 'nmap' && <NmapScanner initialTarget={globalTarget} />}
-            {activeTab === 'zmap' && <ZmapScanner initialTarget={globalTarget} />}
+            {activeTab === 'easm' && (
+              <AttackSurfaceMatrixView onPivotTool={handleReconPivotTool} />
+            )}
+            {activeTab === 'nmap' && (
+              <NmapScanner initialTarget={globalTarget} onPivotTool={handleReconPivotTool} />
+            )}
+            {activeTab === 'zmap' && (
+              <ZmapScanner initialTarget={globalTarget} onPivotTool={handleReconPivotTool} />
+            )}
             {activeTab === 'nettools' && <NetworkTools />}
             {activeTab === 'webanalysis' && <WebAnalysis />}
-            {activeTab === 'smtp' && <SmtpTester />}
+            {activeTab === 'smtp' && (
+              <SmtpTester
+                onNavigateTab={handleSelectNavTab}
+                initialTab={smtpInitialTab}
+                initialPostureSubView={smtpPostureSubView}
+                initialDomain={globalTarget}
+              />
+            )}
             {activeTab === 'emailtest' && <EmailTester />}
             {activeTab === 'webshell' && <WebshellScanner />}
             {activeTab === 'vulnscan' && <VulnerabilityScanner />}
@@ -1474,6 +1585,7 @@ function AppContent({
         onToggleTheme={toggleTheme}
         onOpenCustomizer={() => openCustomizer('appearance')}
         onOpenScheduler={() => setIsSchedulerOpen(true)}
+        onOpenDossier={(target) => openTargetDossier(target)}
       />
 
       {/* Unified Hybrid Automated Job Scheduler Slide-Over */}
@@ -1481,6 +1593,21 @@ function AppContent({
         isOpen={isSchedulerOpen}
         onClose={() => setIsSchedulerOpen(false)}
         onNavigateTab={handleSelectNavTab}
+      />
+
+      {/* One-Click Executive Security Posture PDF & HTML Report Modal */}
+      <ExecutivePostureReportModal
+        open={isExecReportOpen}
+        onClose={() => setIsExecReportOpen(false)}
+        organizationName={workspaceNav.corporateProfile.organizationName}
+      />
+
+      {/* Global Unified 360-Degree Target & Asset Dossier Slide-Over */}
+      <TargetDossierDrawer
+        isOpen={dossierState.isOpen}
+        initialTarget={dossierState.target}
+        onClose={() => setDossierState((prev) => ({ ...prev, isOpen: false }))}
+        onPivotTool={handleReconPivotTool}
       />
     </div>
   );

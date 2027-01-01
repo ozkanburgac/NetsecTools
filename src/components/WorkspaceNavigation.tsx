@@ -28,6 +28,7 @@ import {
   Palette,
   Command,
   Check,
+  Radar,
 } from 'lucide-react';
 import { clsx } from 'clsx';
 import { twMerge } from 'tailwind-merge';
@@ -1228,6 +1229,7 @@ export interface WorkspaceTopBarProps {
   alertCriticalCount?: number;
   onOpenAlertDrawer?: () => void;
   onOpenCommandPalette?: () => void;
+  onOpenDossier?: () => void;
 }
 
 export function WorkspaceTopBar({
@@ -1248,6 +1250,7 @@ export function WorkspaceTopBar({
   alertCriticalCount = 0,
   onOpenAlertDrawer,
   onOpenCommandPalette,
+  onOpenDossier,
 }: WorkspaceTopBarProps) {
   const { tenants, selectedTenantId, selectedTenant, setSelectedTenantId } = useTenant();
   const [tenantMenuOpen, setTenantMenuOpen] = useState(false);
@@ -1324,6 +1327,18 @@ export function WorkspaceTopBar({
         <div className="flex-1 min-w-0">
           <GlobalHeaderSearch tabs={filteredTabs} onSelectTab={onSelectSearchTab} />
         </div>
+        {onOpenDossier && (
+          <button
+            type="button"
+            data-testid="topbar-dossier-trigger"
+            onClick={onOpenDossier}
+            className="hidden sm:inline-flex items-center gap-1.5 px-2.5 py-1.5 ui-radius-sm border border-slate-200/90 dark:border-slate-800 text-[11px] font-medium text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-slate-100 hover:bg-slate-100/80 dark:hover:bg-slate-800/70 transition-colors shrink-0 whitespace-nowrap"
+            title="Open Unified 360° Target & Asset Dossier"
+          >
+            <Radar size={12} className="ui-accent-text" />
+            <span>360° Dossier</span>
+          </button>
+        )}
         {onOpenCommandPalette && (
           <button
             type="button"
