@@ -1080,7 +1080,12 @@ export async function analyzeFileWithMultiService({
         },
       },
       {
-        service: 'ClamAV Antivirus Daemon (Docker)',
+        service:
+          dockerSandbox.clamav.engine === 'clamd_sidecar'
+            ? 'ClamAV Antivirus Daemon (Docker)'
+            : dockerSandbox.clamav.engine === 'local_cli'
+              ? 'ClamAV Local CLI Scanner'
+              : 'ClamAV-Compatible Local AV Engine',
         category: 'Self-Hosted AV Engine',
         configured: true,
         queried: dockerSandbox.clamav.scanned,
@@ -1219,8 +1224,18 @@ export async function analyzeFileWithMultiService({
   if (dockerSandbox) {
     if (dockerSandbox.clamav.scanned) {
       enginesRaw.push({
-        name: 'ClamAV (Self-Hosted Docker)',
-        source: 'ClamAV INSTREAM Sidecar',
+        name:
+          dockerSandbox.clamav.engine === 'clamd_sidecar'
+            ? 'ClamAV (Self-Hosted Docker)'
+            : dockerSandbox.clamav.engine === 'local_cli'
+              ? 'ClamAV (Local CLI)'
+              : 'ClamAV-Compat Local Signatures',
+        source:
+          dockerSandbox.clamav.engine === 'clamd_sidecar'
+            ? 'ClamAV INSTREAM Sidecar'
+            : dockerSandbox.clamav.engine === 'local_cli'
+              ? 'Local ClamAV Binary'
+              : `Built-in AV Signatures (${dockerSandbox.clamav.signaturesChecked} rules)`,
         infected: dockerSandbox.clamav.infected,
         detected: dockerSandbox.clamav.infected,
         verdict: dockerSandbox.clamav.infected

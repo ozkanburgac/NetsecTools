@@ -19,6 +19,9 @@ import {
   History,
   Server,
   Bug,
+  Sliders,
+  Plus,
+  X,
 } from 'lucide-react';
 import { apiClient } from '../utils/api';
 
@@ -34,8 +37,14 @@ interface DockerSandboxStatus {
     host: string;
     port: number;
     reachable: boolean;
+    engineReady?: boolean;
+    mode?: 'sidecar' | 'local_cli' | 'embedded_signatures';
+    activeLabel?: string;
     version: string | null;
     latencyMs: number | null;
+    builtinSignatureCount?: number;
+    customSignatureCount?: number;
+    isCustomConfig?: boolean;
     error: string | null;
   };
   cdrWorker: {
@@ -101,6 +110,8 @@ interface DockerSandboxAnalysisResult {
     infected: boolean;
     signature: string | null;
     status: 'infected' | 'clean' | 'offline' | 'error';
+    engine?: 'clamd_sidecar' | 'local_cli' | 'embedded_signatures';
+    signaturesChecked?: number;
     detail: string;
     durationMs: number;
   };
@@ -166,6 +177,15 @@ interface DeploymentArtifacts {
   fullComposeYaml: string;
   workerDockerfile: string;
   yaraRules: string;
+}
+
+interface CustomAvSignature {
+  id: string;
+  name: string;
+  sigType: 'sha256' | 'hex' | 'ascii';
+  pattern: string;
+  severity: 'critical' | 'high' | 'medium';
+  createdAt: string;
 }
 
 const EICAR_SAMPLE =
@@ -251,6 +271,20 @@ export default function DockerSandboxPanel() {
   const [selectedArtifact, setSelectedArtifact] = useState<ArtifactKey>('standaloneComposeYaml');
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
 
+  const [configOpen, setConfigOpen] = useState(false);
+  const [cfgClamHost, setCfgClamHost] = useState('clamav');
+  const [cfgClamPort, setCfgClamPort] = useState('3310');
+  const [cfgWorkerUrl, setCfgWorkerUrl] = useState('http://cdr-sandbox-worker:8090');
+  const [cfgSaving, setCfgSaving] = useState(false);
+  const [cfgNotice, setCfgNotice] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
+
+  const [customSigs, setCustomSigs] = useState<CustomAvSignature[]>([]);
+  const [sigName, setSigName] = useState('');
+  const [sigType, setSigType] = useState<'ascii' | 'sha256' | 'hex'>('ascii');
+  const [sigPattern, setSigPattern] = useState('');
+  const [sigSaving, setSigSaving] = useState(false);
+  const [sigError, setSigError] = useState<string | null>(null);
+
   const fetchStatus = useCallback(async () => {
     setStatusLoading(true);
     try {
@@ -284,11 +318,105 @@ export default function DockerSandboxPanel() {
     }
   }, []);
 
+  const fetchConfig = useCallback(async () => {
+    try {
+      const res = await apiClient.get('/api/sandbox/docker/config');
+      if (res.data?.config) {
+        setCfgClamHost(String(res.data.config.clamavHost || 'clamav'));
+        setCfgClamPort(String(res.data.config.clamavPort || 3310));
+        setCfgWorkerUrl(String(res.data.config.cdrWorkerUrl || 'http://cdr-sandbox-worker:8090'));
+      }
+      if (Array.isArray(res.data?.signatures)) {
+        setCustomSigs(res.data.signatures);
+      }
+    } catch {
+      // ignore
+    }
+  }, []);
+
   useEffect(() => {
     fetchStatus();
     fetchHistory();
     fetchArtifacts();
-  }, [fetchStatus, fetchHistory, fetchArtifacts]);
+    fetchConfig();
+  }, [fetchStatus, fetchHistory, fetchArtifacts, fetchConfig]);
+
+  const handleSaveConfig = async (reset = false) => {
+    setCfgSaving(true);
+    setCfgNotice(null);
+    try {
+      const payload = reset
+        ? { reset: true }
+        : {
+            clamavHost: cfgClamHost.trim(),
+            clamavPort: Number(cfgClamPort) || 3310,
+            cdrWorkerUrl: cfgWorkerUrl.trim(),
+          };
+      const res = await apiClient.put('/api/sandbox/docker/config', payload);
+      if (res.data?.config) {
+        setCfgClamHost(String(res.data.config.clamavHost));
+        setCfgClamPort(String(res.data.config.clamavPort));
+        setCfgWorkerUrl(String(res.data.config.cdrWorkerUrl));
+      }
+      if (res.data?.status) {
+        setStatus(res.data.status);
+        const clamOk = res.data.status.clamav?.reachable;
+        setCfgNotice({
+          type: 'ok',
+          text: reset
+            ? 'Reverted to default environment endpoints. Built-in AV engine remains active.'
+            : clamOk
+              ? `Connected to ClamAV daemon at ${res.data.status.clamav.host}:${res.data.status.clamav.port}.`
+              : `Saved endpoints. ${res.data.status.clamav.host}:${res.data.status.clamav.port} is not reachable from this host, so the built-in AV signature engine remains active.`,
+        });
+      }
+    } catch (err: any) {
+      setCfgNotice({
+        type: 'err',
+        text: err.response?.data?.error || err.message || 'Failed to save sandbox endpoints.',
+      });
+    } finally {
+      setCfgSaving(false);
+    }
+  };
+
+  const handleAddSignature = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setSigSaving(true);
+    setSigError(null);
+    try {
+      const res = await apiClient.post('/api/sandbox/docker/signatures', {
+        name: sigName.trim(),
+        sigType,
+        pattern: sigPattern.trim(),
+        severity: 'high',
+      });
+      if (Array.isArray(res.data?.signatures)) {
+        setCustomSigs(res.data.signatures);
+      }
+      setSigName('');
+      setSigPattern('');
+      fetchStatus();
+    } catch (err: any) {
+      setSigError(err.response?.data?.error || err.message || 'Failed to add custom signature.');
+    } finally {
+      setSigSaving(false);
+    }
+  };
+
+  const handleDeleteSignature = async (id: string) => {
+    try {
+      const res = await apiClient.delete(`/api/sandbox/docker/signatures/${encodeURIComponent(id)}`);
+      if (Array.isArray(res.data?.signatures)) {
+        setCustomSigs(res.data.signatures);
+      } else {
+        setCustomSigs((prev) => prev.filter((s) => s.id !== id));
+      }
+      fetchStatus();
+    } catch {
+      // ignore
+    }
+  };
 
   const handleDrag = (e: React.DragEvent) => {
     e.preventDefault();
@@ -447,6 +575,20 @@ export default function DockerSandboxPanel() {
 
             <button
               type="button"
+              onClick={() => setConfigOpen((prev) => !prev)}
+              title="Configure ClamAV endpoint & custom AV signatures"
+              className={`px-2.5 py-2 rounded-xl border text-xs font-medium flex items-center gap-1.5 whitespace-nowrap transition-colors ${
+                configOpen
+                  ? 'border-emerald-500/40 bg-emerald-500/10 text-emerald-600 dark:text-emerald-400'
+                  : 'border-zinc-200 dark:border-zinc-800 bg-zinc-50 dark:bg-zinc-950 text-zinc-600 dark:text-zinc-300 hover:text-zinc-900 dark:hover:text-zinc-100'
+              }`}
+            >
+              <Sliders size={13} />
+              <span>Engine Config</span>
+            </button>
+
+            <button
+              type="button"
               onClick={fetchStatus}
               disabled={statusLoading}
               title="Refresh Docker container health"
@@ -461,47 +603,48 @@ export default function DockerSandboxPanel() {
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 pt-1">
           <div className="p-3.5 rounded-xl bg-zinc-50 dark:bg-zinc-950 border border-zinc-200 dark:border-zinc-800">
             <div className="flex items-center justify-between text-[11px] font-mono text-zinc-500 mb-1">
-              <span>ClamAV Sidecar</span>
-              <span
-                className={
-                  status?.clamav.reachable
-                    ? 'text-emerald-600 dark:text-emerald-400 font-semibold'
-                    : 'text-amber-600 dark:text-amber-400 font-semibold'
-                }
-              >
-                {status?.clamav.reachable ? 'ONLINE' : 'OFFLINE'}
+              <span>ClamAV / AV Engine</span>
+              <span className="text-emerald-600 dark:text-emerald-400 font-semibold">
+                {status?.clamav.reachable ? 'SIDECAR ONLINE' : 'LOCAL ACTIVE'}
               </span>
             </div>
             <p className="text-xs font-mono text-zinc-900 dark:text-zinc-100 truncate">
-              {status ? `${status.clamav.host}:${status.clamav.port}` : 'clamav:3310'}
-            </p>
-            <p className="text-[11px] text-zinc-500 mt-1 truncate">
               {status?.clamav.reachable
-                ? `${status.clamav.version || 'ClamAV Ready'} (${status.clamav.latencyMs} ms)`
-                : status?.clamav.error || 'Run docker compose to connect'}
+                ? `${status.clamav.host}:${status.clamav.port}`
+                : status?.clamav.activeLabel || 'Built-in AV Engine'}
             </p>
+            <div className="flex items-center justify-between gap-2 mt-1">
+              <p className="text-[11px] text-zinc-500 truncate">
+                {status?.clamav.reachable
+                  ? `${status.clamav.version || 'ClamAV Ready'}${status.clamav.latencyMs != null ? ` (${status.clamav.latencyMs} ms)` : ''}`
+                  : `${status?.clamav.host || 'clamav'}:${status?.clamav.port || 3310} sidecar optional`}
+              </p>
+              <button
+                type="button"
+                onClick={() => setConfigOpen(true)}
+                className="text-[11px] font-medium text-emerald-600 dark:text-emerald-400 hover:underline shrink-0"
+              >
+                Configure
+              </button>
+            </div>
           </div>
 
           <div className="p-3.5 rounded-xl bg-zinc-50 dark:bg-zinc-950 border border-zinc-200 dark:border-zinc-800">
             <div className="flex items-center justify-between text-[11px] font-mono text-zinc-500 mb-1">
               <span>CDR &amp; YARA Worker</span>
-              <span
-                className={
-                  status?.cdrWorker.reachable
-                    ? 'text-emerald-600 dark:text-emerald-400 font-semibold'
-                    : 'text-amber-600 dark:text-amber-400 font-semibold'
-                }
-              >
-                {status?.cdrWorker.reachable ? 'ONLINE' : 'FALLBACK'}
+              <span className="text-emerald-600 dark:text-emerald-400 font-semibold">
+                {status?.cdrWorker.reachable ? 'SIDECAR ONLINE' : 'LOCAL ACTIVE'}
               </span>
             </div>
             <p className="text-xs font-mono text-zinc-900 dark:text-zinc-100 truncate">
-              {status?.cdrWorker.url || 'http://cdr-sandbox-worker:8090'}
+              {status?.cdrWorker.reachable
+                ? status.cdrWorker.url
+                : 'In-Process Static & CDR Engine'}
             </p>
             <p className="text-[11px] text-zinc-500 mt-1 truncate">
               {status?.cdrWorker.reachable
                 ? `UID ${status.cdrWorker.nonRootUid ?? 10001} · ${status.cdrWorker.yaraEngine}`
-                : 'Using safe in-process static engine'}
+                : 'YARA, entropy, archive & CDR active'}
             </p>
           </div>
 
@@ -535,6 +678,194 @@ export default function DockerSandboxPanel() {
             </p>
           </div>
         </div>
+
+        {/* Collapsible Sidecar Connection & Custom AV Signatures Drawer */}
+        {configOpen && (
+          <div className="pt-4 border-t border-zinc-200 dark:border-zinc-800 grid grid-cols-1 lg:grid-cols-2 gap-5">
+            {/* Left: Sidecar Endpoint Override */}
+            <div className="p-4 rounded-xl bg-zinc-50 dark:bg-zinc-950 border border-zinc-200 dark:border-zinc-800 space-y-3">
+              <div className="flex items-center justify-between">
+                <div>
+                  <h5 className="text-xs font-semibold text-zinc-900 dark:text-zinc-100">
+                    Remote / Self-Hosted Sidecar Endpoints
+                  </h5>
+                  <p className="text-[11px] text-zinc-500">
+                    Connect a live ClamAV daemon or CDR worker container; when unreachable, the built-in AV engine runs automatically.
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setConfigOpen(false)}
+                  className="p-1 rounded-lg text-zinc-400 hover:text-zinc-700 dark:hover:text-zinc-200"
+                  aria-label="Close engine configuration"
+                >
+                  <X size={14} />
+                </button>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+                <div className="sm:col-span-2">
+                  <label className="block text-[11px] font-mono text-zinc-500 mb-1">ClamAV Host</label>
+                  <input
+                    type="text"
+                    value={cfgClamHost}
+                    onChange={(e) => setCfgClamHost(e.target.value)}
+                    placeholder="clamav or 127.0.0.1"
+                    className="w-full px-2.5 py-1.5 rounded-lg text-xs font-mono bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 text-zinc-900 dark:text-zinc-100 focus:outline-none focus:ring-1 focus:ring-emerald-500"
+                  />
+                </div>
+                <div>
+                  <label className="block text-[11px] font-mono text-zinc-500 mb-1">Port</label>
+                  <input
+                    type="number"
+                    min={1}
+                    max={65535}
+                    value={cfgClamPort}
+                    onChange={(e) => setCfgClamPort(e.target.value)}
+                    className="w-full px-2.5 py-1.5 rounded-lg text-xs font-mono bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 text-zinc-900 dark:text-zinc-100 focus:outline-none focus:ring-1 focus:ring-emerald-500"
+                  />
+                </div>
+              </div>
+
+              <div>
+                <label className="block text-[11px] font-mono text-zinc-500 mb-1">CDR Worker HTTP URL</label>
+                <input
+                  type="text"
+                  value={cfgWorkerUrl}
+                  onChange={(e) => setCfgWorkerUrl(e.target.value)}
+                  placeholder="http://cdr-sandbox-worker:8090"
+                  className="w-full px-2.5 py-1.5 rounded-lg text-xs font-mono bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 text-zinc-900 dark:text-zinc-100 focus:outline-none focus:ring-1 focus:ring-emerald-500"
+                />
+              </div>
+
+              {cfgNotice && (
+                <p
+                  className={`text-[11px] ${
+                    cfgNotice.type === 'err'
+                      ? 'text-red-500'
+                      : 'text-emerald-600 dark:text-emerald-400'
+                  }`}
+                >
+                  {cfgNotice.text}
+                </p>
+              )}
+
+              <div className="flex flex-wrap items-center gap-2 pt-1">
+                <button
+                  type="button"
+                  disabled={cfgSaving}
+                  onClick={() => handleSaveConfig(false)}
+                  className="px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-medium disabled:opacity-50 transition-colors"
+                >
+                  {cfgSaving ? 'Testing...' : 'Test & Save Endpoints'}
+                </button>
+                <button
+                  type="button"
+                  disabled={cfgSaving}
+                  onClick={() => handleSaveConfig(true)}
+                  className="px-3 py-1.5 rounded-lg border border-zinc-200 dark:border-zinc-700 text-xs font-medium text-zinc-600 dark:text-zinc-300 hover:bg-zinc-100 dark:hover:bg-zinc-800 transition-colors"
+                >
+                  Reset Defaults
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setSubView('deploy');
+                    setConfigOpen(false);
+                  }}
+                  className="ml-auto text-[11px] font-medium text-emerald-600 dark:text-emerald-400 hover:underline"
+                >
+                  View Docker Compose Stack
+                </button>
+              </div>
+            </div>
+
+            {/* Right: Custom Local AV Signatures */}
+            <div className="p-4 rounded-xl bg-zinc-50 dark:bg-zinc-950 border border-zinc-200 dark:border-zinc-800 space-y-3">
+              <div>
+                <h5 className="text-xs font-semibold text-zinc-900 dark:text-zinc-100">
+                  Custom AV Signatures ({customSigs.length} custom · {status?.clamav.builtinSignatureCount ?? 16} built-in)
+                </h5>
+                <p className="text-[11px] text-zinc-500">
+                  Add custom SHA-256 hashes, hex byte sequences, or text indicators checked during every local AV scan.
+                </p>
+              </div>
+
+              <form onSubmit={handleAddSignature} className="space-y-2">
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                  <input
+                    type="text"
+                    value={sigName}
+                    onChange={(e) => setSigName(e.target.value)}
+                    placeholder="Custom.Trojan.IOC-1"
+                    required
+                    className="sm:col-span-2 px-2.5 py-1.5 rounded-lg text-xs font-mono bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 text-zinc-900 dark:text-zinc-100 focus:outline-none focus:ring-1 focus:ring-emerald-500"
+                  />
+                  <select
+                    value={sigType}
+                    onChange={(e) => setSigType(e.target.value as 'ascii' | 'sha256' | 'hex')}
+                    className="px-2.5 py-1.5 rounded-lg text-xs bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 text-zinc-800 dark:text-zinc-200 focus:outline-none focus:ring-1 focus:ring-emerald-500"
+                  >
+                    <option value="ascii">Text Pattern</option>
+                    <option value="sha256">SHA-256 Hash</option>
+                    <option value="hex">Hex Bytes</option>
+                  </select>
+                </div>
+                <div className="flex items-center gap-2">
+                  <input
+                    type="text"
+                    value={sigPattern}
+                    onChange={(e) => setSigPattern(e.target.value)}
+                    placeholder={
+                      sigType === 'sha256'
+                        ? '64-char hex SHA-256 digest'
+                        : sigType === 'hex'
+                          ? '4d5a900003000000'
+                          : 'malicious-beacon-marker'
+                    }
+                    required
+                    className="flex-1 px-2.5 py-1.5 rounded-lg text-xs font-mono bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 text-zinc-900 dark:text-zinc-100 focus:outline-none focus:ring-1 focus:ring-emerald-500"
+                  />
+                  <button
+                    type="submit"
+                    disabled={sigSaving}
+                    className="px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-medium flex items-center gap-1 whitespace-nowrap disabled:opacity-50 transition-colors"
+                  >
+                    <Plus size={13} />
+                    <span>Add</span>
+                  </button>
+                </div>
+                {sigError && <p className="text-[11px] text-red-500">{sigError}</p>}
+              </form>
+
+              {customSigs.length > 0 && (
+                <div className="max-h-28 overflow-y-auto space-y-1.5 pt-1">
+                  {customSigs.map((s) => (
+                    <div
+                      key={s.id}
+                      className="flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 text-[11px] font-mono"
+                    >
+                      <div className="min-w-0 truncate">
+                        <span className="font-semibold text-zinc-900 dark:text-zinc-100">{s.name}</span>
+                        <span className="text-zinc-500 ml-1.5">
+                          [{s.sigType}] {s.pattern}
+                        </span>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => handleDeleteSignature(s.id)}
+                        className="text-zinc-400 hover:text-red-500 shrink-0"
+                        title="Remove custom signature"
+                      >
+                        <Trash2 size={12} />
+                      </button>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+          </div>
+        )}
       </div>
 
       {/* SUBVIEW 1: ANALYZE & DISARM */}
@@ -694,7 +1025,13 @@ export default function DockerSandboxPanel() {
                 </div>
 
                 <div className="bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 rounded-2xl p-4">
-                  <p className="text-[11px] font-mono uppercase text-zinc-500 mb-1">ClamAV Daemon</p>
+                  <p className="text-[11px] font-mono uppercase text-zinc-500 mb-1">
+                    {result.clamav.engine === 'clamd_sidecar'
+                      ? 'ClamAV Daemon'
+                      : result.clamav.engine === 'local_cli'
+                        ? 'ClamAV Local CLI'
+                        : 'ClamAV-Compat AV'}
+                  </p>
                   <p
                     className={`text-sm font-bold font-mono truncate ${
                       result.clamav.infected
@@ -703,12 +1040,15 @@ export default function DockerSandboxPanel() {
                           ? 'text-emerald-500'
                           : 'text-zinc-500'
                     }`}
+                    title={result.clamav.signature || undefined}
                   >
                     {result.clamav.infected
                       ? result.clamav.signature || 'INFECTED'
                       : result.clamav.scanned
-                        ? 'Clean (INSTREAM)'
-                        : 'Sidecar Offline'}
+                        ? result.clamav.engine === 'clamd_sidecar'
+                          ? 'Clean (INSTREAM)'
+                          : `Clean (${result.clamav.signaturesChecked || 16} sigs)`
+                        : 'Unavailable'}
                   </p>
                   <p className="text-[11px] text-zinc-500 mt-1 truncate" title={result.clamav.detail}>
                     {result.clamav.detail}

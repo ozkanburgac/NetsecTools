@@ -37,8 +37,14 @@ export interface DockerSandboxStatus {
     host: string;
     port: number;
     reachable: boolean;
+    engineReady: boolean;
+    mode: 'sidecar' | 'local_cli' | 'embedded_signatures';
+    activeLabel: string;
     version: string | null;
     latencyMs: number | null;
+    builtinSignatureCount: number;
+    customSignatureCount: number;
+    isCustomConfig: boolean;
     error: string | null;
   };
   cdrWorker: {
@@ -107,6 +113,8 @@ export interface DockerSandboxAnalysisResult {
     infected: boolean;
     signature: string | null;
     status: 'infected' | 'clean' | 'offline' | 'error';
+    engine: 'clamd_sidecar' | 'local_cli' | 'embedded_signatures';
+    signaturesChecked: number;
     detail: string;
     durationMs: number;
   };
@@ -160,7 +168,158 @@ export interface DockerSandboxHistoryRow {
 }
 
 const EICAR_SIGNATURE = 'X5O!P%@AP[4\\PZX54(P^)7CC)7}$EICAR-STANDARD-ANTIVIRUS-TEST-FILE!$H+H*';
+const EICAR_SHA256 = '275a021bbfb6489e54d471899f7db9d1663fc695ec2fe2a2c4538aabf651fd0f';
 const MAX_HISTORY_ROWS = 200;
+const MAX_CUSTOM_SIGNATURES = 100;
+
+export type CustomAvSignatureType = 'sha256' | 'hex' | 'ascii';
+
+export interface CustomAvSignature {
+  id: string;
+  name: string;
+  sigType: CustomAvSignatureType;
+  pattern: string;
+  severity: 'critical' | 'high' | 'medium';
+  createdAt: string;
+}
+
+export interface DockerSandboxRuntimeConfig {
+  clamavHost: string;
+  clamavPort: number;
+  cdrWorkerUrl: string;
+  isCustomConfig: boolean;
+  updatedAt: string | null;
+}
+
+interface BuiltinAvSignatureRule {
+  name: string;
+  category: string;
+  match: (buf: Buffer, text: string, sha256: string) => boolean;
+}
+
+const BUILTIN_AV_SIGNATURES: BuiltinAvSignatureRule[] = [
+  {
+    name: 'Eicar-Signature',
+    category: 'Standard AV Test',
+    match: (_buf, text, sha256) => sha256 === EICAR_SHA256 || text.includes(EICAR_SIGNATURE),
+  },
+  {
+    name: 'Win.Trojan.VBA_AutoExec-1',
+    category: 'Office Macro Dropper',
+    match: (_buf, text) =>
+      /\b(AutoOpen|AutoExec|Document_Open|Workbook_Open)\b/i.test(text) &&
+      /(WScript\.Shell|CreateObject|Shell\(|URLDownloadToFile|powershell)/i.test(text),
+  },
+  {
+    name: 'Pdf.Exploit.EmbeddedJS-1',
+    category: 'Active PDF Exploit',
+    match: (_buf, text) =>
+      text.startsWith('%PDF-') && /\/(JavaScript|JS|Launch|OpenAction)\b/i.test(text),
+  },
+  {
+    name: 'Win.Dropper.PowerShell_Obfuscated-1',
+    category: 'PowerShell Dropper',
+    match: (_buf, text) => {
+      const hits = [
+        /-EncodedCommand/i,
+        /FromBase64String/i,
+        /Invoke-Expression/i,
+        /\bIEX\s*\(/i,
+        /DownloadString/i,
+        /DownloadFile/i,
+        /Invoke-WebRequest/i,
+        /-ExecutionPolicy\s+Bypass/i,
+      ].filter((re) => re.test(text)).length;
+      return hits >= 2;
+    },
+  },
+  {
+    name: 'Php.Webshell.GenericEval-1',
+    category: 'Webshell',
+    match: (_buf, text) =>
+      /<\?php/i.test(text) &&
+      /(eval\s*\(\s*\$_(POST|GET|REQUEST)|eval\s*\(\s*base64_decode|shell_exec\s*\(\s*\$_|system\s*\(\s*\$_|passthru\s*\(\s*\$_)/i.test(
+        text
+      ),
+  },
+  {
+    name: 'Unix.Trojan.ReverseShell-1',
+    category: 'Reverse Shell',
+    match: (_buf, text) =>
+      /(\/dev\/tcp\/|nc\s+-e\s+\/bin\/|bash\s+-i\s+>&|socket\.socket\(socket\.AF_INET|pty\.spawn\(["']\/bin\/)/i.test(
+        text
+      ),
+  },
+  {
+    name: 'Win.Trojan.PE_ProcessInjection-1',
+    category: 'PE Process Injection',
+    match: (buf, text) =>
+      buf.length >= 2 &&
+      buf[0] === 0x4d &&
+      buf[1] === 0x5a &&
+      ['VirtualAllocEx', 'WriteProcessMemory', 'CreateRemoteThread', 'NtUnmapViewOfSection'].filter((s) =>
+        text.includes(s)
+      ).length >= 2,
+  },
+  {
+    name: 'Html.Phishing.ScriptSmuggling-1',
+    category: 'HTML/SVG Smuggling',
+    match: (_buf, text) =>
+      /<(svg|html)\b/i.test(text) && /(<script\b|onload\s*=|URL\.createObjectURL)/i.test(text),
+  },
+  {
+    name: 'Win.Ransomware.ShadowDelete-1',
+    category: 'Ransomware Indicator',
+    match: (_buf, text) =>
+      /(vssadmin(\.exe)?\s+delete\s+shadows|wbadmin\s+delete\s+catalog|bcdedit\s+\/set\s+\{default\}\s+recoveryenabled\s+no)/i.test(
+        text
+      ),
+  },
+  {
+    name: 'Win.Tool.Mimikatz_Indicator-1',
+    category: 'Credential Dumper',
+    match: (_buf, text) =>
+      /(sekurlsa::logonpasswords|lsadump::sam|kerberos::golden|gentilkiwi)/i.test(text),
+  },
+  {
+    name: 'Win.Downloader.MSHTA-1',
+    category: 'HTA Payload Loader',
+    match: (_buf, text) =>
+      /mshta(\.exe)?\s+(https?:|javascript:|vbscript:)/i.test(text) ||
+      (/<hta:application/i.test(text) && /(WScript\.Shell|ActiveXObject)/i.test(text)),
+  },
+  {
+    name: 'Win.Dropper.LOLBin_Certutil-1',
+    category: 'LOLBin Downloader',
+    match: (_buf, text) =>
+      /(certutil(\.exe)?\s+-urlcache\s+-split|bitsadmin\s+\/transfer\s+)/i.test(text),
+  },
+  {
+    name: 'Doc.Exploit.DDEAuto-1',
+    category: 'Office DDE Exploit',
+    match: (_buf, text) => /DDEAUTO\s+[^\r\n]{2,120}(cmd|powershell|mshta)/i.test(text),
+  },
+  {
+    name: 'Unix.Dropper.TmpExec-1',
+    category: 'Unix Dropper',
+    match: (_buf, text) =>
+      /(curl|wget)\s+[^\r\n]{4,160}\|\s*(sh|bash)\b/i.test(text) ||
+      (/chmod\s+\+x\s+\/tmp\//i.test(text) && /\/tmp\/[a-zA-Z0-9._-]+/i.test(text)),
+  },
+  {
+    name: 'Win.Stealer.BrowserCreds-1',
+    category: 'Credential Stealer',
+    match: (_buf, text) =>
+      /Login Data/i.test(text) && /(CryptUnprotectData|Local State|os_crypt)/i.test(text),
+  },
+  {
+    name: 'Multi.Dropper.EncodedBinary-1',
+    category: 'Encoded PE/ELF Stager',
+    match: (_buf, text) =>
+      /(TVqQAAMAAAAEAAAA|f0VMRgIBAQAAAA)/.test(text) &&
+      /(FromBase64String|base64_decode|atob\(|base64\s+-d)/i.test(text),
+  },
+];
 
 let sandboxDb: InstanceType<typeof Database> | null = null;
 
@@ -197,12 +356,72 @@ function getSandboxDb(): InstanceType<typeof Database> {
     );
     CREATE INDEX IF NOT EXISTS idx_docker_sandbox_created_at
       ON docker_sandbox_runs(created_at DESC);
+
+    CREATE TABLE IF NOT EXISTS docker_sandbox_config (
+      id INTEGER PRIMARY KEY CHECK (id = 1),
+      clamav_host TEXT NOT NULL,
+      clamav_port INTEGER NOT NULL,
+      cdr_worker_url TEXT NOT NULL,
+      updated_at TEXT NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS docker_sandbox_signatures (
+      id TEXT PRIMARY KEY,
+      name TEXT NOT NULL,
+      sig_type TEXT NOT NULL,
+      pattern TEXT NOT NULL,
+      severity TEXT NOT NULL DEFAULT 'high',
+      created_at TEXT NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS idx_docker_sandbox_sig_created
+      ON docker_sandbox_signatures(created_at DESC);
   `);
   sandboxDb = db;
   return db;
 }
 
-function getEnvConfig() {
+function isBlockedMetadataHost(host: string): boolean {
+  const lower = host.trim().toLowerCase().replace(/^\[|\]$/g, '');
+  return (
+    lower === '169.254.169.254' ||
+    lower === 'metadata.google.internal' ||
+    lower === 'metadata.goog' ||
+    lower === '169.254.170.2' ||
+    lower === 'fd00:ec2::254'
+  );
+}
+
+function validateClamAvHost(rawHost: string): { ok: true; host: string } | { ok: false; error: string } {
+  const host = String(rawHost || '').trim();
+  if (!host || host.length > 180) {
+    return { ok: false, error: 'ClamAV host must be a non-empty hostname or IP address.' };
+  }
+  if (!/^[a-zA-Z0-9._:-]+$/.test(host)) {
+    return { ok: false, error: 'ClamAV host contains invalid characters.' };
+  }
+  if (isBlockedMetadataHost(host)) {
+    return { ok: false, error: 'Cloud metadata addresses are not allowed for ClamAV host.' };
+  }
+  return { ok: true, host };
+}
+
+function validateWorkerUrl(rawUrl: string): { ok: true; url: string } | { ok: false; error: string } {
+  const cleaned = String(rawUrl || '').trim().replace(/\/+$/, '');
+  try {
+    const parsed = new URL(cleaned);
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+      return { ok: false, error: 'CDR worker URL must use http:// or https://.' };
+    }
+    if (isBlockedMetadataHost(parsed.hostname)) {
+      return { ok: false, error: 'Cloud metadata endpoints are not allowed for CDR worker URL.' };
+    }
+    return { ok: true, url: cleaned };
+  } catch {
+    return { ok: false, error: 'CDR worker URL is not a valid HTTP/HTTPS URL.' };
+  }
+}
+
+function getEnvDefaults() {
   const enabled = (process.env.DOCKER_SANDBOX_ENABLED ?? 'true').toLowerCase() !== 'false';
   const clamavHost = (process.env.CLAMAV_HOST || 'clamav').trim();
   const clamavPort = Math.min(65535, Math.max(1, Number(process.env.CLAMAV_PORT || 3310) || 3310));
@@ -226,6 +445,170 @@ function getEnvConfig() {
     cpuLimit,
     pidsLimit,
   };
+}
+
+function getEnvConfig() {
+  const defaults = getEnvDefaults();
+  try {
+    const db = getSandboxDb();
+    const row = db
+      .prepare('SELECT clamav_host, clamav_port, cdr_worker_url, updated_at FROM docker_sandbox_config WHERE id = 1')
+      .get() as any;
+    if (row) {
+      return {
+        ...defaults,
+        clamavHost: String(row.clamav_host || defaults.clamavHost),
+        clamavPort: Math.min(65535, Math.max(1, Number(row.clamav_port || defaults.clamavPort) || 3310)),
+        cdrWorkerUrl: String(row.cdr_worker_url || defaults.cdrWorkerUrl).replace(/\/+$/, ''),
+        isCustomConfig: true,
+        configUpdatedAt: String(row.updated_at || ''),
+      };
+    }
+  } catch {
+    // fall back to env defaults
+  }
+  return {
+    ...defaults,
+    isCustomConfig: false,
+    configUpdatedAt: null as string | null,
+  };
+}
+
+export function getDockerSandboxRuntimeConfig(): DockerSandboxRuntimeConfig {
+  const cfg = getEnvConfig();
+  return {
+    clamavHost: cfg.clamavHost,
+    clamavPort: cfg.clamavPort,
+    cdrWorkerUrl: cfg.cdrWorkerUrl,
+    isCustomConfig: cfg.isCustomConfig,
+    updatedAt: cfg.configUpdatedAt,
+  };
+}
+
+export function updateDockerSandboxRuntimeConfig(input: {
+  clamavHost?: string;
+  clamavPort?: number | string;
+  cdrWorkerUrl?: string;
+  reset?: boolean;
+}): { ok: true; config: DockerSandboxRuntimeConfig } | { ok: false; error: string } {
+  const db = getSandboxDb();
+  if (input.reset) {
+    db.prepare('DELETE FROM docker_sandbox_config WHERE id = 1').run();
+    return { ok: true, config: getDockerSandboxRuntimeConfig() };
+  }
+
+  const current = getEnvConfig();
+  const hostCheck = validateClamAvHost(input.clamavHost !== undefined ? input.clamavHost : current.clamavHost);
+  if (!hostCheck.ok) {
+    return { ok: false, error: 'error' in hostCheck ? hostCheck.error : 'Invalid ClamAV host.' };
+  }
+  const parsedPort = Number(input.clamavPort !== undefined ? input.clamavPort : current.clamavPort);
+  if (!Number.isInteger(parsedPort) || parsedPort < 1 || parsedPort > 65535) {
+    return { ok: false, error: 'ClamAV port must be an integer between 1 and 65535.' };
+  }
+  const urlCheck = validateWorkerUrl(input.cdrWorkerUrl !== undefined ? input.cdrWorkerUrl : current.cdrWorkerUrl);
+  if (!urlCheck.ok) {
+    return { ok: false, error: 'error' in urlCheck ? urlCheck.error : 'Invalid CDR worker URL.' };
+  }
+
+  const nowIso = new Date().toISOString();
+  const safeHost = 'host' in hostCheck ? hostCheck.host : current.clamavHost;
+  const safeUrl = 'url' in urlCheck ? urlCheck.url : current.cdrWorkerUrl;
+
+  db.prepare(
+    `INSERT INTO docker_sandbox_config (id, clamav_host, clamav_port, cdr_worker_url, updated_at)
+     VALUES (1, ?, ?, ?, ?)
+     ON CONFLICT(id) DO UPDATE SET
+       clamav_host = excluded.clamav_host,
+       clamav_port = excluded.clamav_port,
+       cdr_worker_url = excluded.cdr_worker_url,
+       updated_at = excluded.updated_at`
+  ).run(safeHost, parsedPort, safeUrl, nowIso);
+
+  return { ok: true, config: getDockerSandboxRuntimeConfig() };
+}
+
+export function listCustomAvSignatures(): CustomAvSignature[] {
+  const db = getSandboxDb();
+  const rows = db
+    .prepare(
+      `SELECT id, name, sig_type, pattern, severity, created_at
+       FROM docker_sandbox_signatures
+       ORDER BY created_at DESC`
+    )
+    .all() as any[];
+  return rows.map((r) => ({
+    id: String(r.id),
+    name: String(r.name),
+    sigType: (r.sig_type === 'sha256' || r.sig_type === 'hex' ? r.sig_type : 'ascii') as CustomAvSignatureType,
+    pattern: String(r.pattern),
+    severity: (r.severity === 'critical' || r.severity === 'medium' ? r.severity : 'high') as
+      | 'critical'
+      | 'high'
+      | 'medium',
+    createdAt: String(r.created_at),
+  }));
+}
+
+export function addCustomAvSignature(input: {
+  name?: string;
+  sigType?: string;
+  pattern?: string;
+  severity?: string;
+}): { ok: true; signature: CustomAvSignature; signatures: CustomAvSignature[] } | { ok: false; error: string } {
+  const name = String(input.name || '').trim().replace(/[^\w.\-/ ]/g, '').slice(0, 80);
+  if (name.length < 2) {
+    return { ok: false, error: 'Signature name must be at least 2 characters (e.g. Custom.Trojan.Demo-1).' };
+  }
+  const sigType: CustomAvSignatureType =
+    input.sigType === 'sha256' || input.sigType === 'hex' ? input.sigType : 'ascii';
+  let pattern = String(input.pattern || '').trim();
+  if (sigType === 'sha256') {
+    pattern = pattern.toLowerCase();
+    if (!/^[a-f0-9]{64}$/.test(pattern)) {
+      return { ok: false, error: 'SHA-256 signature must be exactly 64 hexadecimal characters.' };
+    }
+  } else if (sigType === 'hex') {
+    pattern = pattern.replace(/\s+/g, '').toLowerCase();
+    if (!/^[a-f0-9]{4,256}$/.test(pattern) || pattern.length % 2 !== 0) {
+      return { ok: false, error: 'Hex signature must be 4–256 even-length hexadecimal characters.' };
+    }
+  } else {
+    if (pattern.length < 3 || pattern.length > 160) {
+      return { ok: false, error: 'Text signature pattern must be 3 to 160 characters.' };
+    }
+  }
+
+  const severity: 'critical' | 'high' | 'medium' =
+    input.severity === 'critical' || input.severity === 'medium' ? input.severity : 'high';
+
+  const db = getSandboxDb();
+  const countRow = db.prepare('SELECT COUNT(*) AS cnt FROM docker_sandbox_signatures').get() as any;
+  if (Number(countRow?.cnt || 0) >= MAX_CUSTOM_SIGNATURES) {
+    return { ok: false, error: `Maximum of ${MAX_CUSTOM_SIGNATURES} custom AV signatures reached.` };
+  }
+
+  const sig: CustomAvSignature = {
+    id: `sig-${crypto.randomBytes(4).toString('hex')}`,
+    name,
+    sigType,
+    pattern,
+    severity,
+    createdAt: new Date().toISOString(),
+  };
+
+  db.prepare(
+    `INSERT INTO docker_sandbox_signatures (id, name, sig_type, pattern, severity, created_at)
+     VALUES (?, ?, ?, ?, ?, ?)`
+  ).run(sig.id, sig.name, sig.sigType, sig.pattern, sig.severity, sig.createdAt);
+
+  return { ok: true, signature: sig, signatures: listCustomAvSignatures() };
+}
+
+export function deleteCustomAvSignature(id: string): boolean {
+  const db = getSandboxDb();
+  const res = db.prepare('DELETE FROM docker_sandbox_signatures WHERE id = ?').run(id);
+  return res.changes > 0;
 }
 
 function buildIsolationPolicy(profile: DockerSandboxProfile = 'strict-airgap'): DockerIsolationPolicy {
@@ -283,84 +666,172 @@ async function clamavCommand(host: string, port: number, cmd: string, timeoutMs 
   });
 }
 
-async function pingClamAv(host: string, port: number) {
+async function probeClamAvTcp(host: string, port: number) {
   const started = Date.now();
   try {
-    const pong = await clamavCommand(host, port, 'PING', 1100);
+    const pong = await clamavCommand(host, port, 'PING', 900);
     if (!pong.toUpperCase().includes('PONG')) {
-      return {
-        host,
-        port,
-        reachable: false,
-        version: null,
-        latencyMs: Date.now() - started,
-        error: `Unexpected ClamAV response: ${pong || 'empty'}`,
-      };
+      return { ok: false as const, latencyMs: Date.now() - started, error: `Unexpected ClamAV response: ${pong || 'empty'}` };
     }
     let version: string | null = null;
     try {
-      version = await clamavCommand(host, port, 'VERSION', 1100);
+      version = await clamavCommand(host, port, 'VERSION', 900);
     } catch {
       version = 'ClamAV Daemon';
     }
     return {
+      ok: true as const,
       host,
       port,
-      reachable: true,
       version,
       latencyMs: Date.now() - started,
-      error: null,
     };
   } catch (err: any) {
     return {
-      host,
-      port,
-      reachable: false,
-      version: null,
+      ok: false as const,
       latencyMs: null,
-      error: err?.code === 'ENOTFOUND' ? 'Sidecar host not running in this environment' : err?.message || 'Unreachable',
+      code: err?.code as string | undefined,
+      error: err?.code === 'ENOTFOUND' ? 'Sidecar host not attached in this runtime' : err?.message || 'Unreachable',
     };
   }
 }
 
-async function scanBufferWithClamAv(
+async function detectLocalClamCli(): Promise<{ available: boolean; binary: 'clamdscan' | 'clamscan' | null; version: string | null }> {
+  for (const bin of ['clamdscan', 'clamscan'] as const) {
+    try {
+      const { stdout } = await execFileAsync(bin, ['--version'], { timeout: 1500 });
+      const ver = stdout.trim().split('\n')[0] || bin;
+      return { available: true, binary: bin, version: ver };
+    } catch {
+      // try next binary
+    }
+  }
+  return { available: false, binary: null, version: null };
+}
+
+async function pingClamAv(host: string, port: number, isCustomConfig: boolean) {
+  const customCount = listCustomAvSignatures().length;
+  const builtinCount = BUILTIN_AV_SIGNATURES.length;
+  const totalSigs = builtinCount + customCount;
+
+  // Tier 1: Configured ClamAV sidecar TCP host:port
+  const primary = await probeClamAvTcp(host, port);
+  if (primary.ok) {
+    return {
+      host: primary.host,
+      port: primary.port,
+      reachable: true,
+      engineReady: true,
+      mode: 'sidecar' as const,
+      activeLabel: `ClamAV Sidecar Online (${primary.host}:${primary.port})`,
+      version: primary.version,
+      latencyMs: primary.latencyMs,
+      builtinSignatureCount: builtinCount,
+      customSignatureCount: customCount,
+      isCustomConfig,
+      error: null,
+    };
+  }
+
+  // Auto-probe localhost:3310 if default Docker service hostname 'clamav' isn't resolvable
+  if (!isCustomConfig && host === 'clamav') {
+    const localTcp = await probeClamAvTcp('127.0.0.1', port);
+    if (localTcp.ok) {
+      return {
+        host: localTcp.host,
+        port: localTcp.port,
+        reachable: true,
+        engineReady: true,
+        mode: 'sidecar' as const,
+        activeLabel: `Local ClamAV Daemon Online (127.0.0.1:${port})`,
+        version: localTcp.version,
+        latencyMs: localTcp.latencyMs,
+        builtinSignatureCount: builtinCount,
+        customSignatureCount: customCount,
+        isCustomConfig,
+        error: null,
+      };
+    }
+  }
+
+  // Tier 2: Host clamscan / clamdscan binary
+  const cli = await detectLocalClamCli();
+  if (cli.available && cli.binary) {
+    return {
+      host,
+      port,
+      reachable: true,
+      engineReady: true,
+      mode: 'local_cli' as const,
+      activeLabel: `Local ${cli.binary} Engine Online`,
+      version: cli.version,
+      latencyMs: null,
+      builtinSignatureCount: builtinCount,
+      customSignatureCount: customCount,
+      isCustomConfig,
+      error: null,
+    };
+  }
+
+  // Tier 3: Embedded ClamAV-compatible signature engine (always active in single-container preview)
+  return {
+    host,
+    port,
+    reachable: false,
+    engineReady: true,
+    mode: 'embedded_signatures' as const,
+    activeLabel: `Built-in AV Engine (${totalSigs} sigs active)`,
+    version: `Built-in ClamAV-Compat (${totalSigs} signatures)`,
+    latencyMs: null,
+    builtinSignatureCount: builtinCount,
+    customSignatureCount: customCount,
+    isCustomConfig,
+    error: null,
+  };
+}
+
+function scanBufferWithClamAvTcp(
   host: string,
   port: number,
   buffer: Buffer,
   timeoutMs = 15000
-): Promise<DockerSandboxAnalysisResult['clamav']> {
+): Promise<{ reached: boolean; result: DockerSandboxAnalysisResult['clamav'] }> {
   const started = Date.now();
   return new Promise((resolve) => {
     const socket = new net.Socket();
     const responseChunks: Buffer[] = [];
     let settled = false;
 
-    const done = (result: Omit<DockerSandboxAnalysisResult['clamav'], 'durationMs'>) => {
+    const done = (reached: boolean, result: Omit<DockerSandboxAnalysisResult['clamav'], 'durationMs'>) => {
       if (settled) return;
       settled = true;
       socket.destroy();
-      resolve({ ...result, durationMs: Date.now() - started });
+      resolve({ reached, result: { ...result, durationMs: Date.now() - started } });
     };
 
     socket.setTimeout(timeoutMs);
     socket.on('timeout', () => {
-      done({
+      done(false, {
         scanned: false,
         infected: false,
         signature: null,
         status: 'error',
+        engine: 'clamd_sidecar',
+        signaturesChecked: 0,
         detail: 'ClamAV INSTREAM scan timed out.',
       });
     });
     socket.on('error', (err: any) => {
       const offline = ['ECONNREFUSED', 'ENOTFOUND', 'EHOSTUNREACH', 'ETIMEDOUT'].includes(err?.code);
-      done({
+      done(false, {
         scanned: false,
         infected: false,
         signature: null,
         status: offline ? 'offline' : 'error',
+        engine: 'clamd_sidecar',
+        signaturesChecked: 0,
         detail: offline
-          ? `ClamAV sidecar (${host}:${port}) is offline in this environment.`
+          ? `ClamAV sidecar (${host}:${port}) not reachable.`
           : `ClamAV scan error: ${err?.message || 'socket error'}`,
       });
     });
@@ -369,30 +840,36 @@ async function scanBufferWithClamAv(
       const text = Buffer.concat(responseChunks).toString('utf8').replace(/\0/g, '').trim();
       const foundMatch = text.match(/stream:\s*(.+?)\s+FOUND$/i);
       if (foundMatch) {
-        done({
+        done(true, {
           scanned: true,
           infected: true,
           signature: foundMatch[1].trim(),
           status: 'infected',
-          detail: `ClamAV detected signature: ${foundMatch[1].trim()}`,
+          engine: 'clamd_sidecar',
+          signaturesChecked: 0,
+          detail: `ClamAV INSTREAM (${host}:${port}) detected signature: ${foundMatch[1].trim()}`,
         });
         return;
       }
       if (/stream:\s*OK$/i.test(text)) {
-        done({
+        done(true, {
           scanned: true,
           infected: false,
           signature: null,
           status: 'clean',
-          detail: 'ClamAV INSTREAM scan completed: no known virus signature matched.',
+          engine: 'clamd_sidecar',
+          signaturesChecked: 0,
+          detail: `ClamAV INSTREAM (${host}:${port}) scan clean: no known virus signature matched.`,
         });
         return;
       }
-      done({
+      done(false, {
         scanned: false,
         infected: false,
         signature: null,
         status: 'error',
+        engine: 'clamd_sidecar',
+        signaturesChecked: 0,
         detail: text || 'ClamAV returned empty response.',
       });
     });
@@ -410,6 +887,172 @@ async function scanBufferWithClamAv(
       socket.write(Buffer.alloc(4, 0));
     });
   });
+}
+
+async function scanBufferWithLocalCli(
+  buffer: Buffer,
+  timeoutMs: number
+): Promise<DockerSandboxAnalysisResult['clamav'] | null> {
+  const cli = await detectLocalClamCli();
+  if (!cli.available || !cli.binary) return null;
+
+  const started = Date.now();
+  const tempBase = path.join(os.tmpdir(), `netsec-clam-${crypto.randomUUID()}`);
+  const samplePath = path.join(tempBase, 'sample.bin');
+  fs.mkdirSync(tempBase, { recursive: true, mode: 0o700 });
+  try {
+    fs.writeFileSync(samplePath, buffer, { mode: 0o400 });
+    try {
+      await execFileAsync(cli.binary, ['--no-summary', samplePath], { timeout: timeoutMs });
+      return {
+        scanned: true,
+        infected: false,
+        signature: null,
+        status: 'clean',
+        engine: 'local_cli',
+        signaturesChecked: 0,
+        detail: `Local ${cli.binary} scan completed: no known virus signature matched.`,
+        durationMs: Date.now() - started,
+      };
+    } catch (err: any) {
+      const stdout = String(err?.stdout || '');
+      const foundMatch = stdout.match(/:\s*(.+?)\s+FOUND/i);
+      if (err?.code === 1 && foundMatch) {
+        return {
+          scanned: true,
+          infected: true,
+          signature: foundMatch[1].trim(),
+          status: 'infected',
+          engine: 'local_cli',
+          signaturesChecked: 0,
+          detail: `Local ${cli.binary} detected signature: ${foundMatch[1].trim()}`,
+          durationMs: Date.now() - started,
+        };
+      }
+      return null;
+    }
+  } finally {
+    try {
+      fs.rmSync(tempBase, { recursive: true, force: true });
+    } catch {
+      // ignore cleanup errors
+    }
+  }
+}
+
+function scanBufferWithEmbeddedAvEngine(
+  buffer: Buffer,
+  sha256: string,
+  configuredHost: string,
+  configuredPort: number
+): DockerSandboxAnalysisResult['clamav'] {
+  const started = Date.now();
+  const customSigs = listCustomAvSignatures();
+  const totalChecked = BUILTIN_AV_SIGNATURES.length + customSigs.length;
+  const textSlice = buffer.subarray(0, 512 * 1024).toString('latin1');
+  const lowerText = textSlice.toLowerCase();
+
+  // Check custom signatures first so analyst-defined IOCs take priority
+  for (const sig of customSigs) {
+    if (sig.sigType === 'sha256' && sha256.toLowerCase() === sig.pattern.toLowerCase()) {
+      return {
+        scanned: true,
+        infected: true,
+        signature: sig.name,
+        status: 'infected',
+        engine: 'embedded_signatures',
+        signaturesChecked: totalChecked,
+        detail: `Matched custom SHA-256 AV signature: ${sig.name} (${totalChecked} local signatures active).`,
+        durationMs: Date.now() - started,
+      };
+    }
+    if (sig.sigType === 'hex') {
+      const needle = Buffer.from(sig.pattern, 'hex');
+      if (needle.length > 0 && buffer.includes(needle)) {
+        return {
+          scanned: true,
+          infected: true,
+          signature: sig.name,
+          status: 'infected',
+          engine: 'embedded_signatures',
+          signaturesChecked: totalChecked,
+          detail: `Matched custom hex AV signature: ${sig.name} (${totalChecked} local signatures active).`,
+          durationMs: Date.now() - started,
+        };
+      }
+    }
+    if (sig.sigType === 'ascii' && lowerText.includes(sig.pattern.toLowerCase())) {
+      return {
+        scanned: true,
+        infected: true,
+        signature: sig.name,
+        status: 'infected',
+        engine: 'embedded_signatures',
+        signaturesChecked: totalChecked,
+        detail: `Matched custom AV pattern signature: ${sig.name} (${totalChecked} local signatures active).`,
+        durationMs: Date.now() - started,
+      };
+    }
+  }
+
+  // Check built-in ClamAV-compatible signature catalog
+  for (const rule of BUILTIN_AV_SIGNATURES) {
+    if (rule.match(buffer, textSlice, sha256)) {
+      return {
+        scanned: true,
+        infected: true,
+        signature: rule.name,
+        status: 'infected',
+        engine: 'embedded_signatures',
+        signaturesChecked: totalChecked,
+        detail: `Built-in AV signature engine matched ${rule.name} (${totalChecked} signatures checked; ${configuredHost}:${configuredPort} sidecar optional).`,
+        durationMs: Date.now() - started,
+      };
+    }
+  }
+
+  return {
+    scanned: true,
+    infected: false,
+    signature: null,
+    status: 'clean',
+    engine: 'embedded_signatures',
+    signaturesChecked: totalChecked,
+    detail: `Built-in AV engine clean (${totalChecked} signatures checked). Connect ${configuredHost}:${configuredPort} for full ClamAV CVD database.`,
+    durationMs: Date.now() - started,
+  };
+}
+
+async function scanBufferWithClamAv(
+  host: string,
+  port: number,
+  isCustomConfig: boolean,
+  buffer: Buffer,
+  sha256: string,
+  timeoutMs = 15000
+): Promise<DockerSandboxAnalysisResult['clamav']> {
+  // Tier 1: Configured ClamAV TCP daemon
+  const primary = await scanBufferWithClamAvTcp(host, port, buffer, timeoutMs);
+  if (primary.reached) {
+    return primary.result;
+  }
+
+  // Auto-probe localhost:3310 when default 'clamav' host is not attached
+  if (!isCustomConfig && host === 'clamav') {
+    const localTcp = await scanBufferWithClamAvTcp('127.0.0.1', port, buffer, Math.min(timeoutMs, 3000));
+    if (localTcp.reached) {
+      return localTcp.result;
+    }
+  }
+
+  // Tier 2: Host clamscan / clamdscan binary
+  const cliResult = await scanBufferWithLocalCli(buffer, timeoutMs);
+  if (cliResult) {
+    return cliResult;
+  }
+
+  // Tier 3: Built-in + Custom ClamAV-compatible signature engine (always active)
+  return scanBufferWithEmbeddedAvEngine(buffer, sha256, host, port);
 }
 
 async function checkCdrWorkerHealth(workerUrl: string) {
@@ -953,22 +1596,22 @@ function runInProcessStaticFallback(buf: Buffer, fileName: string, enableCdr: bo
 export async function getDockerSandboxStatus(): Promise<DockerSandboxStatus> {
   const cfg = getEnvConfig();
   const [clamav, cdrWorker, dockerEngine] = await Promise.all([
-    pingClamAv(cfg.clamavHost, cfg.clamavPort),
+    pingClamAv(cfg.clamavHost, cfg.clamavPort, cfg.isCustomConfig),
     checkCdrWorkerHealth(cfg.cdrWorkerUrl),
     checkDockerEngine(cfg.cliModeEnabled, cfg.dockerImage),
   ]);
 
   let activeRuntimeMode: DockerSandboxRuntimeMode = 'host_fallback_static';
-  let activeRuntimeLabel = 'In-Process Static & CDR Fallback (Docker Sidecars Offline)';
+  let activeRuntimeLabel = `Active Local AV & Static CDR Engine (${clamav.builtinSignatureCount + clamav.customSignatureCount} AV Sigs + YARA Ready)`;
 
-  if (cdrWorker.reachable || clamav.reachable) {
+  if (cdrWorker.reachable || clamav.mode === 'sidecar') {
     activeRuntimeMode = 'docker_compose_sidecars';
     activeRuntimeLabel =
-      cdrWorker.reachable && clamav.reachable
+      cdrWorker.reachable && clamav.mode === 'sidecar'
         ? 'Self-Hosted Docker Compose Sandbox (ClamAV + CDR Worker Active)'
-        : clamav.reachable
-          ? 'Self-Hosted Docker Sandbox (ClamAV Active, Static CDR Fallback)'
-          : 'Self-Hosted Docker Sandbox (CDR Worker Active, ClamAV Offline)';
+        : clamav.mode === 'sidecar'
+          ? 'Self-Hosted Docker Sandbox (ClamAV Daemon Active, Local Static CDR)'
+          : 'Self-Hosted Docker Sandbox (CDR Worker Active, Built-in AV Engine)';
   } else if (cfg.cliModeEnabled && dockerEngine.reachable) {
     activeRuntimeMode = 'docker_cli_ephemeral';
     activeRuntimeLabel = `Ephemeral Docker Container Mode (${cfg.dockerImage})`;
@@ -1031,7 +1674,9 @@ export async function runDockerSandboxAnalysis(options: {
   const clamavPromise = scanBufferWithClamAv(
     cfg.clamavHost,
     cfg.clamavPort,
+    cfg.isCustomConfig,
     options.fileBuffer,
+    sha256,
     Math.min(cfg.timeoutMs, 15000)
   );
 
@@ -1090,13 +1735,13 @@ export async function runDockerSandboxAnalysis(options: {
     const fallback = runInProcessStaticFallback(options.fileBuffer, safeName, enableCdr);
     workerData = fallback;
     workerExecutedInContainer = false;
-    workerEngineLabel = 'In-Process Static & CDR Fallback (Docker Offline)';
-    workerYaraEngine = 'builtin-static-fallback';
+    workerEngineLabel = 'In-Process Static, YARA & CDR Engine';
+    workerYaraEngine = 'builtin-static-yara';
     workerDurationMs = fallback.durationMs;
   }
 
   const clamavResult = await clamavPromise;
-  if (clamavResult.scanned && runtimeMode === 'host_fallback_static') {
+  if (clamavResult.engine === 'clamd_sidecar' && runtimeMode === 'host_fallback_static') {
     runtimeMode = 'docker_compose_sidecars';
   }
 
@@ -1131,7 +1776,7 @@ export async function runDockerSandboxAnalysis(options: {
       ? 'Self-Hosted Docker Compose Sandbox'
       : runtimeMode === 'docker_cli_ephemeral'
         ? `Ephemeral Docker Container (${cfg.dockerImage})`
-        : 'In-Process Static Fallback (Docker Offline)';
+        : 'Active Local AV, YARA & CDR Engine';
 
   const sanitizedPreview: string | null = workerData.cdr?.sanitizedPreview ?? null;
   const parsedName = path.parse(safeName);

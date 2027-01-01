@@ -48,11 +48,16 @@ import {
   validateAndPreviewCron,
 } from "./src/utils/vulnScheduler.server.ts";
 import {
+  addCustomAvSignature,
+  deleteCustomAvSignature,
   deleteDockerSandboxHistoryEntry,
   getDockerSandboxDeploymentArtifacts,
+  getDockerSandboxRuntimeConfig,
   getDockerSandboxStatus,
+  listCustomAvSignatures,
   listDockerSandboxHistory,
   runDockerSandboxAnalysis,
+  updateDockerSandboxRuntimeConfig,
   type DockerSandboxProfile,
 } from "./src/utils/dockerSandboxService.server.ts";
 import {
@@ -5130,6 +5135,77 @@ async function startServer() {
       return res.json(artifacts);
     } catch (error: any) {
       return res.status(500).json({ error: error.message || "Failed to load Docker deployment artifacts." });
+    }
+  });
+
+  // Self-Hosted Docker Sandbox Runtime Connection Config & Custom AV Signatures
+  app.get("/api/sandbox/docker/config", (_req, res) => {
+    try {
+      return res.json({
+        config: getDockerSandboxRuntimeConfig(),
+        signatures: listCustomAvSignatures(),
+      });
+    } catch (error: any) {
+      return res.status(500).json({ error: error.message || "Failed to load sandbox configuration." });
+    }
+  });
+
+  app.put("/api/sandbox/docker/config", async (req, res) => {
+    try {
+      const body = req.body || {};
+      const updated = updateDockerSandboxRuntimeConfig({
+        clamavHost: body.clamavHost,
+        clamavPort: body.clamavPort,
+        cdrWorkerUrl: body.cdrWorkerUrl,
+        reset: Boolean(body.reset),
+      });
+      if (!updated.ok) {
+        return res.status(400).json({ error: 'error' in updated ? updated.error : "Invalid sandbox configuration." });
+      }
+      const status = await getDockerSandboxStatus();
+      return res.json({
+        config: updated.config,
+        status,
+      });
+    } catch (error: any) {
+      return res.status(500).json({ error: error.message || "Failed to update sandbox configuration." });
+    }
+  });
+
+  app.post("/api/sandbox/docker/signatures", (req, res) => {
+    try {
+      const body = req.body || {};
+      const added = addCustomAvSignature({
+        name: body.name,
+        sigType: body.sigType,
+        pattern: body.pattern,
+        severity: body.severity,
+      });
+      if (!added.ok) {
+        return res.status(400).json({ error: 'error' in added ? added.error : "Invalid AV signature." });
+      }
+      return res.status(201).json({
+        signature: added.signature,
+        signatures: added.signatures,
+      });
+    } catch (error: any) {
+      return res.status(500).json({ error: error.message || "Failed to save custom AV signature." });
+    }
+  });
+
+  app.delete("/api/sandbox/docker/signatures/:id", (req, res) => {
+    try {
+      const id = String(req.params.id || '').trim();
+      if (!id || id.length > 64) {
+        return res.status(400).json({ error: "Invalid signature id." });
+      }
+      const deleted = deleteCustomAvSignature(id);
+      if (!deleted) {
+        return res.status(404).json({ error: "Custom signature not found." });
+      }
+      return res.json({ deleted: true, id, signatures: listCustomAvSignatures() });
+    } catch (error: any) {
+      return res.status(500).json({ error: error.message || "Failed to delete custom signature." });
     }
   });
 
