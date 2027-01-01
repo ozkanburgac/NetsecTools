@@ -7,6 +7,7 @@ import {
   BAS_SCENARIO_CATALOG,
 } from "./hybridModulesService.server.ts";
 import { createSocCase } from "./socGovernanceService.server.ts";
+import { dispatchSchedulerRunWebhooks } from "./hybridWebhookService.server.ts";
 
 export type HybridJobType = "bas_drill" | "stix_sync" | "cmdb_sync" | "posture_audit";
 
@@ -375,20 +376,35 @@ export async function runScheduledJobNow(id: string, executedBy = "scheduler") {
     )
     .run(nowIso, nextRunAt, status, summary, job.id);
 
+  const runRecord: HybridJobRun = {
+    id: runId,
+    jobId: job.id,
+    jobName: job.name,
+    jobType: job.jobType,
+    tenantId: job.tenantId,
+    status,
+    summary,
+    createdCaseNumber,
+    executedBy,
+    executedAt: nowIso,
+  };
+
+  let webhookDispatch = { attempted: 0, sent: 0, failed: 0 };
+  try {
+    const dispatchRes = await dispatchSchedulerRunWebhooks(runRecord, job.targetHost);
+    webhookDispatch = {
+      attempted: dispatchRes.attempted,
+      sent: dispatchRes.sent,
+      failed: dispatchRes.failed,
+    };
+  } catch {
+    // Do not fail job completion if outbound webhook network fails
+  }
+
   return {
     ok: true,
-    run: {
-      id: runId,
-      jobId: job.id,
-      jobName: job.name,
-      jobType: job.jobType,
-      tenantId: job.tenantId,
-      status,
-      summary,
-      createdCaseNumber,
-      executedBy,
-      executedAt: nowIso,
-    },
+    run: runRecord,
+    webhookDispatch,
     ...listScheduledJobs(),
   };
 }

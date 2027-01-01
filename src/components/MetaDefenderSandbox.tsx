@@ -23,8 +23,10 @@ import {
   Share2,
   Server,
   Activity,
+  Box,
 } from 'lucide-react';
 import { apiClient } from '../utils/api';
+import DockerSandboxPanel from './DockerSandboxPanel';
 
 interface MetaDefenderSandboxProps {
   initialTarget?: string | null;
@@ -112,7 +114,7 @@ function isWarningVerdict(verdict?: string) {
 }
 
 export default function MetaDefenderSandbox({ initialTarget }: MetaDefenderSandboxProps) {
-  const [activeTab, setActiveTab] = useState<'file' | 'url' | 'hash' | 'api'>('file');
+  const [activeTab, setActiveTab] = useState<'file' | 'docker' | 'url' | 'hash' | 'api'>('file');
 
   // API Key State
   const [apiKey, setApiKey] = useState(() => localStorage.getItem('metadefender_api_key') || '');
@@ -129,6 +131,8 @@ export default function MetaDefenderSandbox({ initialTarget }: MetaDefenderSandb
   const [file, setFile] = useState<File | null>(null);
   const [dragActive, setDragActive] = useState(false);
   const [enableCdr, setEnableCdr] = useState(true);
+  const [enableDockerSandbox, setEnableDockerSandbox] = useState(true);
+  const [sandboxProfile, setSandboxProfile] = useState<'strict-airgap' | 'standard-cdr' | 'deep-yara'>('strict-airgap');
   const [fileLoading, setFileLoading] = useState(false);
   const [fileResult, setFileResult] = useState<any>(null);
   const [fileError, setFileError] = useState<string | null>(null);
@@ -216,6 +220,8 @@ export default function MetaDefenderSandbox({ initialTarget }: MetaDefenderSandb
     const formData = new FormData();
     formData.append('file', file);
     formData.append('enableCdr', String(enableCdr));
+    formData.append('enableDockerSandbox', String(enableDockerSandbox));
+    formData.append('sandboxProfile', sandboxProfile);
     if (apiKey.trim()) formData.append('apiKey', apiKey.trim());
     if (filescanApiKey.trim()) formData.append('filescanApiKey', filescanApiKey.trim());
     if (vtApiKey.trim()) formData.append('vtApiKey', vtApiKey.trim());
@@ -613,11 +619,11 @@ export default function MetaDefenderSandbox({ initialTarget }: MetaDefenderSandb
                   CDR &amp; Multi-Service Threat Sandbox
                 </h3>
                 <span className="px-2.5 py-0.5 rounded-full text-[10px] font-bold bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 border border-emerald-500/20 font-mono">
-                  OPSWAT + VT + Cymru + CIRCL + DNSBL
+                  Docker CDR + ClamAV + YARA + Cloud TI
                 </span>
               </div>
               <p className="text-xs text-zinc-500 mt-1 leading-relaxed">
-                Content Disarm &amp; Reconstruction (CDR) combined with Team Cymru MHR, CIRCL Hashlookup (NSRL), Spamhaus DBL/SURBL, EICAR detection, and optional MetaDefender, VirusTotal, FileScan.io &amp; abuse.ch APIs.
+                Self-hosted isolated Docker CDR &amp; ClamAV malware sandbox combined with YARA inspection, Team Cymru MHR, CIRCL Hashlookup (NSRL), Spamhaus DBL/SURBL, and optional cloud AV APIs.
               </p>
             </div>
           </div>
@@ -653,6 +659,18 @@ export default function MetaDefenderSandbox({ initialTarget }: MetaDefenderSandb
           >
             <FileCheck size={16} />
             <span>File CDR &amp; Multi-Engine Scan</span>
+          </button>
+
+          <button
+            onClick={() => setActiveTab('docker')}
+            className={`px-4 py-2.5 rounded-xl text-xs font-semibold transition-all flex items-center gap-2 shrink-0 ${
+              activeTab === 'docker'
+                ? 'bg-emerald-600 text-white shadow-md'
+                : 'bg-zinc-100 dark:bg-zinc-800/60 text-zinc-600 dark:text-zinc-400 hover:text-zinc-900 dark:hover:text-zinc-100'
+            }`}
+          >
+            <Box size={16} />
+            <span>Self-Hosted Docker Sandbox</span>
           </button>
 
           <button
@@ -707,23 +725,57 @@ export default function MetaDefenderSandbox({ initialTarget }: MetaDefenderSandb
                 </p>
               </div>
 
-              {/* CDR Option Toggle */}
-              <label className="flex items-center gap-2.5 cursor-pointer select-none bg-zinc-50 dark:bg-zinc-950 p-2 rounded-xl border border-zinc-200 dark:border-zinc-800">
-                <input
-                  type="checkbox"
-                  checked={enableCdr}
-                  onChange={(e) => setEnableCdr(e.target.checked)}
-                  className="w-4 h-4 text-emerald-600 rounded focus:ring-emerald-500"
-                />
-                <div className="text-xs">
-                  <span className="font-semibold text-zinc-800 dark:text-zinc-200 block">
-                    Deep CDR Sanitization
-                  </span>
-                  <span className="text-[10px] text-zinc-500">
-                    Strip active macros, JS &amp; test vectors
-                  </span>
-                </div>
-              </label>
+              {/* CDR & Self-Hosted Docker Sandbox Toggles */}
+              <div className="flex flex-wrap items-center gap-2.5">
+                <label className="flex items-center gap-2.5 cursor-pointer select-none bg-zinc-50 dark:bg-zinc-950 p-2 rounded-xl border border-zinc-200 dark:border-zinc-800">
+                  <input
+                    type="checkbox"
+                    checked={enableDockerSandbox}
+                    onChange={(e) => setEnableDockerSandbox(e.target.checked)}
+                    className="w-4 h-4 text-emerald-600 rounded focus:ring-emerald-500"
+                  />
+                  <div className="text-xs">
+                    <span className="font-semibold text-zinc-800 dark:text-zinc-200 block">
+                      Docker CDR &amp; ClamAV Sandbox
+                    </span>
+                    <span className="text-[10px] text-zinc-500">
+                      Isolated container YARA, entropy &amp; AV
+                    </span>
+                  </div>
+                </label>
+
+                {enableDockerSandbox && (
+                  <select
+                    value={sandboxProfile}
+                    onChange={(e) =>
+                      setSandboxProfile(e.target.value as 'strict-airgap' | 'standard-cdr' | 'deep-yara')
+                    }
+                    aria-label="Docker sandbox isolation profile"
+                    className="px-2.5 py-2 rounded-xl text-xs font-medium bg-zinc-50 dark:bg-zinc-950 border border-zinc-200 dark:border-zinc-800 text-zinc-800 dark:text-zinc-200"
+                  >
+                    <option value="strict-airgap">Strict Air-Gap</option>
+                    <option value="standard-cdr">Standard CDR</option>
+                    <option value="deep-yara">Deep YARA</option>
+                  </select>
+                )}
+
+                <label className="flex items-center gap-2.5 cursor-pointer select-none bg-zinc-50 dark:bg-zinc-950 p-2 rounded-xl border border-zinc-200 dark:border-zinc-800">
+                  <input
+                    type="checkbox"
+                    checked={enableCdr}
+                    onChange={(e) => setEnableCdr(e.target.checked)}
+                    className="w-4 h-4 text-emerald-600 rounded focus:ring-emerald-500"
+                  />
+                  <div className="text-xs">
+                    <span className="font-semibold text-zinc-800 dark:text-zinc-200 block">
+                      Deep CDR Sanitization
+                    </span>
+                    <span className="text-[10px] text-zinc-500">
+                      Strip active macros, JS &amp; test vectors
+                    </span>
+                  </div>
+                </label>
+              </div>
             </div>
 
             {/* File Dropzone */}
@@ -901,6 +953,38 @@ export default function MetaDefenderSandbox({ initialTarget }: MetaDefenderSandb
                   </p>
                 </div>
               </div>
+
+              {/* Self-Hosted Docker Sandbox Summary Card (when enabled) */}
+              {fileResult.dockerSandbox && (
+                <div className="bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 rounded-2xl p-5 flex flex-col md:flex-row md:items-center justify-between gap-4">
+                  <div className="space-y-1">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <Box size={16} className="text-emerald-500" />
+                      <span className="text-sm font-semibold text-zinc-900 dark:text-zinc-100">
+                        {fileResult.dockerSandbox.runtimeLabel}
+                      </span>
+                      <span className="text-xs font-mono text-zinc-500">
+                        · {fileResult.dockerSandbox.magicType}
+                      </span>
+                    </div>
+                    <p className="text-xs text-zinc-500 font-mono tabular-nums">
+                      Entropy {Number(fileResult.dockerSandbox.entropy || 0).toFixed(2)}/8.0 ·{' '}
+                      {fileResult.dockerSandbox.yaraMatches?.length || 0} YARA hit(s) · ClamAV:{' '}
+                      {fileResult.dockerSandbox.clamav?.signature || fileResult.dockerSandbox.clamav?.status || 'offline'}
+                      {fileResult.dockerSandbox.extensionMismatch ? ' · EXTENSION SPOOFING DETECTED' : ''}
+                    </p>
+                  </div>
+
+                  <button
+                    type="button"
+                    onClick={() => setActiveTab('docker')}
+                    className="px-3.5 py-2 rounded-xl border border-zinc-200 dark:border-zinc-700 bg-zinc-50 dark:bg-zinc-950 hover:bg-zinc-100 dark:hover:bg-zinc-800 text-xs font-medium text-zinc-800 dark:text-zinc-200 flex items-center gap-1.5 whitespace-nowrap transition-colors shrink-0"
+                  >
+                    <Box size={14} className="text-emerald-500" />
+                    <span>Open Docker Sandbox Console</span>
+                  </button>
+                </div>
+              )}
 
               {/* Threat Score Breakdown */}
               {renderThreatScoreBreakdown(
@@ -1119,6 +1203,9 @@ export default function MetaDefenderSandbox({ initialTarget }: MetaDefenderSandb
           )}
         </div>
       )}
+
+      {/* TAB: Self-Hosted Docker CDR & Malware Sandbox */}
+      {activeTab === 'docker' && <DockerSandboxPanel />}
 
       {/* TAB 2: URL & Domain Analysis */}
       {activeTab === 'url' && (

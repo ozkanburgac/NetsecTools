@@ -10,8 +10,10 @@ import {
   Clock,
   ShieldAlert,
   Loader2,
+  Bell,
 } from 'lucide-react';
 import { useTenant } from '../context/TenantContext';
+import SchedulerWebhookModal from './SchedulerWebhookModal';
 
 interface ScheduledJob {
   id: string;
@@ -66,6 +68,8 @@ export default function UnifiedSchedulerDrawer({
   const [loading, setLoading] = useState(false);
   const [runningId, setRunningId] = useState<string | null>(null);
   const [showCreateForm, setShowCreateForm] = useState(false);
+  const [webhookModalOpen, setWebhookModalOpen] = useState(false);
+  const [activeWebhookCount, setActiveWebhookCount] = useState(0);
   const [feedback, setFeedback] = useState<string | null>(null);
 
   // Create form state
@@ -90,18 +94,34 @@ export default function UnifiedSchedulerDrawer({
     }
   }, [selectedTenantId]);
 
-  useEffect(() => {
-    if (isOpen) void loadJobs();
-  }, [isOpen, loadJobs]);
+  const loadWebhookSummary = useCallback(async () => {
+    try {
+      const q = selectedTenantId !== 'all' ? `?tenantId=${encodeURIComponent(selectedTenantId)}` : '';
+      const res = await fetch(`/api/hybrid/webhooks${q}`);
+      if (res.ok) {
+        const data = await res.json();
+        setActiveWebhookCount(Number(data?.summary?.activeChannels || 0));
+      }
+    } catch {
+      // ignore transient error
+    }
+  }, [selectedTenantId]);
 
   useEffect(() => {
-    if (!isOpen) return;
+    if (isOpen) {
+      void loadJobs();
+      void loadWebhookSummary();
+    }
+  }, [isOpen, loadJobs, loadWebhookSummary]);
+
+  useEffect(() => {
+    if (!isOpen || webhookModalOpen) return;
     const onKey = (e: KeyboardEvent) => {
       if (e.key === 'Escape') onClose();
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [isOpen, onClose]);
+  }, [isOpen, webhookModalOpen, onClose]);
 
   const handleCreate = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -151,7 +171,15 @@ export default function UnifiedSchedulerDrawer({
         const caseSuffix = data.run?.createdCaseNumber
           ? ` — Auto-opened SOC Case ${data.run.createdCaseNumber}`
           : '';
-        setFeedback(`${data.run?.summary || 'Job completed.'}${caseSuffix}`);
+        const whSent = Number(data.webhookDispatch?.sent || 0);
+        const whFailed = Number(data.webhookDispatch?.failed || 0);
+        const whSuffix =
+          whSent > 0
+            ? ` · Notified ${whSent} webhook channel${whSent === 1 ? '' : 's'}`
+            : whFailed > 0
+            ? ` · ${whFailed} webhook delivery failed (check Delivery Log)`
+            : '';
+        setFeedback(`${data.run?.summary || 'Job completed.'}${caseSuffix}${whSuffix}`);
         await loadJobs();
       } else {
         setFeedback(data.error || 'Job run failed.');
@@ -191,6 +219,18 @@ export default function UnifiedSchedulerDrawer({
             </p>
           </div>
           <div className="flex items-center gap-2 shrink-0">
+            <button
+              type="button"
+              onClick={() => setWebhookModalOpen(true)}
+              data-testid="open-scheduler-webhooks-btn"
+              className="px-2.5 py-1.5 ui-radius-sm border border-slate-200 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800 text-xs font-medium text-slate-700 dark:text-slate-200 inline-flex items-center gap-1.5 whitespace-nowrap transition-colors"
+              title="Configure Slack & Microsoft Teams webhook alerts"
+            >
+              <Bell size={13} className={activeWebhookCount > 0 ? 'ui-accent-text' : ''} />
+              <span className="tabular-nums">
+                Webhooks{activeWebhookCount > 0 ? ` (${activeWebhookCount})` : ''}
+              </span>
+            </button>
             <button
               type="button"
               onClick={() => setShowCreateForm((v) => !v)}
@@ -455,6 +495,12 @@ export default function UnifiedSchedulerDrawer({
           </div>
         </div>
       </aside>
+
+      <SchedulerWebhookModal
+        isOpen={webhookModalOpen}
+        onClose={() => setWebhookModalOpen(false)}
+        onChannelsChanged={(count) => setActiveWebhookCount(count)}
+      />
     </div>
   );
 }

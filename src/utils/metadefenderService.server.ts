@@ -2,6 +2,11 @@ import crypto from 'node:crypto';
 import dns from 'node:dns/promises';
 import path from 'node:path';
 import axios from 'axios';
+import {
+  runDockerSandboxAnalysis,
+  type DockerSandboxAnalysisResult,
+  type DockerSandboxProfile,
+} from './dockerSandboxService.server.ts';
 
 export type ServiceVerdict =
   | 'malicious'
@@ -70,6 +75,8 @@ export interface AnalyzeFileOptions {
   fileBuffer: Buffer;
   fileName: string;
   enableCdr: boolean;
+  enableDockerSandbox?: boolean;
+  sandboxProfile?: DockerSandboxProfile;
   metadefenderApiKey?: string;
   filescanApiKey?: string;
   vtApiKey?: string;
@@ -812,6 +819,8 @@ export async function analyzeFileWithMultiService({
   fileBuffer,
   fileName,
   enableCdr,
+  enableDockerSandbox = true,
+  sandboxProfile = 'strict-airgap',
   metadefenderApiKey,
   filescanApiKey,
   vtApiKey,
@@ -1020,6 +1029,22 @@ export async function analyzeFileWithMultiService({
           : 0,
   };
 
+  // Optional Self-Hosted Docker CDR & ClamAV Sandbox execution
+  let dockerSandbox: DockerSandboxAnalysisResult | null = null;
+  if (enableDockerSandbox) {
+    try {
+      dockerSandbox = await runDockerSandboxAnalysis({
+        fileBuffer,
+        fileName,
+        enableCdr,
+        profile: sandboxProfile,
+        persistHistory: true,
+      });
+    } catch {
+      dockerSandbox = null;
+    }
+  }
+
   const services: ServiceReport[] = [
     localStaticReport,
     cymruReport,
@@ -1029,6 +1054,51 @@ export async function analyzeFileWithMultiService({
     mbReport,
     filescanReport,
   ];
+
+  if (dockerSandbox) {
+    services.unshift(
+      {
+        service: 'Self-Hosted Docker CDR Sandbox',
+        category: 'Isolated Container Sandbox',
+        configured: true,
+        queried: true,
+        status:
+          dockerSandbox.verdict === 'Malicious'
+            ? hasEicarBytes
+              ? 'test_signature'
+              : 'malicious'
+            : dockerSandbox.verdict === 'Suspicious'
+              ? 'suspicious'
+              : 'clean',
+        summary: `${dockerSandbox.runtimeLabel} — ${dockerSandbox.magicType}, entropy ${dockerSandbox.entropy}, ${dockerSandbox.yaraMatches.length} YARA match(es), ${dockerSandbox.cdr.removedElementsCount} element(s) disarmed.`,
+        scoreImpact: dockerSandbox.threatScore,
+        details: {
+          runtimeMode: dockerSandbox.runtimeMode,
+          executedInContainer: dockerSandbox.worker.executedInContainer,
+          entropy: dockerSandbox.entropy,
+          extensionMismatch: dockerSandbox.extensionMismatch,
+        },
+      },
+      {
+        service: 'ClamAV Antivirus Daemon (Docker)',
+        category: 'Self-Hosted AV Engine',
+        configured: true,
+        queried: dockerSandbox.clamav.scanned,
+        status:
+          dockerSandbox.clamav.status === 'infected'
+            ? hasEicarBytes
+              ? 'test_signature'
+              : 'malicious'
+            : dockerSandbox.clamav.status === 'clean'
+              ? 'clean'
+              : dockerSandbox.clamav.status === 'offline'
+                ? 'unconfigured'
+                : 'error',
+        summary: dockerSandbox.clamav.detail,
+        scoreImpact: dockerSandbox.clamav.infected ? 96 : 0,
+      }
+    );
+  }
 
   // Build full per-AV engine matrix from all real cloud engines + local/public scanners
   const enginesRaw: EngineResult[] = [];
@@ -1146,6 +1216,42 @@ export async function analyzeFileWithMultiService({
     });
   }
 
+  if (dockerSandbox) {
+    if (dockerSandbox.clamav.scanned) {
+      enginesRaw.push({
+        name: 'ClamAV (Self-Hosted Docker)',
+        source: 'ClamAV INSTREAM Sidecar',
+        infected: dockerSandbox.clamav.infected,
+        detected: dockerSandbox.clamav.infected,
+        verdict: dockerSandbox.clamav.infected
+          ? hasEicarBytes
+            ? 'Test Signature'
+            : 'Malicious'
+          : 'Clean',
+        threatName: dockerSandbox.clamav.signature,
+        detail: dockerSandbox.clamav.detail,
+        definitionTime: null,
+      });
+    }
+    enginesRaw.push({
+      name: 'Docker CDR & YARA Sandbox',
+      source: dockerSandbox.worker.engine,
+      infected: dockerSandbox.verdict === 'Malicious',
+      detected: dockerSandbox.verdict !== 'Clean',
+      verdict:
+        dockerSandbox.verdict === 'Malicious'
+          ? hasEicarBytes
+            ? 'Test Signature'
+            : 'Malicious'
+          : dockerSandbox.verdict === 'Suspicious'
+            ? 'Suspicious'
+            : 'Clean',
+      threatName: dockerSandbox.yaraMatches[0]?.rule || null,
+      detail: `${dockerSandbox.yaraMatches.length} YARA hit(s), entropy ${dockerSandbox.entropy}, ${dockerSandbox.magicType}`,
+      definitionTime: null,
+    });
+  }
+
   const engines = sortEnginesFlaggedFirst(enginesRaw);
 
   const detectedCount = engines.filter((e) => e.infected).length;
@@ -1248,6 +1354,40 @@ export async function analyzeFileWithMultiService({
     });
   }
 
+  if (dockerSandbox) {
+    const existingRules = new Set(yaraMatches.map((y) => y.rule.toLowerCase()));
+    for (const hit of dockerSandbox.yaraMatches) {
+      if (!existingRules.has(hit.rule.toLowerCase())) {
+        existingRules.add(hit.rule.toLowerCase());
+        yaraMatches.push({
+          rule: hit.rule,
+          category: hit.category,
+          author: hit.author,
+        });
+      }
+    }
+    const existingMitre = new Set(mitreAttck.map((m) => m.id));
+    for (const techId of dockerSandbox.mitreTechniques) {
+      if (!existingMitre.has(techId)) {
+        existingMitre.add(techId);
+        mitreAttck.push({
+          id: techId,
+          tactic: 'Docker Sandbox Detection',
+          name: `Matched via YARA (${techId})`,
+        });
+      }
+    }
+    if (enableCdr && dockerSandbox.cdr.removedElementsCount > removedElementsCount) {
+      removedElementsCount = dockerSandbox.cdr.removedElementsCount;
+      for (const act of dockerSandbox.cdr.actions) {
+        if (!sanitizationLog.includes(act)) sanitizationLog.push(act);
+      }
+      if (dockerSandbox.cdr.sanitizedPreview && !sanitizedContent) {
+        sanitizedContent = dockerSandbox.cdr.sanitizedPreview;
+      }
+    }
+  }
+
   const networkIocs = [
     ...extractedUrls.map((u) => ({
       ip: 'Extracted URL',
@@ -1322,6 +1462,7 @@ export async function analyzeFileWithMultiService({
       .filter((s) => s.queried)
       .map((s) => s.service)
       .join(' + '),
+    dockerSandbox,
   };
 }
 

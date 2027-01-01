@@ -55,6 +55,14 @@ import {
   runScheduledJobNow,
   startHybridSchedulerLoop,
 } from "./hybridSchedulerService.server.ts";
+import {
+  listSchedulerWebhooks,
+  createSchedulerWebhook,
+  updateSchedulerWebhook,
+  deleteSchedulerWebhook,
+  clearSchedulerWebhookDeliveries,
+  testSchedulerWebhookChannel,
+} from "./hybridWebhookService.server.ts";
 
 interface HybridRouteDeps {
   requireSocRole: (
@@ -485,5 +493,86 @@ export function registerEnterpriseHybridRoutes(app: express.Express, deps: Hybri
     const ok = deleteScheduledJob(req.params.id);
     if (!ok) return res.status(404).json({ error: "Scheduled job not found." });
     res.json({ ok: true, ...listScheduledJobs() });
+  });
+
+  // =========================================================================
+  // 9. AUTOMATED JOBS WEBHOOK NOTIFICATION CHANNELS (SLACK & MS TEAMS)
+  // =========================================================================
+  app.get("/api/hybrid/webhooks", (req, res) => {
+    const tenantScope =
+      typeof req.query.tenantId === "string" && req.query.tenantId !== "all"
+        ? req.query.tenantId
+        : undefined;
+    res.json(listSchedulerWebhooks(tenantScope));
+  });
+
+  app.post("/api/hybrid/webhooks", (req, res) => {
+    const access = requireSocRole(req, res, "analyst");
+    if (!access) return;
+    const result = createSchedulerWebhook(req.body || {});
+    if (!result.ok) return res.status(400).json({ error: result.error });
+    recordAuditEvent({
+      actor: access.actor,
+      actorRole: access.actorRole === "unclaimed-local" ? "admin" : access.actorRole,
+      action: "hybrid.webhook.create",
+      resource: String(req.body?.name || "webhook-channel"),
+      details: {
+        provider: req.body?.provider || "slack",
+        notifyTrigger: req.body?.notifyTrigger || "all",
+        tenantScope: req.body?.tenantScope || "all",
+      },
+    });
+    res.status(201).json(result);
+  });
+
+  app.patch("/api/hybrid/webhooks/:id", (req, res) => {
+    const access = requireSocRole(req, res, "analyst");
+    if (!access) return;
+    const result = updateSchedulerWebhook(req.params.id, req.body || {});
+    if (!result.ok) {
+      const status = result.error.includes("not found") ? 404 : 400;
+      return res.status(status).json({ error: result.error });
+    }
+    recordAuditEvent({
+      actor: access.actor,
+      actorRole: access.actorRole === "unclaimed-local" ? "admin" : access.actorRole,
+      action: "hybrid.webhook.update",
+      resource: req.params.id,
+      details: { enabled: req.body?.enabled, notifyTrigger: req.body?.notifyTrigger },
+    });
+    res.json(result);
+  });
+
+  app.delete("/api/hybrid/webhooks/deliveries", (req, res) => {
+    const access = requireSocRole(req, res, "analyst");
+    if (!access) return;
+    clearSchedulerWebhookDeliveries();
+    res.json({ ok: true, ...listSchedulerWebhooks() });
+  });
+
+  app.delete("/api/hybrid/webhooks/:id", (req, res) => {
+    const access = requireSocRole(req, res, "analyst");
+    if (!access) return;
+    const ok = deleteSchedulerWebhook(req.params.id);
+    if (!ok) return res.status(404).json({ error: "Webhook channel not found." });
+    recordAuditEvent({
+      actor: access.actor,
+      actorRole: access.actorRole === "unclaimed-local" ? "admin" : access.actorRole,
+      action: "hybrid.webhook.delete",
+      resource: req.params.id,
+    });
+    res.json({ ok: true, ...listSchedulerWebhooks() });
+  });
+
+  app.post("/api/hybrid/webhooks/:id/test", async (req, res) => {
+    const access = requireSocRole(req, res, "analyst");
+    if (!access) return;
+    const dryRun = req.body?.dryRun === true;
+    const result = await testSchedulerWebhookChannel(req.params.id, {
+      dryRun,
+      actor: access.actor,
+    });
+    if (!result.ok) return res.status(404).json({ error: result.error });
+    res.json(result);
   });
 }

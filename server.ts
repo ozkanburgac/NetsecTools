@@ -48,6 +48,14 @@ import {
   validateAndPreviewCron,
 } from "./src/utils/vulnScheduler.server.ts";
 import {
+  deleteDockerSandboxHistoryEntry,
+  getDockerSandboxDeploymentArtifacts,
+  getDockerSandboxStatus,
+  listDockerSandboxHistory,
+  runDockerSandboxAnalysis,
+  type DockerSandboxProfile,
+} from "./src/utils/dockerSandboxService.server.ts";
+import {
   recordSmtpSimulationRun,
   updateRunAwarenessOutcomes,
   recordRecipientEngagementEvent,
@@ -5054,10 +5062,18 @@ async function startServer() {
         fs.unlink(filePath, () => {});
       }
 
+      const sandboxProfileRaw = String(req.body.sandboxProfile || 'strict-airgap');
+      const sandboxProfile: DockerSandboxProfile =
+        sandboxProfileRaw === 'standard-cdr' || sandboxProfileRaw === 'deep-yara'
+          ? sandboxProfileRaw
+          : 'strict-airgap';
+
       const result = await analyzeFileWithMultiService({
         fileBuffer,
         fileName: req.file.originalname || 'sample.file',
         enableCdr: req.body.enableCdr !== 'false',
+        enableDockerSandbox: req.body.enableDockerSandbox !== 'false',
+        sandboxProfile,
         metadefenderApiKey: req.body.apiKey || process.env.METADEFENDER_API_KEY,
         filescanApiKey: req.body.filescanApiKey || process.env.FILESCAN_API_KEY,
         vtApiKey: req.body.vtApiKey || process.env.VT_API_KEY,
@@ -5067,6 +5083,93 @@ async function startServer() {
       return res.json(result);
     } catch (error: any) {
       return res.status(500).json({ error: error.message || "MetaDefender file analysis failed." });
+    }
+  });
+
+  // Self-Hosted Docker CDR & Malware Sandbox Status
+  app.get("/api/sandbox/docker/status", async (_req, res) => {
+    try {
+      const status = await getDockerSandboxStatus();
+      return res.json(status);
+    } catch (error: any) {
+      return res.status(500).json({ error: error.message || "Failed to inspect Docker sandbox status." });
+    }
+  });
+
+  // Self-Hosted Docker CDR & Malware Sandbox History
+  app.get("/api/sandbox/docker/history", (req, res) => {
+    try {
+      const limit = Number(req.query.limit || 50);
+      const history = listDockerSandboxHistory(limit);
+      return res.json({ history });
+    } catch (error: any) {
+      return res.status(500).json({ error: error.message || "Failed to load Docker sandbox history." });
+    }
+  });
+
+  app.delete("/api/sandbox/docker/history/:id", (req, res) => {
+    try {
+      const id = String(req.params.id || '').trim();
+      if (!id || id.length > 80) {
+        return res.status(400).json({ error: "Invalid history record id." });
+      }
+      const deleted = deleteDockerSandboxHistoryEntry(id);
+      if (!deleted) {
+        return res.status(404).json({ error: "Sandbox history record not found." });
+      }
+      return res.json({ deleted: true, id });
+    } catch (error: any) {
+      return res.status(500).json({ error: error.message || "Failed to delete history record." });
+    }
+  });
+
+  // Self-Hosted Docker CDR & Malware Sandbox Deployment Artifacts
+  app.get("/api/sandbox/docker/artifacts", (_req, res) => {
+    try {
+      const artifacts = getDockerSandboxDeploymentArtifacts();
+      return res.json(artifacts);
+    } catch (error: any) {
+      return res.status(500).json({ error: error.message || "Failed to load Docker deployment artifacts." });
+    }
+  });
+
+  // Self-Hosted Docker CDR & Malware Sandbox Direct File Analysis
+  app.post("/api/sandbox/docker/analyze", (req, res, next) => {
+    metadefenderUpload.single('file')(req, res, (err) => {
+      if (err) return res.status(400).json({ error: err.message || "File upload failed" });
+      next();
+    });
+  }, async (req, res) => {
+    try {
+      if (!req.file) {
+        return res.status(400).json({ error: "No file uploaded for Docker sandbox analysis." });
+      }
+
+      const filePath = req.file.path;
+      let fileBuffer: Buffer;
+      try {
+        fileBuffer = fs.readFileSync(filePath);
+      } finally {
+        fs.unlink(filePath, () => {});
+      }
+
+      const profileRaw = String(req.body.sandboxProfile || 'strict-airgap');
+      const profile: DockerSandboxProfile =
+        profileRaw === 'standard-cdr' || profileRaw === 'deep-yara'
+          ? profileRaw
+          : 'strict-airgap';
+
+      const result = await runDockerSandboxAnalysis({
+        fileBuffer,
+        fileName: req.file.originalname || 'sample.bin',
+        enableCdr: req.body.enableCdr !== 'false',
+        profile,
+        persistHistory: true,
+      });
+
+      return res.json(result);
+    } catch (error: any) {
+      return res.status(500).json({ error: error.message || "Docker sandbox analysis failed." });
     }
   });
 
